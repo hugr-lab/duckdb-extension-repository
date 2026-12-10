@@ -52,7 +52,7 @@ func TestForgetCells(t *testing.T) {
 				name := fmt.Sprintf("geo%d", i)
 				b := cppBuild(tn, name, "1.0", fmt.Sprint(i))
 				b.Source, b.Origin = store.UpstreamSource(u.ID), store.OriginUpstream
-				inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+				inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 				for j, o := range outcomes {
 					inTx(t, s, func(tx *store.Tx) error {
 						return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: fmt.Sprintf("v2.0.%d", j), Platform: "linux_amd64",

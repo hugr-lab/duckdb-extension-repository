@@ -16,7 +16,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033: catalogue entries of a tenant's sources arriving without a channel, their room, and
+// Spec 0033: catalogue entries of a source arriving without a channel, their room, and
 // their purge (spec 0053 phase 5b-1: a tombstone; the trim, upstream sources only).
 
 // typedEvent adds an event's package_type when it is not the default (spec 0034: events that name a
@@ -59,14 +59,14 @@ func slotErr(origin string, err error) error {
 // gone (sourceRoom; dry: counted, nothing deleted); a body the source has already is no new entry,
 // and an administrator's add is not bounded. The use is read outside any lock: concurrent intakes
 // may pass it together (bounded by the upload slots).
-func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size int64, admin, dry bool) error {
+func (s *Service) room(ctx context.Context, b store.Build, size int64, admin, dry bool) error {
 	if admin || s.MaxBytes <= 0 {
 		return nil
 	}
 	if _, ok, err := s.Store.BuildOf(ctx, b.PackageType, b.Source, b.Name, b.BodyHash); err != nil || ok {
 		return usageErr(err)
 	}
-	return s.sourceRoom(ctx, tenantID, b.Source, size, dry)
+	return s.sourceRoom(ctx, b.Source, size, dry)
 }
 
 // sourceRoom refuses one more entry of size bytes in a source's catalogue backlog (spec 0033) past
@@ -74,8 +74,8 @@ func (s *Service) room(ctx context.Context, tenantID string, b store.Build, size
 // (unlanded, not taken back, that no release holds, not yet collected) are deleted first, as the
 // collector would, and the backlog read again (spec 0053 phase 5b-1); a dry run deletes nothing and
 // counts their bodies as freed. A tenant's own source evicts nothing: its builds stay until purged.
-func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size int64, dry bool) error {
-	bytes, err := s.Store.SourceUsage(ctx, tenantID, source)
+func (s *Service) sourceRoom(ctx context.Context, source string, size int64, dry bool) error {
+	bytes, err := s.Store.SourceUsage(ctx, source)
 	if err != nil {
 		return usageErr(err)
 	}
@@ -94,7 +94,7 @@ func (s *Service) sourceRoom(ctx context.Context, tenantID, source string, size 
 		if freed, err := s.evict(ctx, source, bytes+size-s.MaxBytes); err != nil {
 			return usageErr(err)
 		} else if freed > 0 {
-			if bytes, err = s.Store.SourceUsage(ctx, tenantID, source); err != nil {
+			if bytes, err = s.Store.SourceUsage(ctx, source); err != nil {
 				return usageErr(err)
 			}
 		}
@@ -176,11 +176,11 @@ func usageErr(err error) error {
 // or one refused (a take-back, a block, a conflict), and the intake's room evicts for a new body it
 // takes (post-PR review of 5b-1). It cannot tell a body the source has already, which room passes
 // after the download: a caller asks it only for a cell that would bring a new body.
-func (s *Service) NewBodyRoom(ctx context.Context, tenantID, source string) error {
+func (s *Service) NewBodyRoom(ctx context.Context, source string) error {
 	if s.MaxBytes <= 0 {
 		return nil
 	}
-	return s.sourceRoom(ctx, tenantID, source, 1, true)
+	return s.sourceRoom(ctx, source, 1, true)
 }
 
 // AddToCatalogue puts a built extension into the catalogue only, the tenant its source, placed in
@@ -294,7 +294,7 @@ func (s *Service) intake(ctx context.Context, sp *blob.Spool, it *item, size int
 		if err := s.Store.SlotTaken(ctx, it.tenant, b); err != nil {
 			return false, slotErr(it.origin, err)
 		}
-		if err := s.room(ctx, it.tenant, b, size, admin, dry); err != nil {
+		if err := s.room(ctx, b, size, admin, dry); err != nil {
 			return false, err
 		}
 	}
@@ -330,21 +330,20 @@ func arrivalEvent(ctx context.Context, tx *store.Tx, a authz.Actor, label string
 	return sourceEvent(ctx, tx, it.tenant, bb.Source, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }
 
-// sourceEvent writes an event about a source's build or entry in the tenant, and, for a tenant's own
-// source, at the server too (spec 0053 phase 5b-1, P16: a tenant as a source of the server's
-// catalogue; an upstream's stay its tenant's until 5b-6).
+// sourceEvent writes an event about a source's build or entry at the server, and, for a tenant's own
+// source, in its tenant too (tenantID; spec 0053 phase 5b-1, P16: a tenant as a source of the server's
+// catalogue; phase 5b-6: an upstream's, the server's, at the server only).
 func sourceEvent(ctx context.Context, tx *store.Tx, tenantID, source, actor string, kind audit.Kind, subject string, f map[string]any) error {
-	if err := tx.Event(ctx, tenantID, actor, kind, subject, f); err != nil {
-		return err
-	}
-	if !strings.HasPrefix(source, store.SourceTenantPrefix) {
-		return nil
+	if tenantID != "" && strings.HasPrefix(source, store.SourceTenantPrefix) {
+		if err := tx.Event(ctx, tenantID, actor, kind, subject, f); err != nil {
+			return err
+		}
 	}
 	return tx.Event(ctx, "", actor, kind, subject, f)
 }
 
-// PurgeEntry purges a build of one of the tenant's sources that no release holds (spec 0033; spec
-// 0053 phase 5b-1: its own source's, and until 5b-6 its upstreams'), a once-released one and a
+// PurgeEntry purges a build of the tenant's own source that no release holds (spec 0033; spec 0053
+// phase 5b-1; phase 5b-6: an upstream's is the server's to purge), a once-released one and a
 // taken-back one included: a tenant administrator's. Its row stays, a tombstone (store.Tx.PurgeBuild):
 // its slot stays taken, the same body published again revives it, and the collector removes its body
 // once nothing else holds it. catalogue.purge is told in the tenant, and at the server for its own
@@ -372,10 +371,10 @@ func (s *Service) PurgeBuild(ctx context.Context, a authz.Actor, id string, drop
 	return s.purgeBuild(ctx, a, "", id, dropReleases)
 }
 
-// purgeBuild is a build's purge: on a tenant's route (tenantID set) of its sources, in a transaction
-// of the writable tenant; on the server's of any source. It takes the source's locks, as a take-back
-// does (the tenant's upstream lock, which every release into its signed channels takes, then the lock
-// every intake of the source takes), and, dropping releases, their channels' locks.
+// purgeBuild is a build's purge: on a tenant's route (tenantID set) of its own source, in a
+// transaction of the writable tenant; on the server's of any source. It takes the source's lock, as a
+// take-back does (the lock every intake of the source takes), and, dropping releases, their channels'
+// locks.
 func (s *Service) purgeBuild(ctx context.Context, a authz.Actor, tenantID, id string, drop bool) (store.Build, []store.Candidate, error) {
 	if drop && s.PurgeOff {
 		return store.Build{}, nil, fmt.Errorf("%w: purging is off until the server administrator sets gc.interval "+
@@ -388,10 +387,7 @@ func (s *Service) purgeBuild(ctx context.Context, a authz.Actor, tenantID, id st
 	if source == "" {
 		return store.Build{}, nil, fmt.Errorf("%w: build %s", store.ErrNotFound, id)
 	}
-	owner, err := s.Store.SourceOwner(ctx, source)
-	if err != nil {
-		return store.Build{}, nil, err
-	}
+	owner := store.SourceTenant(source)
 	label, err := s.Store.SourceLabel(ctx, source)
 	if err != nil {
 		return store.Build{}, nil, err
@@ -497,7 +493,7 @@ func dropDeadReleases(ctx context.Context, tx *store.Tx, a authz.Actor, id strin
 // holds its body, no channel's delay keeps it (that of a channel that would place it by itself:
 // PlacingDelays), and it is not of the catalogue.keep_landed newest versions of its (type, name,
 // platform, slot) in the upstream's order (orderOf). A taken-back one is unlanded whatever keeps it;
-// so is every build of a removed upstream (a tenant's deletion removes its upstreams), and every
+// so is every build of a removed upstream, and every
 // build of a name or platform the upstream no longer has a cell of (an entry or platform removed),
 // once no delay keeps it: none of them is among the newest kept, as before 5b-1. A build a release
 // holds stays landed (store.Unland). It returns how many it unlanded.

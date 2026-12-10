@@ -26,7 +26,7 @@ func TestUpstreamAsks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		u := store.Upstream{TenantID: tid, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchLazy,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "acl", Eager: true}, {Name: "tresor"}}}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) }); err != nil {

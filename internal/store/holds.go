@@ -31,29 +31,30 @@ var ErrSourceGone = errors.New("store: the source is gone (its upstream or key w
 
 // SourceLive checks that a source an arrival names is live (the deletion fence, spec 0053 phase 5a-4),
 // reading its row with a shared lock held until commit, which its removal waits for, and answers the
-// tenant it is attributed to (sources.tenant_id until 5b). A source of a tenant whose deletion started
-// answers as that closed tenant does (ErrDeleting, spec 0019); a removed upstream of a live tenant,
-// or a source with no row, ErrSourceGone.
+// tenant it is (SourceTenant: a tenant's own source's; "" for an upstream's, the server's, spec 0053
+// phase 5b-6). A source of a tenant whose deletion started answers as that closed tenant does
+// (ErrDeleting, spec 0019); a removed upstream, or a source with no row, ErrSourceGone.
 func (t *Tx) SourceLive(ctx context.Context, source string) (string, error) {
 	kind, id, ok := splitKeySource(source)
 	if !ok || id == "" {
 		return "", fmt.Errorf("%w: source %q", ErrInvalid, source)
 	}
 	var removed sql.NullString
-	var tenantID sql.NullString
-	err := t.queryRow(ctx, t.lockedRowQuery("SELECT CASE WHEN removed_at IS NULL THEN '' ELSE 'removed' END, tenant_id FROM sources",
-		"kind = ? AND id = ?", false), kind, id).Scan(&removed, &tenantID)
+	err := t.queryRow(ctx, t.lockedRowQuery("SELECT CASE WHEN removed_at IS NULL THEN '' ELSE 'removed' END FROM sources",
+		"kind = ? AND id = ?", false), kind, id).Scan(&removed)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", fmt.Errorf("%w: %s", ErrSourceGone, source)
 	case err != nil:
 		return "", err
 	case removed.String == "":
-		return tenantID.String, nil
+		return SourceTenant(source), nil
+	case kind != KeySourceTenant:
+		return "", fmt.Errorf("%w: %s", ErrSourceGone, source)
 	}
-	// removed: its tenant's deletion (committed, as the removal is) closed it, or its upstream went
+	// a tenant's own source removed: its deletion (committed, as the removal is) closed it
 	var deleting int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM tenants WHERE id = ? AND deleting_at IS NOT NULL", tenantID.String).Scan(&deleting); err != nil {
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM tenants WHERE id = ? AND deleting_at IS NOT NULL", id).Scan(&deleting); err != nil {
 		return "", err
 	}
 	if deleting > 0 {

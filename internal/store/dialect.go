@@ -27,9 +27,10 @@ type Dialect struct {
 	// (SessionInitSQL only runs on a reset, not on a new connection, so it cannot be relied on) and
 	// PostgreSQL's lock_timeout.
 	begin func(ctx context.Context, tx *sql.Tx, lockTimeout time.Duration) error
-	// lock takes an exclusive lock on key until the transaction ends, waiting at most lockTimeout
-	// (a timeout is a retryable error). It is the first statement of a transaction that needs it.
-	lock func(ctx context.Context, tx *sql.Tx, key string, lockTimeout time.Duration) error
+	// lock takes a lock on key until the transaction ends, exclusive or shared (a shared lock waits
+	// for an exclusive one and holds it back, not another shared one), waiting at most lockTimeout (a
+	// timeout is a retryable error). It is the first statement of a transaction that needs it.
+	lock func(ctx context.Context, tx *sql.Tx, key string, shared bool, lockTimeout time.Duration) error
 	// timeArg converts a time for a query argument; times are always UTC, microsecond precision.
 	timeArg func(time.Time) any
 	// concat is the string concatenation operator.
@@ -95,9 +96,13 @@ var Postgres = &Dialect{
 		_, err := tx.ExecContext(ctx, "SELECT set_config('lock_timeout', $1, true)", strconv.FormatInt(lt.Milliseconds(), 10))
 		return err
 	},
-	lock: func(ctx context.Context, tx *sql.Tx, key string, _ time.Duration) error {
+	lock: func(ctx context.Context, tx *sql.Tx, key string, shared bool, _ time.Duration) error {
 		// waits at most lock_timeout (set in begin); a timeout is 55P03, retryable
-		_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key)
+		q := "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+		if shared {
+			q = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+		}
+		_, err := tx.ExecContext(ctx, q, key)
 		return err
 	},
 	timeArg: func(t time.Time) any { return t.UTC() },
@@ -122,11 +127,15 @@ var SQLServer = &Dialect{
 		_, err := tx.ExecContext(ctx, "SET XACT_ABORT ON; SET LOCK_TIMEOUT "+strconv.FormatInt(lt.Milliseconds(), 10))
 		return err
 	},
-	lock: func(ctx context.Context, tx *sql.Tx, key string, lt time.Duration) error {
+	lock: func(ctx context.Context, tx *sql.Tx, key string, shared bool, lt time.Duration) error {
+		mode := "Exclusive"
+		if shared {
+			mode = "Shared"
+		}
 		// sp_getapplock reports failure through its return code, not an error.
 		_, err := tx.ExecContext(ctx, `DECLARE @r int;
-EXEC @r = sp_getapplock @Resource = @p1, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = @p2;
-IF @r < 0 THROW 51000, 'kista: could not take the application lock', 1;`, key, lt.Milliseconds())
+EXEC @r = sp_getapplock @Resource = @p1, @LockMode = @p3, @LockOwner = 'Transaction', @LockTimeout = @p2;
+IF @r < 0 THROW 51000, 'kista: could not take the application lock', 1;`, key, lt.Milliseconds(), mode)
 		return err
 	},
 	timeArg: func(t time.Time) any { return t.UTC() },
@@ -148,7 +157,7 @@ var SQLite = &Dialect{
 		return c == sqlite3.SQLITE_BUSY || c == sqlite3.SQLITE_LOCKED
 	},
 	begin:   func(context.Context, *sql.Tx, time.Duration) error { return nil },
-	lock:    func(context.Context, *sql.Tx, string, time.Duration) error { return nil },
+	lock:    func(context.Context, *sql.Tx, string, bool, time.Duration) error { return nil },
 	timeArg: func(t time.Time) any { return t.UTC().Format(TimeLayout) },
 }
 

@@ -93,8 +93,10 @@ func (en *env) withUpstreams(t *testing.T, src *source, fp string) config.Bootst
 }
 
 // Spec 0024: the section's upstreams are made after the grants, through upstream add, each with its
-// event as system:bootstrap, due for a first run, its channel following it (spec 0053 phase 4d: the
-// sugar); the next start finds them the same; a follow removed since is planned and made again.
+// event as system:bootstrap (spec 0053 phase 5b-6: the server's upstreams, their events the
+// server's), due for a first run, its channel following it (spec 0053 phase 4d, P27: the sugar, a
+// follow planned and made after the upstream); the next start finds them the same; a follow removed
+// since is planned and made again.
 func TestBootstrapUpstreams(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -110,6 +112,9 @@ func TestBootstrapUpstreams(t *testing.T) {
 			if a := planned(res.Plan, "upstream", "vendor"); a != bootstrap.Create {
 				t.Fatalf("dry run, vendor: %q (%v)", a, res.Plan.Items)
 			}
+			if a := planned(res.Plan, "follow", "prod upstream:vendor"); a != bootstrap.Create {
+				t.Fatalf("dry run, vendor's follow: %q (%v)", a, res.Plan.Items)
+			}
 			if _, err := en.st.GetTenant(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatal("a dry run wrote")
 			}
@@ -118,11 +123,10 @@ func TestBootstrapUpstreams(t *testing.T) {
 			if err != nil || !res.Applied {
 				t.Fatalf("apply: %+v %v", res, err)
 			}
-			tn, _ := en.st.GetTenant(ctx, "acme")
 			var ups []store.Upstream
 			_ = en.st.InTx(ctx, "", func(tx *store.Tx) error {
 				var err error
-				ups, err = tx.ListUpstreams(ctx, tn.ID)
+				ups, err = tx.ListUpstreams(ctx)
 				return err
 			})
 			if len(ups) != 2 || ups[1].Name != "vendor" || ups[1].Prefix != sourcePrefix || ups[1].Visibility != store.Private ||
@@ -299,11 +303,10 @@ func TestBootstrapUpstreamsExisting(t *testing.T) {
 			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil {
 				t.Fatal(err)
 			}
-			tn, _ := en.st.GetTenant(ctx, "acme")
 			count := func() int {
 				var n int
 				_ = en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					ups, err := tx.ListUpstreams(ctx, tn.ID)
+					ups, err := tx.ListUpstreams(ctx)
 					n = len(ups)
 					return err
 				})
@@ -368,38 +371,131 @@ func TestBootstrapUpstreamsBusy(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5b-5: an upstream's name is unique among the server's live upstreams: a section
-// declaring an upstream of a name another tenant's live upstream has is refused at plan time, in a
-// dry run and at serve, with nothing written.
+// Spec 0053 phase 5b-6 (P27): an upstream is the server's, its name unique: a section declaring an
+// upstream of a name the server holds with another spec is refused at plan time, in a dry run and at
+// serve, with nothing written.
 func TestBootstrapUpstreamNameTaken(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
 			src, fp := newSource(t)
 			b := en.withUpstreams(t, src, fp)
-			other := store.Tenant{Name: "other", DisplayName: "Other"}
 			must(t, func() error {
 				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if err := tx.CreateTenant(ctx, &other); err != nil {
-						return err
-					}
-					u := store.Upstream{TenantID: other.ID, Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror, Visibility: store.Private,
+					u := store.Upstream{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror, Visibility: store.Private,
 						State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager, Platforms: []string{"linux_amd64"},
 						Entries: []store.UpstreamEntry{{Name: "*"}}}
 					return tx.InsertUpstream(ctx, &u)
 				})
 			})
+			const want = "an upstream of the name exists on the server"
 			res, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), DryRun: true})
 			if err != nil || !slices.ContainsFunc(res.Plan.Items, func(i bootstrap.Item) bool {
-				return i.Kind == "upstream" && i.Name == "core" && i.Action == bootstrap.Refused && strings.Contains(i.Detail, "names are unique across tenants")
+				return i.Kind == "upstream" && i.Name == "core" && i.Action == bootstrap.Refused && strings.Contains(i.Detail, want)
 			}) {
 				t.Fatalf("dry run: %+v %v", res.Plan.Items, err)
 			}
-			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), "names are unique across tenants") {
+			if _, err := bootstrap.Run(ctx, en.d, b, serveOpts); !errors.Is(err, bootstrap.ErrRefused) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("serve: %v", err)
 			}
 			if _, err := en.st.GetTenant(ctx, "acme"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("written before the refusal: %v", err)
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 5b-6 (P27): a section's upstream is sugar for the server's upstream and a follow of
+// it. A second tenant's section naming the same upstream with the same spec reuses it (Same: one
+// upstream, its one upstream.add) and makes its own channel's follow; one with another spec is refused
+// at plan time, nothing written.
+func TestBootstrapUpstreamsShared(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			src, fp := newSource(t)
+			b := en.withUpstreams(t, src, fp)
+			if res, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil || !res.Applied {
+				t.Fatalf("acme: %+v %v", res, err)
+			}
+			// the second tenant's section: the same upstreams, its own channel
+			beta := func() config.Bootstrap {
+				s := en.withUpstreams(t, src, fp)
+				s.Tenant = config.BootstrapTenant{Name: "beta", DisplayName: "Beta", Audiences: []string{"api://kista-beta"}}
+				s.Issuer.Console.Audience = "api://kista-beta"
+				s.Channels[0].Key = "file:other.pem"
+				return s
+			}
+			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
+				t.Fatal(err)
+			}
+			adopt := bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1}
+			// another spec: refused, nothing written
+			other := beta()
+			other.Upstreams[1].Extensions[0].Versions = []string{"2.0.0"}
+			res, err := bootstrap.Run(ctx, en.d, other, adopt)
+			if !errors.Is(err, bootstrap.ErrRefused) || planned(res.Plan, "upstream", "vendor") != bootstrap.Refused ||
+				!strings.Contains(err.Error(), "an upstream of the name exists on the server") {
+				t.Fatalf("another spec: %v %v", err, res.Plan.Items)
+			}
+			if _, err := en.st.GetTenant(ctx, "beta"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("written before the refusal: %v", err)
+			}
+			// the same spec: reused, and followed in beta's channel
+			res, err = bootstrap.Run(ctx, en.d, beta(), adopt)
+			if err != nil || !res.Applied || planned(res.Plan, "upstream", "vendor") != bootstrap.Same ||
+				planned(res.Plan, "upstream", "core") != bootstrap.Same || planned(res.Plan, "follow", "prod upstream:vendor") != bootstrap.Create {
+				t.Fatalf("beta: %+v %v", res.Plan.Items, err)
+			}
+			var ups []store.Upstream
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					var err error
+					ups, err = tx.ListUpstreams(ctx)
+					return err
+				})
+			})
+			if len(ups) != 2 {
+				t.Fatalf("the server's upstreams: %+v", ups)
+			}
+			if evs := en.events(t, "upstream.add"); len(evs) != 2 {
+				t.Fatalf("upstream.add: %d", len(evs))
+			}
+			for _, tenant := range []string{"acme", "beta"} {
+				ch, err := en.st.GetChannel(ctx, tenant, "prod")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, u := range ups {
+					if mode, err := en.st.FollowMode(ctx, ch.ID, store.UpstreamSource(u.ID)); err != nil || mode != store.RuleAuto {
+						t.Fatalf("%s's prod following %s: %q %v", tenant, u.Name, mode, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 5b-6 (P23, the coordinator's review): every upstream a section would make counts
+// against limits.ceilings.upstreams at plan time, one whose DuckDB versions the section registers
+// (checked by itself, not by the trial insert) among them, so the plan refuses what the apply's adds
+// would.
+func TestBootstrapUpstreamCeiling(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			src, fp := newSource(t)
+			b := en.withUpstreams(t, src, fp) // vendor's v1.4.1 is the section's to register
+			old := store.MaxUpstreams
+			store.MaxUpstreams = 1
+			defer func() { store.MaxUpstreams = old }()
+			res, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), DryRun: true})
+			if err != nil && !errors.Is(err, bootstrap.ErrRefused) {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(res.Plan.Items, func(it bootstrap.Item) bool { return it.Kind == "upstream" && it.Name == "*" })
+			if i < 0 || res.Plan.Items[i].Action != bootstrap.Refused || !strings.Contains(res.Plan.Items[i].Detail, "would hold 2 upstreams (at most 1)") {
+				t.Fatalf("the plan: %v", res.Plan.Items)
 			}
 		})
 	}

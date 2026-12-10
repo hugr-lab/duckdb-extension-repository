@@ -62,20 +62,21 @@ func (r *Result) refuse(name, id, rule, reason string) {
 	}
 }
 
-// Sync asks for an upstream's relay run now (POST …/upstreams/{u}/licenses/sync).
-func (s *Service) Sync(ctx context.Context, a authz.Actor, tenant, name string) error {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
+// Sync asks for an upstream's relay run now (POST /api/v1/upstreams/{u}/licenses/sync): a server
+// administrator's (spec 0053 phase 5b-6: an upstream is the server's).
+func (s *Service) Sync(ctx context.Context, a authz.Actor, name string) error {
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return err
 	}
 	if !s.Enabled {
 		return ErrOff
 	}
 	var u store.Upstream
-	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error { u, err = tx.GetUpstream(ctx, t.ID, name); return err }); err != nil {
+	var err error
+	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error { u, err = tx.GetUpstream(ctx, name); return err }); err != nil {
 		return err
 	}
-	return s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseSyncLock(u.ID)}, func(tx *store.Tx) error {
+	return s.Store.InTxLocks(ctx, []string{store.LicenseSyncLock(u.ID)}, func(tx *store.Tx) error {
 		u, err := tx.GetUpstreamByID(ctx, u.ID)
 		if err != nil {
 			return err
@@ -86,18 +87,18 @@ func (s *Service) Sync(ctx context.Context, a authz.Actor, tenant, name string) 
 		if u.State != store.UpstreamActive {
 			return ErrPaused
 		}
-		return tx.RequestLicenseSync(ctx, t.ID, u.ID)
+		return tx.RequestLicenseSync(ctx, u.ID)
 	})
 }
 
-// LastSync is an upstream's last relay run (zero when it never ran).
-func (s *Service) LastSync(ctx context.Context, a authz.Actor, tenant, name string) (time.Time, *Result, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
+// LastSync is an upstream's last relay run (zero when it never ran): a server administrator's.
+func (s *Service) LastSync(ctx context.Context, a authz.Actor, name string) (time.Time, *Result, error) {
+	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return time.Time{}, nil, err
 	}
 	var u store.Upstream
-	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error { u, err = tx.GetUpstream(ctx, t.ID, name); return err }); err != nil {
+	var err error
+	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error { u, err = tx.GetUpstream(ctx, name); return err }); err != nil {
 		return time.Time{}, nil, err
 	}
 	ls, err := s.Store.GetLicenseSync(ctx, u.ID)
@@ -121,37 +122,31 @@ func (s *Service) RunUpstream(ctx context.Context, upstreamID string) (Result, e
 	started := s.Store.Now()
 	res := Result{Counts: map[string]int{}}
 	var u store.Upstream
-	var t store.Tenant
 	err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
 		var err error
-		if u, err = tx.GetUpstreamByID(ctx, upstreamID); err != nil {
-			return err
-		}
-		t, err = tx.GetTenantByID(ctx, u.TenantID)
+		u, err = tx.GetUpstreamByID(ctx, upstreamID)
 		return err
 	})
 	if err != nil {
 		return res, err
 	}
-	if t.State != store.TenantActive {
-		return res, nil
-	}
 	if !s.Enabled {
 		res.Error = ErrOff.Error()
 	} else if !relays(u) || u.State != store.UpstreamActive {
 		res.Error = ErrUpstream.Error()
-	} else if tokens, found, err := s.fetch(ctx, t.Name, u); err != nil {
+	} else if tokens, found, err := s.fetch(ctx, u); err != nil {
 		res.Error = err.Error()
 	} else if found {
-		err = s.apply(ctx, t, u, tokens, &res)
+		err = s.apply(ctx, u, tokens, &res)
 		if err != nil {
 			res.Error = err.Error()
 		}
 	}
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "licenses"}.String()
 	b, _ := json.Marshal(res)
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseSyncLock(u.ID)}, func(tx *store.Tx) error {
-		if err := tx.FinishLicenseSync(ctx, t.ID, u.ID, string(b), started); err != nil {
+	// spec 0053 phase 5b-6: the run is the server's (license.sync at the server)
+	err = s.Store.InTxLocks(ctx, []string{store.LicenseSyncLock(u.ID)}, func(tx *store.Tx) error {
+		if err := tx.FinishLicenseSync(ctx, u.ID, string(b), started); err != nil {
 			return err
 		}
 		fields := map[string]any{"upstream": u.Name, "counts": res.Counts}
@@ -161,19 +156,19 @@ func (s *Service) RunUpstream(ctx context.Context, upstreamID string) (Result, e
 		if len(res.Refused) > 0 {
 			fields["refused"] = res.Refused
 		}
-		return tx.Event(ctx, t.ID, actor, "license.sync", "upstream:"+u.Name, fields)
+		return tx.Event(ctx, "", actor, "license.sync", "upstream:"+u.Name, fields)
 	})
 	return res, err
 }
 
 // fetch reads the upstream's licences for this kista's credential: found false for a 404 (the
 // upstream serves none). A 401 forgets the token and tries once more.
-func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([]string, bool, error) {
+func (s *Service) fetch(ctx context.Context, u store.Upstream) ([]string, bool, error) {
 	// spec 0044: a host off egress.hosts is asked for no token
-	if err := egress.CheckHost(s.Hosts, u.Prefix, s.Log, "tenant", tenant, "upstream", u.Name); err != nil {
+	if err := egress.CheckHost(s.Hosts, u.Prefix, s.Log, "upstream", u.Name); err != nil {
 		return nil, false, err
 	}
-	cred, err := s.Credentials.For(ctx, u.Credential, tenant, u.Prefix)
+	cred, err := s.Credentials.For(ctx, u.Credential, u.Prefix)
 	switch {
 	case credential.NotConfigured(err):
 		return nil, false, errors.New("upstream.auth: the credential is not configured for this upstream")
@@ -187,7 +182,7 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 		if errors.As(err, &f) {
 			// a credential row (spec 0049): its own words with the outcome in the result; a refused
 			// client is the configuration's, an error, any other outcome a warning (spec 0053 phase 5b-4)
-			args := []any{"tenant", tenant, "upstream", u.Name, "credential", u.Credential, "outcome", f.Outcome, "status", f.Status, "code", f.Code}
+			args := []any{"upstream", u.Name, "credential", u.Credential, "outcome", f.Outcome, "status", f.Status, "code", f.Code}
 			if f.Refused() {
 				s.Log.Error("licenses: the identity provider refuses kista's own client; check the credential row", args...)
 			} else {
@@ -237,11 +232,11 @@ func (s *Service) fetch(ctx context.Context, tenant string, u store.Upstream) ([
 // apply stores an upstream's answer by spec 0012's rules, in one transaction: each licence checked
 // and bound to a name the upstream supplies, into the upstream's own entry (spec 0035) as a server
 // row (spec 0053 phase 5b-3: every tenant whose channel serves the entry serves it, a tenant's own row
-// winning there; until 5b-6 only the upstream's tenant's channels take its builds); the server rows of
-// its entry that the answer leaves out removed. The rows take the entry's server licence lock, and a
-// revocation is told at the server and in the tenant whose sources hold the entry (tellServerRow);
-// the run (license.sync) stays the upstream's tenant's until 5b-6.
-func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, tokens []string, res *Result) error {
+// winning there); the server rows of its entry that the answer leaves out removed. The rows take the
+// entry's server licence lock, and a revocation is told at the server and in every tenant whose
+// channels serve the entry (tellServerRow). The keys are read server-wide (phase 5b-6:
+// store.Tx.ServerLicenseKeys).
+func (s *Service) apply(ctx context.Context, u store.Upstream, tokens []string, res *Result) error {
 	actor := authz.Actor{Kind: authz.ActorSystem, ID: "licenses"}.String()
 	res.Counts["received"] = len(tokens)
 	type item struct {
@@ -281,7 +276,7 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 	// the transaction may run again: its counts reach res only once it holds
 	var counts map[string]int
 	var refused []Refusal
-	err = s.Store.InTenantTx(ctx, t.ID, []string{store.ServerLicenseLock(src)}, func(tx *store.Tx) error {
+	err = s.Store.InTxLocks(ctx, []string{store.ServerLicenseLock(src)}, func(tx *store.Tx) error {
 		// removing the upstream takes its entry's server licence lock too: one removed meanwhile is
 		// gone here; one paused or pointed elsewhere meanwhile does not take this answer
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
@@ -308,13 +303,13 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 				continue
 			}
 			// spec 0035: the licence verifies against the live keys of the upstream's own entry (spec
-			// 0021: the keys it brought), in the upstream's tenant until 5b-6. A refusal keeps a
+			// 0021: the keys it brought), server-wide (spec 0053 phase 5b-6). A refusal keeps a
 			// licence stored from this upstream (not a revocation): no live build of its entry
 			// declares its key now (its builds still held, an upgrade before the builds are fetched
 			// again, a rotation under way), so it is tried again at the next run, and ends with its
 			// grace meanwhile unless served again
 			keep[name] = true
-			if err := s.verifyIn(ctx, tx, t.ID, typ, src, it.tok, lb.of(src)); err != nil {
+			if err := s.verifyServer(ctx, tx, typ, src, it.tok, lb.of(src)); err != nil {
 				if r := refusal(err, it.tok); r != nil {
 					refused = append(refused, *r)
 					continue
@@ -344,7 +339,7 @@ func (s *Service) apply(ctx context.Context, t store.Tenant, u store.Upstream, t
 			}
 			switch {
 			case old.Version == 0:
-			case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, t.ID, old)):
+			case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, old)):
 				l.Visibility = old.Visibility
 			default:
 				refused = append(refused, Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",
@@ -416,14 +411,14 @@ func replaces(old, l store.License, now int64, dead bool) bool {
 	return old.GraceUntil <= now || dead || l.IssuedAt > old.IssuedAt || l.ExpiresAt > old.ExpiresAt
 }
 
-// deadKey reports whether a stored licence's key counts nowhere: refused by the server, or not a live
-// key of its name in its entry (spec 0035), in the tenant tenantID (a server row's: its upstream's
-// tenant until 5b-6). Such a licence is served nowhere, so it holds the entry for nobody.
-func (s *Service) deadKey(ctx context.Context, tx *store.Tx, tenantID string, l store.License) bool {
+// deadKey reports whether a stored server row's key counts nowhere: refused by the server, or not a
+// live key of its name in its upstream's entry (spec 0035), read server-wide (spec 0053 phase 5b-6:
+// store.Tx.ServerLicenseKeys). Such a licence is served nowhere, so it holds the entry for nobody.
+func (s *Service) deadKey(ctx context.Context, tx *store.Tx, l store.License) bool {
 	if s.Refuse[l.Key] {
 		return true
 	}
-	keys, err := tx.LiveLicenseKeys(ctx, tenantID, l.PackageType, l.Name, l.Entry)
+	keys, err := tx.ServerLicenseKeys(ctx, l.PackageType, l.Name, l.Entry)
 	if err != nil {
 		return false // as alive: the stored licence stays
 	}

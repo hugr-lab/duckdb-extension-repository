@@ -25,7 +25,7 @@ func TestPurgeTombstone(t *testing.T) {
 		land := func(b *store.Build) {
 			t.Helper()
 			inTx(t, s, func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, tn.ID, b); err != nil {
+				if err := tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), b); err != nil {
 					return err
 				}
 				return tx.SetLanded(ctx, b.ID)
@@ -68,7 +68,7 @@ func TestPurgeTombstone(t *testing.T) {
 			}
 			return tx.PurgeRelease(ctx, c)
 		})
-		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 3<<20 {
+		if used, err := s.SourceUsage(ctx, src); err != nil || used != 3<<20 {
 			t.Fatalf("the stored body counted: %d %v", used, err)
 		}
 		got, err := purge(tn.ID, b.ID)
@@ -88,7 +88,7 @@ func TestPurgeTombstone(t *testing.T) {
 		if ok, err := s.EntryExists(ctx, typ, src, "geo"); err != nil || ok {
 			t.Fatalf("an entry of tombstones only: %v %v", ok, err)
 		}
-		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 0 {
+		if used, err := s.SourceUsage(ctx, src); err != nil || used != 0 {
 			t.Fatalf("a tombstone counted: %d %v", used, err)
 		}
 		later := clock.Add(48 * time.Hour)
@@ -115,7 +115,7 @@ func TestPurgeTombstone(t *testing.T) {
 		}
 		// its slot stays taken: another body of the version is refused
 		other := cppBuild(tn, "geo", "1.0", "b")
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &other) }); !errors.Is(err, store.ErrCatalogueSlot) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(other.Source), &other) }); !errors.Is(err, store.ErrCatalogueSlot) {
 			t.Fatalf("another body in a tombstone's slot: %v", err)
 		}
 		if err := s.SlotTaken(ctx, tn.ID, other); !errors.Is(err, store.ErrCatalogueSlot) {
@@ -151,7 +151,7 @@ func TestPurgeTombstone(t *testing.T) {
 		if other.ID != b.ID || other.PackageVersion != "1.0" || other.Slot() != b.Slot() {
 			t.Fatalf("revived under another version: %+v", other)
 		}
-		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 3<<20 {
+		if used, err := s.SourceUsage(ctx, src); err != nil || used != 3<<20 {
 			t.Fatalf("the revived body counted: %d %v", used, err)
 		}
 	})
@@ -177,7 +177,7 @@ func TestEvictableBuilds(t *testing.T) {
 			if source != src {
 				b.Origin = store.OriginAdmin
 			}
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 			bl := blobRec(hash, hash, 3<<20)
 			noErr(t, putBlob(t, s, &bl))
 			return b
@@ -202,10 +202,10 @@ func TestEvictableBuilds(t *testing.T) {
 				BodyHash: old.BodyHash, Outcome: store.CellLanded, FetchedAt: clock})
 		})
 		// landed, old, taken and recent: no release holds them; released and the tombstone count nothing
-		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 4*(3<<20) {
+		if used, err := s.SourceUsage(ctx, src); err != nil || used != 4*(3<<20) {
 			t.Fatalf("the upstream's backlog: %d %v", used, err)
 		}
-		if used, err := s.SourceUsage(ctx, tn.ID, store.TenantSource(tn.ID)); err != nil || used != 3<<20 {
+		if used, err := s.SourceUsage(ctx, store.TenantSource(tn.ID)); err != nil || used != 3<<20 {
 			t.Fatalf("the tenant's backlog, its taken-back build no release holds: %d %v", used, err)
 		}
 		es, err := s.EvictableBuilds(ctx, src, 10)
@@ -233,7 +233,7 @@ func TestEvictableBuilds(t *testing.T) {
 				t.Fatalf("a kept build evicted %s: %v %v", id, ok, err)
 			}
 		}
-		if used, err := s.SourceUsage(ctx, tn.ID, src); err != nil || used != 3*(3<<20) {
+		if used, err := s.SourceUsage(ctx, src); err != nil || used != 3*(3<<20) {
 			t.Fatalf("the backlog after the eviction: %d %v", used, err)
 		}
 		// an upstream's taken-back build no release holds is the collector's (after its grace)
@@ -334,7 +334,7 @@ func TestPurgePlacementRace(t *testing.T) {
 			ver := "1." + string(rune('0'+i))
 			b := cppBuild(tn, "geo", ver, string(rune('a'+i)))
 			inTx(t, s, func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
+				if err := tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b); err != nil {
 					return err
 				}
 				return tx.SetLanded(ctx, b.ID)

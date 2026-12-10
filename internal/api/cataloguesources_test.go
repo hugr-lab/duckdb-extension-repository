@@ -6,18 +6,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Spec 0053 phase 5b-5: every tenant reads every source. GET …/catalogue/sources (P24) lists the
-// sources with a build in the catalogue and the reader's own (its source and its upstreams, removed
-// ones included, "own": the owner's, 2026-12-10), with a live upstream's kind, mode, fetch mode and
-// visibility and nothing else of it: the catalogue's readers'. Another tenant's own source is followed
-// and placed by hand, never another tenant's upstream (400, the interim); a release of another
-// source's build shows only who placed it and how, in a list, a release, a placement's answer and an
-// index row, its own tenant's all of it (the coordinator's review); another source's metadata is read
-// without who wrote it, and not written (403).
+// sources with a build in the catalogue (removed ones included), the reader's own source ("own": the
+// owner's, 2026-12-10) and (phase 5b-6) every live upstream, the server's and no tenant's own, with a
+// live upstream's kind, mode, fetch mode and visibility and nothing else of it: the catalogue's
+// readers'. Another tenant's own source and any upstream are followed, ruled and placed by hand (phase
+// 5b-6: 5b-5's 400 for another tenant's upstream gone); a release of another source's build shows only
+// who placed it and how, in a list, a release, a placement's answer and an index row, its own
+// tenant's all of it (the coordinator's review); another source's metadata is read without who wrote
+// it, and not written (403); an upstream's is a server administrator's to write, at PUT
+// /api/v1/catalogue/{source}/extensions/{ext}/meta (phase 5b-6), a tenant's write of it 403.
 func TestCatalogueSources(t *testing.T) {
 	m := newMgmt(t)
 	ta, oa, sa := m.toks["tenant admin"], m.toks["other admin"], m.toks["server admin"]
@@ -31,6 +34,21 @@ func TestCatalogueSources(t *testing.T) {
 	}
 	up := m.repoUpstream(t, "repo")
 	gone := m.repoUpstream(t, "gone")
+	landed := func(src, name, body string) {
+		t.Helper()
+		if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+			b := store.Build{Source: src, Name: name, PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+				DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat(body, 64), Origin: store.OriginUpstream, Visibility: store.Public, Checked: true,
+				CreatedBy: "system:upstream:x"}
+			if err := tx.FindOrInsertBuild(ctx, "", &b); err != nil { // an upstream's intake names no tenant
+				return err
+			}
+			return tx.SetLanded(ctx, b.ID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	landed(store.UpstreamSource(gone), "geo", "7") // a removed upstream with a build is listed
 	if err := store.ExecRaw(ctx, m.st, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", store.TimeArg(m.st, m.st.Now()), gone); err != nil {
 		t.Fatal(err)
 	}
@@ -58,47 +76,38 @@ func TestCatalogueSources(t *testing.T) {
 		}
 		return u
 	}
-	// other: acme's source (it has builds), its own; neither of acme's upstreams (no build)
-	srcs := sources(oa, "other")
-	if s := srcs["tenant:acme"]; s == nil || s["kind"] != "tenant" || s["name"] != "acme" || s["upstream"] != nil || s["own"] != nil {
-		t.Fatalf("acme's source: %v", srcs)
-	}
-	if s := srcs["tenant:other"]; s == nil || s["kind"] != "tenant" || s["own"] != true {
-		t.Fatalf("other's own source: %v", srcs)
-	}
-	if len(srcs) != 2 {
-		t.Fatalf("other's list: %v", srcs)
-	}
-	// acme: its own, its upstreams (removed too); not other's source (no build)
-	srcs = sources(ta, "acme")
-	if s := srcs["tenant:acme"]; s == nil || s["own"] != true {
-		t.Fatalf("acme's own source: %v", srcs)
-	}
-	if upstreamOf(srcs["upstream:repo"]); srcs["upstream:repo"]["own"] != true {
-		t.Fatalf("acme's upstream: %v", srcs["upstream:repo"])
-	}
-	if s := srcs["upstream-id:"+gone]; s == nil || s["removed"] != true || s["name"] != "gone" || s["upstream"] != nil || s["own"] != true {
-		t.Fatalf("a removed upstream: %v", srcs)
-	}
-	if len(srcs) != 3 || len(sources(sa, "acme")) != 3 {
-		t.Fatalf("acme's list: %v", srcs)
-	}
-	// a build lands from acme's upstream: other reads it, not its own
-	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		b := store.Build{Source: store.UpstreamSource(up), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
-			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("6", 64), Origin: store.OriginUpstream, Visibility: store.Public, Checked: true,
-			CreatedBy: "system:upstream:acme/repo"}
-		if err := tx.FindOrInsertBuild(ctx, m.tenantID(t), &b); err != nil {
-			return err
+	// each tenant: acme's source (it has builds), its own source, the live upstream repo (no build yet:
+	// the server's, followed before its first build) and the removed one with a build; no upstream is a
+	// tenant's own
+	for _, c := range []struct{ tok, tenant, other string }{{oa, "other", "tenant:acme"}, {ta, "acme", ""}, {sa, "acme", ""}} {
+		srcs := sources(c.tok, c.tenant)
+		if s := srcs["tenant:"+c.tenant]; s == nil || s["kind"] != "tenant" || s["own"] != true {
+			t.Fatalf("%s's own source: %v", c.tenant, srcs)
 		}
-		return tx.SetLanded(ctx, b.ID)
-	}); err != nil {
-		t.Fatal(err)
+		if c.other != "" {
+			if s := srcs[c.other]; s == nil || s["kind"] != "tenant" || s["name"] != "acme" || s["upstream"] != nil || s["own"] != nil {
+				t.Fatalf("acme's source read by %s: %v", c.tenant, srcs)
+			}
+		}
+		if upstreamOf(srcs["upstream:repo"]); srcs["upstream:repo"]["own"] != nil {
+			t.Fatalf("an upstream is no tenant's own: %v", srcs["upstream:repo"])
+		}
+		if s := srcs["upstream-id:"+gone]; s == nil || s["removed"] != true || s["name"] != "gone" || s["upstream"] != nil || s["own"] != nil {
+			t.Fatalf("a removed upstream: %v", srcs)
+		}
+		want := 3 // its own source, the live upstream, the removed one
+		if c.other != "" {
+			want++
+		}
+		if len(srcs) != want {
+			t.Fatalf("%s's list: %v", c.tenant, srcs)
+		}
 	}
-	if srcs = sources(oa, "other"); len(srcs) != 3 || srcs["upstream:repo"] == nil || srcs["upstream:repo"]["own"] != nil {
-		t.Fatalf("other's list with acme's upstream's build: %v", srcs)
+	// a build lands from the upstream: listed as before
+	landed(store.UpstreamSource(up), "json", "6")
+	if srcs := sources(oa, "other"); len(srcs) != 4 || srcs["upstream:repo"] == nil || srcs["upstream:repo"]["own"] != nil {
+		t.Fatalf("other's list with the upstream's build: %v", srcs)
 	}
-	upstreamOf(srcs["upstream:repo"])
 	// a source whose builds are all purged (tombstones) is listed to no other tenant
 	solo, err := m.env.ten.CreateTenant(ctx, admin, "solo", "")
 	if err != nil {
@@ -127,7 +136,8 @@ func TestCatalogueSources(t *testing.T) {
 		call(404, "GET", "/api/v1/tenants/acme/catalogue/sources", m.toks[who], "")
 	}
 
-	// other reads acme's entry, follows acme's own source and places from it; never acme's upstream
+	// other reads acme's entry, follows acme's own source and places from it; and any upstream (spec
+	// 0053 phase 5b-6: the server's)
 	if r := call(200, "GET", "/api/v1/tenants/other/catalogue?source=tenant:acme", oa, ""); !strings.Contains(string(r.body), `"name":"tresor"`) {
 		t.Fatalf("other's catalogue of acme's source: %s", r.body)
 	}
@@ -146,15 +156,8 @@ func TestCatalogueSources(t *testing.T) {
 	}
 	const OC = "/api/v1/tenants/other/channels/prod"
 	call(200, "PUT", OC+"/follows/tenant:acme", oa, "")
-	for _, path := range []string{OC + "/follows/upstream:repo", OC + "/sources/json"} {
-		body := ""
-		if strings.HasSuffix(path, "/json") {
-			body = `{"source":"upstream:repo","mode":"manual"}`
-		}
-		if r := call(400, "PUT", path, oa, body); !strings.Contains(string(r.body), "another tenant's upstream") {
-			t.Fatalf("PUT %s: %s", path, r.body)
-		}
-	}
+	call(200, "PUT", OC+"/follows/upstream:repo", oa, "")
+	call(200, "PUT", OC+"/sources/json", oa, `{"source":"upstream:repo","mode":"manual"}`)
 	// the build carries provenance: who published it, with what key, an upstream's credential and URL
 	if err := store.ExecRaw(ctx, m.st, "UPDATE builds SET provenance = ? WHERE source = ? AND name = 'tresor' AND package_version = '1.0'",
 		`{"actor":"os:1:pub","provider":"key","key":"SHA256:abc","credential":"open","upstream":"https://up.example/x"}`,
@@ -227,5 +230,68 @@ func TestCatalogueSources(t *testing.T) {
 	}
 	if r := call(403, "PUT", "/api/v1/tenants/other"+meta, oa, `{"summary":"x"}`); r.json(t)["type"] != "urn:kista:problem:forbidden" {
 		t.Fatalf("other writes acme's: %s", r.body)
+	}
+	// an upstream's metadata: a server administrator's to write, on the server's route (and on a
+	// tenant's, as the server's write: the CLI's catalogue meta); read by every tenant without who wrote
+	// it; a tenant's write 403
+	const umeta = "/catalogue/upstream:repo/extensions/json/meta"
+	for _, c := range []struct{ tok, tenant string }{{ta, "acme"}, {oa, "other"}} {
+		if r := call(403, "PUT", "/api/v1/tenants/"+c.tenant+umeta, c.tok, `{"summary":"x"}`); r.json(t)["type"] != "urn:kista:problem:forbidden" ||
+			!strings.Contains(string(r.body), "the server's") {
+			t.Fatalf("a tenant's route writes an upstream's metadata: %s", r.body)
+		}
+	}
+	for _, tok := range []string{ta, oa} {
+		call(404, "PUT", "/api/v1"+umeta, tok, `{"summary":"x"}`)
+	}
+	if r := call(200, "PUT", "/api/v1/tenants/acme"+umeta, sa, `{"summary":"on acme's route"}`).json(t); r["summary"] != "on acme's route" {
+		t.Fatalf("the server writes the upstream's on a tenant's route: %v", r)
+	}
+	if r := call(200, "PUT", "/api/v1"+umeta, sa, `{"summary":"JSON"}`).json(t); r["summary"] != "JSON" {
+		t.Fatalf("the server writes the upstream's: %v", r)
+	}
+	for _, c := range []struct{ tok, tenant string }{{ta, "acme"}, {oa, "other"}} {
+		if r := call(200, "GET", "/api/v1/tenants/"+c.tenant+umeta, c.tok, "").json(t); r["summary"] != "JSON" || r["set_by"] != nil {
+			t.Fatalf("%s reads the upstream's: %v", c.tenant, r)
+		}
+	}
+	call(404, "PUT", "/api/v1/catalogue/upstream:nosuch/extensions/json/meta", sa, `{"summary":"x"}`)
+	// the server's route reads too (the coordinator's review of 5b-6), who wrote it shown; a tenant's
+	// token is not found there
+	if r := call(200, "GET", "/api/v1"+umeta, sa, "").json(t); r["summary"] != "JSON" || r["set_by"] == nil {
+		t.Fatalf("the server reads the upstream's: %v", r)
+	}
+	for _, tok := range []string{ta, oa} {
+		call(404, "GET", "/api/v1"+umeta, tok, "")
+	}
+	// and names a deleted tenant's source, which a tenant's route answers as no source
+	gt, err := m.env.ten.CreateTenant(ctx, admin, "gone", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		b := store.Build{Source: store.TenantSource(gt.ID), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("6", 64), Origin: "admin", Visibility: store.Public, Checked: true, CreatedBy: "os:1:t"}
+		return tx.FindOrInsertBuild(ctx, gt.ID, &b)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.env.ten.SetTenantState(ctx, admin, "gone", store.TenantSuspended, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.env.ten.Delete(ctx, admin, "gone", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	const gmeta = "/catalogue/tenant:gone/extensions/geo/meta"
+	if r := call(200, "PUT", "/api/v1"+gmeta, sa, `{"summary":"Kept"}`).json(t); r["summary"] != "Kept" {
+		t.Fatalf("the server writes a deleted tenant's: %v", r)
+	}
+	if r := call(200, "GET", "/api/v1"+gmeta, sa, "").json(t); r["summary"] != "Kept" {
+		t.Fatalf("the server reads a deleted tenant's: %v", r)
+	}
+	call(404, "GET", "/api/v1/tenants/acme"+gmeta, ta, "")
+	evs, err := m.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "catalogue.meta", Limit: 10})
+	if err != nil || !slices.ContainsFunc(evs, func(e store.Event) bool { return strings.Contains(e.Data, `"source":"upstream:repo"`) }) {
+		t.Fatalf("the server's catalogue.meta: %+v %v", evs, err)
 	}
 }

@@ -18,24 +18,26 @@ func placePass(en *env) {
 func addUp(t *testing.T, en *env, name, follow string, platforms []string, entries ...store.UpstreamEntry) store.Upstream {
 	t.Helper()
 	sp := en.spec(entries...)
-	sp.Name, sp.FollowIn = name, follow
+	sp.Name = name
 	if platforms != nil {
 		sp.Platforms = platforms
 	}
-	u, err := en.up.Add(ctx, admin, "acme", sp)
+	u, err := en.addIn(sp, follow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return u
 }
 
-// syncUp syncs an upstream by name and runs the placement runner once.
+// syncUp syncs an upstream by name, runs it, and runs one placement pass (spec 0053 phase 5b-6,
+// P22: a run places at once in the passthrough channels only).
 func syncUp(t *testing.T, en *env, name string) {
 	t.Helper()
-	if _, err := en.up.Sync(ctx, admin, "acme", name, false); err != nil {
+	if _, err := en.up.Sync(ctx, admin, name, false); err != nil {
 		t.Fatal(err)
 	}
 	en.run.Once(ctx)
+	placePass(en)
 }
 
 // Spec 0053 phase 4d (post-PR review): a removed source places nothing. An auto rule naming a
@@ -67,7 +69,7 @@ func TestRemovedSourcePlacesNothing(t *testing.T) {
 		if rs := en.releases(t, "acl"); len(rs) != 1 {
 			t.Fatalf("placed within the delay: %+v", rs)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "prod", 0); err != nil {
@@ -95,7 +97,7 @@ func TestReplacedSourceServedOnce(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		r := addUp(t, en, "r-repo", "prod", nil, store.UpstreamEntry{Name: "acl"})
 		syncUp(t, en, "r-repo")
-		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		// b, followed manual, takes the name and places nothing: r's 1.0 is still served, as selected
@@ -190,14 +192,14 @@ func TestOneRemovedSourceServed(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		addUp(t, en, "r1", "prod", nil, store.UpstreamEntry{Name: "acl"})
 		syncUp(t, en, "r1")
-		if err := en.up.Remove(ctx, admin, "acme", "r1", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r1", 0); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
 		r2 := addUp(t, en, "r2", "prod", nil, store.UpstreamEntry{Name: "acl"})
 		syncUp(t, en, "r2")
 		placePass(en)
-		if err := en.up.Remove(ctx, admin, "acme", "r2", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r2", 0); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
@@ -251,7 +253,7 @@ func TestTakeNameRenewsSnapshot(t *testing.T) {
 		if v := served(); v != "2.0" {
 			t.Fatalf("r's 2.0 not served: %q", v)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		if v := served(); v != "2.0" {
@@ -273,7 +275,7 @@ func TestNotCurrentKeepsReplacement(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		addUp(t, en, "r-repo", "prod", nil, store.UpstreamEntry{Name: "acl"})
 		syncUp(t, en, "r-repo")
-		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))

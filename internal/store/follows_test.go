@@ -20,8 +20,8 @@ func TestDueFollows(t *testing.T) {
 		src := store.UpstreamSource(u.ID)
 		build := func(ver, hash string) {
 			b := cppBuild(tn, "geo", ver, hash)
-			b.Source = src
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			b.Source, b.DuckDBVersion = src, "v2.0.1" // the channel's (spec 0053 phase 5b-6: a due look's servable builds)
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		}
 		due := func() int {
 			fs, err := s.DueFollows(ctx, false)
@@ -126,7 +126,7 @@ func TestFollowModes(t *testing.T) {
 		// a look, and a rule of the follow's
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = srcs[0]
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		inTx(t, s, func(tx *store.Tx) error {
 			_, err := tx.SetChannelRule(ctx, ch.ID, "geo", srcs[0], store.RuleFollow, "system:placement")
 			return err
@@ -242,7 +242,7 @@ func TestFollowModes(t *testing.T) {
 		clock = clock.Add(time.Second)
 		b2 := cppBuild(tn, "tiles", "1.0", "b")
 		b2.Source = srcs[0]
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b2) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b2.Source), &b2) })
 		if names, err := s.SourceNamesSince(ctx, b.PackageType, srcs[0], since); err != nil || len(names) != 1 || !names["tiles"] {
 			t.Fatalf("names since: %v %v", names, err)
 		}

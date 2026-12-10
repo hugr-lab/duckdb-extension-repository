@@ -83,9 +83,9 @@ func TestUpstreamLazyFollow(t *testing.T) {
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
-	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + srcPort + "/acme/prod",
-		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
-		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: demo}}}); err != nil {
+	if _, err := addUpstream(ctx, dst, up, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + srcPort + "/acme/prod",
+		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
+		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: demo}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	// the upstream is the catalogue's: prod follows it no more, lab does
@@ -136,7 +136,7 @@ func TestUpstreamLazyFollow(t *testing.T) {
 }
 
 // Spec 0053 phase 4b: a bundle import fills the catalogue, and a channel takes it by a follow. A
-// site imports a bundle into its bundle-mode upstream air, made in prod; edge follows air too, and
+// site imports a bundle into its bundle-mode upstream air, which prod follows; edge follows air too, and
 // DuckDB at the pin installs and loads the extension from edge.
 func TestBundleFollow(t *testing.T) {
 	b := needBuild(t)
@@ -158,8 +158,8 @@ func TestBundleFollow(t *testing.T) {
 	}
 	gwUp := &upstream.Service{Store: gw.st, Releases: gw.rel, Blob: gw.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := gwUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
-		Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
+	if _, err := addUpstream(ctx, gw, gwUp, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix,
+		Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: name}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,9 +171,9 @@ func TestBundleFollow(t *testing.T) {
 	}
 	siteUp := &upstream.Service{Store: site.st, Releases: site.rel, Blob: site.blob, Fetch: none, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
+	if _, err := addUpstream(ctx, site, siteUp, upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix,
 		Mode: store.ModeBundle, Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public,
-		Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
+		Entries: []store.UpstreamEntry{{Name: name}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := site.rel.SetFollow(ctx, serveAdmin, "acme", "edge", "upstream:air", ""); err != nil {
@@ -187,21 +187,22 @@ func TestBundleFollow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := siteUp.Plan(ctx, serveAdmin, "acme", upstream.PlanTargets{}, []string{bundleFP})
+	plan, err := siteUp.Plan(ctx, serveAdmin, upstream.PlanTargets{}, []string{bundleFP})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pd, _ := json.Marshal(plan)
 	var buf bytes.Buffer
-	res, err := gwUp.Export(ctx, serveAdmin, "acme", &buf, upstream.ExportOptions{Plan: pd, Key: bundleKey, Sync: true, Holder: "e2e",
+	res, err := gwUp.Export(ctx, serveAdmin, &buf, upstream.ExportOptions{Plan: pd, Key: bundleKey, Sync: true, Holder: "e2e",
 		PublicURL: "https://" + gw.addr, Version: "kista e2e"})
 	if err != nil || res.Failed() {
 		t.Fatalf("export: %+v %v", res, err)
 	}
-	ir, err := siteUp.Import(ctx, serveAdmin, "acme", &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
+	ir, err := siteUp.Import(ctx, serveAdmin, &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
 	if err != nil || len(ir.Targets) != 1 || ir.Targets[0].Result.Counts[store.CellLanded] != 1 {
 		t.Fatalf("import: %+v %v", ir, err)
 	}
+	site.place(ctx) // an import places in the passthrough channels only; edge by the pass (spec 0053 phase 5b-6, P22)
 	mustOK(t, newSession(t, b, nil).exec(
 		createRepo("edge", "http://"+site.addr+"/acme/edge", edgePEM),
 		"INSTALL "+name+" FROM edge",

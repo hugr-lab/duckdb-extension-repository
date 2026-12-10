@@ -24,21 +24,21 @@ import (
 // under the channel's key.
 func TestPullThroughAnyName(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "*"}))
+		u, err := en.add(en.pullSpec(store.UpstreamEntry{Name: "*"}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		second := en.spec(store.UpstreamEntry{Name: "listed"})
 		second.Name = "second"
-		if _, err := en.up.Add(ctx, admin, "acme", second); err != nil {
+		if _, err := en.add(second); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := placeOwn(en.rel, "prod", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "own_duckdb_cpp_init"), "own"); err != nil {
 			t.Fatal(err)
 		}
 		// "*" on a pull-through upstream of DuckDB's core repository, in a signed channel, as any other
-		core, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-pull", Kind: store.UpstreamCore, FollowIn: "other",
-			Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}})
+		core, err := en.addIn(upstream.Spec{Name: "core-pull", Kind: store.UpstreamCore,
+			Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}, "other")
 		if err != nil {
 			t.Fatalf("a pull-through * on a core upstream: %v", err)
 		}
@@ -60,7 +60,7 @@ func TestPullThroughAnyName(t *testing.T) {
 		en.up.Log = slog.New(slog.NewTextHandler(&logs, nil))
 		p := en.puller()
 		for _, n := range []string{"httpfs", "parquet"} {
-			p.Offer(release.Miss{TenantID: core.TenantID, UpstreamID: core.ID, ChannelID: en.chID(t, "other"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
+			p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: core.ID, ChannelID: en.chID(t, "other"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: n})
 		}
 		p.Drain(ctx)
 		rs := en.releasesIn(t, "other", "httpfs")
@@ -131,7 +131,7 @@ func TestListedNameAndPublication(t *testing.T) {
 		}
 		sp := en.spec(store.UpstreamEntry{Name: "httpfs"}, store.UpstreamEntry{Name: "tresor"})
 		sp.FetchMode = store.FetchLazy
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.add(sp)
 		if err != nil {
 			t.Fatalf("httpfs listed on a repository upstream: %v", err)
 		}
@@ -144,7 +144,7 @@ func TestListedNameAndPublication(t *testing.T) {
 		}
 		ask := func(name string) {
 			p := en.puller()
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true})
 			p.Drain(ctx)
 		}

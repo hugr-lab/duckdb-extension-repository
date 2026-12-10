@@ -500,8 +500,8 @@ Each `dns.ipBlocks` entry takes `ports` (default `dns.ports`), UDP and TCP each.
 - **Host names.** A NetworkPolicy has no host names, and kista asks its proxy to `CONNECT` to the
   address it checked, so neither the policy nor a filtering proxy can narrow kista to named hosts.
   `egress.hosts` with `egress.hosts_enforce: true` does it in kista
-  ([Upstreams](../upstreams.md#the-host-list)): the hosts tenants' upstreams and issuers may
-  reach, checked by name before any connection, beside this policy's address rules.
+  ([Upstreams](../upstreams.md#the-host-list)): the hosts the server's upstreams and the tenants'
+  issuers may reach, checked by name before any connection, beside this policy's address rules.
 - **Egress addresses are not an identity.** A host that trusts requests by their source address (an
   operations realm, an admin console) must not allow the cluster's egress IPs or NAT gateway that
   kista's requests leave from; restrict it to the operators' networks.
@@ -567,7 +567,7 @@ spool:
 ```
 
 - **In the serving pod**, the bundle on standard input:
-  `kubectl -n kista exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml bundle import acme - < acme.kbundle`.
+  `kubectl -n kista exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml bundle import - < site.kbundle`.
   With SQLite, or a `blobVolume` that is not `ReadWriteMany`, this is the only way: a second pod
   cannot mount the volume.
 - **As a Job**, wherever `adminJobs` are allowed: upload the bundle under the blob domain's
@@ -577,7 +577,7 @@ spool:
 
 ```yaml
 adminJobs:
-  - {name: bundle-import, args: [bundle, import, acme, "blob:default/imports/acme.kbundle"]}
+  - {name: bundle-import, args: [bundle, import, "blob:default/imports/site.kbundle"]}
 ```
 
 ```bash

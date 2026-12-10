@@ -93,4 +93,11 @@ func TestCeilings(t *testing.T) {
 	if cfg, err := Load(write(t, base+"limits: { ceilings: { publisher_keys: 3 } }\n"), nil); err != nil || cfg.Limits.Ceilings.Settings().PublisherKeys != 3 {
 		t.Errorf("limits.ceilings.publisher_keys: %v", err)
 	}
+	// spec 0053 phase 5b-6 (P23): a matrix's cap is per upstream, the server's; no tenant's sum
+	if _, err := Load(write(t, base+"limits: { ceilings: { tenant_cells: 3 } }\n"), nil); err == nil || !strings.Contains(err.Error(), "tenant_cells") {
+		t.Errorf("limits.ceilings.tenant_cells was taken: %v", err)
+	}
+	if cfg, err := Load(write(t, base+"limits: { ceilings: { upstream_cells: 3 } }\n"), nil); err != nil || cfg.Limits.Ceilings.Settings().UpstreamCells != 3 {
+		t.Errorf("limits.ceilings.upstream_cells: %v", err)
+	}
 }

@@ -341,7 +341,7 @@ func serverLicenseVisibility(visibility string) handler {
 // syncLicenses asks for an upstream's licence relay now (202), and answers its last run.
 func (h *Handler) syncLicenses(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	if err := h.o.Licenses.Sync(r.Context(), a, p["t"], p["name"]); err != nil {
+	if err := h.o.Licenses.Sync(r.Context(), a, p["name"]); err != nil {
 		h.licenseErr(w, err)
 		return
 	}
@@ -355,7 +355,7 @@ func (h *Handler) licenseSync(w http.ResponseWriter, r *http.Request, c caller, 
 
 func (h *Handler) lastLicenseSync(w http.ResponseWriter, r *http.Request, c caller, p params, status int) {
 	a, _ := c.actor()
-	at, res, err := h.o.Licenses.LastSync(r.Context(), a, p["t"], p["name"])
+	at, res, err := h.o.Licenses.LastSync(r.Context(), a, p["name"])
 	if err != nil {
 		h.licenseErr(w, err)
 		return

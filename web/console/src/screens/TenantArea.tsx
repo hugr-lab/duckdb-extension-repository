@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { Ban, BarChart3, Boxes, CloudDownload, Fingerprint, Gauge, Inbox, KeyRound, Library, List, Package, Send, ShieldCheck } from 'lucide-react'
+import { Ban, BarChart3, Boxes, Fingerprint, Gauge, Inbox, KeyRound, Library, List, Package, Send, ShieldCheck } from 'lucide-react'
 import { type Perms, useTenant } from '../lib/context'
 import { useSections, type NavItem } from '../lib/frame'
 import { HomeProvider, useHome } from '../lib/home'
@@ -16,7 +16,6 @@ import { Identity } from './Identity'
 import { Licenses } from './Licenses'
 import { Limits } from './Limits'
 import { PublisherKeys } from './PublisherKeys'
-import { UpstreamPage, Upstreams } from './Upstreams'
 import { Release } from './Release'
 import { Stats } from './Stats'
 
@@ -46,8 +45,6 @@ function Area({ label }: { label?: React.ReactNode }) {
       <Route path="catalogue/:name" element={<CatalogueNamePage />} />
       <Route path="catalogue/:source/:name" element={<CatalogueNamePage />} />
       <Route path="decisions" element={<Decisions />} />
-      <Route path="upstreams" element={<Upstreams />} />
-      <Route path="upstreams/:name" element={<UpstreamPage />} />
       <Route path="blocks" element={<Blocks />} />
       <Route path="licenses" element={<Licenses />} />
       <Route path="limits" element={<Limits />} />
@@ -75,7 +72,6 @@ export function tenantSections(perms: Perms, base: string, waiting = 0): NavItem
     tabs.push({ to: `${base}/decisions`, label: 'Needs a decision', icon: Inbox, badge: waiting })
   }
   if (admin) tabs.push({ to: `${base}/channels`, label: 'Channels', icon: Package })
-  if (perms.tenantAdmin) tabs.push({ to: `${base}/upstreams`, label: 'Upstreams', icon: CloudDownload })
   // the organisation: who may do what, and what the tenant holds besides its channels
   const org = 'Organisation'
   if (perms.tenantAdmin || perms.groups.length > 0) tabs.push({ to: `${base}/groups`, label: 'Groups', icon: Boxes, section: org })

@@ -176,10 +176,10 @@ func (en *tenv) add(t *testing.T, sp credential.Spec) credential.View {
 	return v
 }
 
-// upstream records an upstream of a tenant naming a credential.
-func (en *tenv) upstream(t *testing.T, tenantID, name, cred string) {
+// upstream records an upstream, the server's (spec 0053 phase 5b-6), naming a credential.
+func (en *tenv) upstream(t *testing.T, name, cred string) {
 	t.Helper()
-	u := store.Upstream{TenantID: tenantID, Name: name, Kind: store.UpstreamRepo, Prefix: prefix + "/" + name,
+	u := store.Upstream{Name: name, Kind: store.UpstreamRepo, Prefix: prefix + "/" + name,
 		Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: cred,
 		Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 	if err := en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) }); err != nil {
@@ -187,13 +187,13 @@ func (en *tenv) upstream(t *testing.T, tenantID, name, cred string) {
 	}
 }
 
-// Spec 0053 phase 5b-4: the one resolver, one name space: a file entry by its name (for the tenants
-// it lists, until 5b-6), else a row by its bare name, for an upstream of any tenant; a prefix the row
+// Spec 0053 phase 5b-4: the one resolver, one name space: a file entry by its name, else a row by
+// its bare name (phase 5b-6: an upstream is the server's, so neither names tenants); a prefix the row
 // does not cover and a name of neither are today's answers; a name outside the grammar is unknown
 // without a read; a failed read is itself.
 func TestResolver(t *testing.T) {
 	rows(t, func(t *testing.T, en *tenv) {
-		reg, err := credential.New([]config.Credential{{Name: "configured", Tenants: []string{"acme"}, Prefixes: []string{prefix},
+		reg, err := credential.New([]config.Credential{{Name: "configured", Prefixes: []string{prefix},
 			Kind: "token_file", TokenFile: write(t, "token", "configured-token")}}, credential.Deps{})
 		if err != nil {
 			t.Fatal(err)
@@ -206,23 +206,21 @@ func TestResolver(t *testing.T) {
 			t.Fatal("IsConfigured")
 		}
 
-		// a file entry: its tenants only, no row read, no request
-		c, err := en.res.For(ctx, "configured", "acme", prefix+"/prod")
+		// a file entry: no row read, no request; another prefix's not allowed
+		c, err := en.res.For(ctx, "configured", prefix+"/prod")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if tok, err := c.Token(ctx); err != nil || tok != "configured-token" || en.idp.requests() != 0 {
 			t.Fatalf("a file entry: %q %v", tok, err)
 		}
-		if _, err := en.res.For(ctx, "configured", "other", prefix); !errors.Is(err, credential.ErrNotAllowed) {
-			t.Fatalf("a file entry for a tenant it does not list: %v", err)
+		if _, err := en.res.For(ctx, "configured", "https://other.example/acme"); !errors.Is(err, credential.ErrNotAllowed) {
+			t.Fatalf("a file entry at a prefix it does not cover: %v", err)
 		}
-		// a row: for an upstream of any tenant, its allow_public carried
-		for _, tenant := range []string{"acme", "other"} {
-			c, err = en.res.For(ctx, "enterest", tenant, prefix+"/prod")
-			if err != nil || c.Name != "enterest" || !c.AllowPublic {
-				t.Fatalf("a row for %s: %+v %v", tenant, c, err)
-			}
+		// a row: its allow_public carried
+		c, err = en.res.For(ctx, "enterest", prefix+"/prod")
+		if err != nil || c.Name != "enterest" || !c.AllowPublic {
+			t.Fatalf("a row: %+v %v", c, err)
 		}
 		if tok, err := c.Token(ctx); err != nil || tok != "tok-1" || en.idp.requests() != 1 {
 			t.Fatalf("a row's token: %q %v", tok, err)
@@ -230,7 +228,7 @@ func TestResolver(t *testing.T) {
 
 		// unknown: no row, and every name that is none (the old tenant:<name> form among them)
 		for _, name := range []string{"nosuch", "tenant:enterest", "Enterest", "enterest:x", "bundle:" + prefix, strings.Repeat("a", 33), ""} {
-			_, err := en.res.For(ctx, name, "acme", prefix)
+			_, err := en.res.For(ctx, name, prefix)
 			if !errors.Is(err, credential.ErrUnknown) || !credential.NotConfigured(err) {
 				t.Errorf("%q: %v, want unknown", name, err)
 			}
@@ -239,7 +237,7 @@ func TestResolver(t *testing.T) {
 		for p, covered := range map[string]bool{prefix: true, prefix + "/prod": true, prefix + "corp/prod": false,
 			"https://source.example/beta": false, "https://source.example": false, "https://source.example:8443/acme": false,
 			"http://source.example/acme": false, "https://other.example/acme": false, "https://source.example/acme/../beta": false} {
-			_, err := en.res.For(ctx, "enterest", "acme", p)
+			_, err := en.res.For(ctx, "enterest", p)
 			if covered != (err == nil) || !covered && (!errors.Is(err, credential.ErrNotAllowed) || !credential.NotConfigured(err)) {
 				t.Errorf("prefix %s: %v, covered %v", p, err, covered)
 			}
@@ -248,25 +246,25 @@ func TestResolver(t *testing.T) {
 		// a failed read is itself, never "not configured"
 		gone, cancel := context.WithCancel(ctx)
 		cancel()
-		_, err = en.res.For(gone, "enterest", "acme", prefix)
+		_, err = en.res.For(gone, "enterest", prefix)
 		var re *credential.ReadError
 		if err == nil || credential.NotConfigured(err) || !errors.As(err, &re) || err.Error() != "credential: the credential could not be read" {
 			t.Fatalf("a failed read: %v", err)
 		}
 		// a file entry and a name outside the grammar need no read: they resolve whatever the context
-		if _, err := en.res.For(gone, "configured", "acme", prefix); err != nil {
+		if _, err := en.res.For(gone, "configured", prefix); err != nil {
 			t.Fatalf("a file entry with a cancelled context: %v", err)
 		}
-		if _, err := en.res.For(gone, "Bad Name", "acme", prefix); !errors.Is(err, credential.ErrUnknown) {
+		if _, err := en.res.For(gone, "Bad Name", prefix); !errors.Is(err, credential.ErrUnknown) {
 			t.Fatalf("a name outside the grammar: %v", err)
 		}
 
 		// inside a transaction the row read is the transaction's
 		if err := en.st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
-			if _, err := en.res.ForTx(ctx, tx, "enterest", "acme", prefix); err != nil {
+			if _, err := en.res.ForTx(ctx, tx, "enterest", prefix); err != nil {
 				t.Errorf("in a transaction: %v", err)
 			}
-			if _, err := en.res.ForTx(ctx, tx, "configured", "acme", prefix); err != nil {
+			if _, err := en.res.ForTx(ctx, tx, "configured", prefix); err != nil {
 				t.Errorf("a file entry in a transaction: %v", err)
 			}
 			row, err := tx.GetCredential(ctx, "enterest")
@@ -276,7 +274,7 @@ func TestResolver(t *testing.T) {
 			if err := tx.DeleteCredential(ctx, row); err != nil {
 				return err
 			}
-			if _, err := en.res.ForTx(ctx, tx, "enterest", "acme", prefix); !errors.Is(err, credential.ErrUnknown) {
+			if _, err := en.res.ForTx(ctx, tx, "enterest", prefix); !errors.Is(err, credential.ErrUnknown) {
 				t.Errorf("a row removed in this transaction: %v", err)
 			}
 			return errors.New("rolled back")
@@ -286,13 +284,13 @@ func TestResolver(t *testing.T) {
 
 		// no resolver, and one of file entries only: no row is known
 		var none *credential.Resolver
-		if _, err := none.For(ctx, "enterest", "acme", prefix); !errors.Is(err, credential.ErrUnknown) {
+		if _, err := none.For(ctx, "enterest", prefix); !errors.Is(err, credential.ErrUnknown) {
 			t.Fatalf("a nil resolver: %v", err)
 		}
-		if none.MayPublish(ctx, nil, "acme", "enterest", time.Time{}) || none.Infos() != nil || none.IsConfigured("configured") {
+		if none.MayPublish(ctx, nil, "enterest", time.Time{}) || none.Infos() != nil || none.IsConfigured("configured") {
 			t.Fatal("a nil resolver allows nothing")
 		}
-		if _, err := credential.Configured(reg).For(ctx, "enterest", "acme", prefix); !errors.Is(err, credential.ErrUnknown) {
+		if _, err := credential.Configured(reg).For(ctx, "enterest", prefix); !errors.Is(err, credential.ErrUnknown) {
 			t.Fatalf("a resolver of file entries only: %v", err)
 		}
 	})
@@ -304,12 +302,12 @@ func TestResolver(t *testing.T) {
 func TestMayPublish(t *testing.T) {
 	rows(t, func(t *testing.T, en *tenv) {
 		reg, err := credential.New([]config.Credential{
-			{Name: "open", Tenants: []string{"*"}, Prefixes: []string{prefix}, Kind: "token_file", TokenFile: "/x", AllowPublic: true},
-			{Name: "closed", Tenants: []string{"*"}, Prefixes: []string{prefix}, Kind: "token_file", TokenFile: "/x"}}, credential.Deps{})
+			{Name: "open", Prefixes: []string{prefix}, Kind: "token_file", TokenFile: "/x", AllowPublic: true},
+			{Name: "closed", Prefixes: []string{prefix}, Kind: "token_file", TokenFile: "/x"}}, credential.Deps{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		bundles, err := credential.NewBundleSources([]config.BundleSource{{Prefixes: []string{"https://b.example/"}, Tenants: []string{"acme"}, AllowPublic: true}})
+		bundles, err := credential.NewBundleSources([]config.BundleSource{{Prefixes: []string{"https://b.example/"}, AllowPublic: true}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -324,19 +322,13 @@ func TestMayPublish(t *testing.T) {
 			"bundle:https://b.example/x": true, "bundle:https://c.example/x": false,
 		}
 		for name, w := range want {
-			if got := en.res.MayPublish(ctx, nil, "acme", name, time.Time{}); got != w {
+			if got := en.res.MayPublish(ctx, nil, name, time.Time{}); got != w {
 				t.Errorf("%q: %v, want %v", name, got, w)
 			}
 		}
-		if en.res.MayPublish(ctx, nil, "beta", "bundle:https://b.example/x", time.Time{}) {
-			t.Error("a bundle source of another tenant")
-		}
-		if !en.res.MayPublish(ctx, nil, "beta", "row-open", time.Time{}) {
-			t.Error("a row is the server's, for every tenant")
-		}
 		// through a transaction: what it sees, a removal in it included
 		if err := en.st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
-			if !en.res.MayPublish(ctx, tx, "acme", "row-open", time.Time{}) || en.res.MayPublish(ctx, tx, "acme", "row-closed", time.Time{}) {
+			if !en.res.MayPublish(ctx, tx, "row-open", time.Time{}) || en.res.MayPublish(ctx, tx, "row-closed", time.Time{}) {
 				t.Error("in a transaction")
 			}
 			row, err := tx.GetCredential(ctx, "row-open")
@@ -346,7 +338,7 @@ func TestMayPublish(t *testing.T) {
 			if err := tx.DeleteCredential(ctx, row); err != nil {
 				return err
 			}
-			if en.res.MayPublish(ctx, tx, "acme", "row-open", time.Time{}) {
+			if en.res.MayPublish(ctx, tx, "row-open", time.Time{}) {
 				t.Error("a row removed in this transaction")
 			}
 			return errors.New("rolled back")
@@ -361,13 +353,13 @@ func TestMayPublish(t *testing.T) {
 		if _, err := en.svc.Put(ctx, osAdmin, spec("row-open"), v.Version); err != nil {
 			t.Fatal(err)
 		}
-		if en.res.MayPublish(ctx, nil, "acme", "row-open", time.Time{}) {
+		if en.res.MayPublish(ctx, nil, "row-open", time.Time{}) {
 			t.Error("allow_public turned off")
 		}
 		if err := en.svc.Remove(ctx, osAdmin, "row-closed", 0); err != nil {
 			t.Fatal(err)
 		}
-		if en.res.MayPublish(ctx, nil, "acme", "row-closed", time.Time{}) {
+		if en.res.MayPublish(ctx, nil, "row-closed", time.Time{}) {
 			t.Error("a removed row")
 		}
 		// a failed read fails closed, logged as the server's error
@@ -375,11 +367,11 @@ func TestMayPublish(t *testing.T) {
 		cancel()
 		public.Name = "again"
 		en.add(t, public)
-		if en.res.MayPublish(gone, nil, "acme", "again", time.Time{}) || !strings.Contains(en.logs.String(), "failing closed") {
+		if en.res.MayPublish(gone, nil, "again", time.Time{}) || !strings.Contains(en.logs.String(), "failing closed") {
 			t.Fatalf("a failed read: %s", en.logs)
 		}
 		// no rows to read: a resolver of file entries only
-		if credential.Configured(reg).MayPublish(ctx, nil, "acme", "again", time.Time{}) || !credential.Configured(reg).MayPublish(ctx, nil, "acme", "open", time.Time{}) {
+		if credential.Configured(reg).MayPublish(ctx, nil, "again", time.Time{}) || !credential.Configured(reg).MayPublish(ctx, nil, "open", time.Time{}) {
 			t.Error("a resolver of file entries only")
 		}
 	})
@@ -414,7 +406,7 @@ func verifyAssertion(t *testing.T, k keys.ClientKey, assertion string) (map[stri
 
 func (en *tenv) resolve(t *testing.T, name string) *credential.Credential {
 	t.Helper()
-	c, err := en.res.For(ctx, name, "acme", prefix)
+	c, err := en.res.For(ctx, name, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +655,7 @@ func TestRowTokenSources(t *testing.T) {
 		// a second replica keeps its own source, and drops it when it finds no row
 		second := &credential.Rows{Store: en.st, Post: en.idp, Keys: en.ks, Now: en.now}
 		res2 := &credential.Resolver{Rows: second}
-		c2, err := res2.For(ctx, "enterest", "acme", prefix)
+		c2, err := res2.For(ctx, "enterest", prefix)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -676,7 +668,7 @@ func TestRowTokenSources(t *testing.T) {
 		if en.rs.Sources() != 0 {
 			t.Fatalf("the replica that removed the row keeps %d sources", en.rs.Sources())
 		}
-		if _, err := res2.For(ctx, "enterest", "acme", prefix); !errors.Is(err, credential.ErrUnknown) || second.Sources() != 0 {
+		if _, err := res2.For(ctx, "enterest", prefix); !errors.Is(err, credential.ErrUnknown) || second.Sources() != 0 {
 			t.Fatalf("the other replica, at its next resolve: %v, %d sources", err, second.Sources())
 		}
 		// a row of the same name added again is another row: another source, nothing of the old one
@@ -714,7 +706,7 @@ func TestRowTokenSingleFlight(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				c, err := en.res.For(ctx, "enterest", "acme", prefix)
+				c, err := en.res.For(ctx, "enterest", prefix)
 				if err == nil {
 					toks[i], _ = c.Token(ctx)
 				}

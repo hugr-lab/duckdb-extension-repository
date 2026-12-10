@@ -38,7 +38,7 @@ nothing on it that it cannot verify against two values that come another way.
 
 A bundle carries no revocations (spec 0053 phase 5b-1: [a remote's
 revocations](../upstreams.md#revocations-from-a-kista) are never applied): what the gateway took
-back or blocked is left out of the bundle, and what the site already holds stays until an
+back is left out of the bundle, and what the site already holds stays until an
 administrator at the site blocks it or a server administrator there takes it back.
 
 - **Out of band.** Two values must not come from the media: the trusted root's SHA-256 and the
@@ -147,7 +147,7 @@ ka channel create gw/core -kind signed
 ka version add $DUCKDB_VERSION -kind release
 ka channel versions gw/core -add $DUCKDB_VERSION
 ka key add gw/core -signer "$GATEWAY_SIGNER" -active
-ka upstream add gw core -kind duckdb-core -platforms $PLATFORM -extensions json,httpfs -public
+ka upstream add core -kind duckdb-core -platforms $PLATFORM -extensions json,httpfs -public
 ka channel follow gw/core upstream:core
 ```
 
@@ -162,19 +162,19 @@ gateway, for brevity. `keygen` prints the fingerprint: send it to the site out o
 kista bundle keygen -o bundle-key.pem | tee bundle-key.fingerprint
 ```
 
-At the site, pin the fingerprint for the tenant in `kista.yaml`. `kista admin` reads it on each
-run.
+At the site, pin the fingerprint in `kista.yaml`: a bundle it signs fills the server's bundle-mode
+upstreams. `kista admin` reads it on each run.
 
 ```yaml title="/etc/kista/kista.yaml at the site" ci=site-config
 upstreams:
   bundle_keys:
     - fingerprint: "sha256:…"   # what keygen printed, carried out of band
-      tenants: [acme]
 ```
 
 ## The site
 
-The site's bundle-mode upstreams say what it takes in. Here DuckDB's core extensions go into a
+The site's bundle-mode upstreams, the server's, say what it takes in; its tenants' channels follow
+them. Here DuckDB's core extensions go into a
 **passthrough** channel, which serves them with DuckDB's own signature, so DuckDB can autoload
 them from the site ([Autoloading and the passthrough channel](../duckdb.md#autoloading-and-the-passthrough-channel)).
 A signed channel takes core, community or another kista's extensions the same way, re-signed with
@@ -188,7 +188,7 @@ ka tenant create acme
 ka channel create acme/core -kind passthrough
 ka version add $DUCKDB_VERSION -kind release
 ka channel versions acme/core -add $DUCKDB_VERSION
-ka upstream add acme core -mode bundle -kind duckdb-core -platforms $PLATFORM \
+ka upstream add core -mode bundle -kind duckdb-core -platforms $PLATFORM \
   -extensions json,httpfs -public   # a passthrough channel's releases are public
 ka channel follow acme/core upstream:core
 ```
@@ -201,18 +201,18 @@ Each cycle carries a plan out and a bundle back.
    and the pinned bundle keys. The site keeps its own copy.
 
    ```bash title="At the site" ci=site
-   ka bundle plan acme -o plan.json
+   ka bundle plan -o plan.json
    cp plan.json transfer/
    ```
 
 2. **Export**, on the gateway: `-sync` runs the gateway's mirrors first. An export from a mirror
    reads its builds in the gateway's catalogue, with the signatures their source made, whether a
    channel places them or not (a channel's delay or `manual` rule holds nothing back from a
-   bundle); a taken-back or blocked build stays out, and a private one leaves only with
-   `-private`.
+   bundle, and no tenant's block applies); a taken-back build stays out, and a private one leaves
+   only with `-private`.
 
    ```bash title="On the connected side (the gateway)" ci=connected
-   ka bundle export gw -plan transfer/plan.json -key bundle-key.pem -o transfer/acme.kbundle -sync
+   ka bundle export -plan transfer/plan.json -key bundle-key.pem -o transfer/site.kbundle -sync
    ```
 
    It prints what each source gave and what it could not, and exits `1` when a source failed as a
@@ -224,10 +224,10 @@ Each cycle carries a plan out and a bundle back.
    `kista.yaml`, not against the plan.
 
    ```bash title="At the site" ci=site
-   kista bundle inspect transfer/acme.kbundle -plan plan.json
-   ka bundle import acme transfer/acme.kbundle -dry-run
-   ka bundle import acme transfer/acme.kbundle
-   ka upstream cells acme core
+   kista bundle inspect transfer/site.kbundle -plan plan.json
+   ka bundle import transfer/site.kbundle -dry-run
+   ka bundle import transfer/site.kbundle
+   ka upstream cells core
    ```
 
 The next cycle starts with a new plan. A bundle older than the last one imported is refused, and
@@ -240,19 +240,19 @@ bundle back changes nothing. In Kubernetes, the import runs in the serving pod o
 A licensed extension needs its licence at the site as well ([Licensing](../licensing.md)). A
 site without a route to the issuer receives it in the bundle, beside the extension's files:
 
-- **The site asks**: `ka bundle plan acme -licenses -o plan.json`. With
+- **The site asks**: `ka bundle plan -licenses -o plan.json`. With
   `-license-holder <sub>` it names the holder it expects: the gateway carries no other holder's
   licence, and the import takes none.
-- **The gateway agrees**: `ka bundle export gw … -licenses`. Without the flag it carries none, and
-  says so. It carries, for each repository source, the licences its tenant serves in that source's
-  entry (spec 0035) for the names whose files the bundle carries or the site already holds, in
-  force, at most 1,000 per source; a private release's name only with `-private`. It prints each
-  licence's name, holder and expiry. The licences the tenant serves are its own while they count,
-  else the entry's server rows: relayed from a credentialed upstream such as the issuer's (spec 0053).
-- **The import** takes each licence after the files are in and the site's channels have placed
-  them, a single time however many sources carry it, into the entry of **each** bundle-mode
-  upstream of a carrying source that supplies the name (a build of it released in a channel at the
-  site) and whose live keys verify it (spec 0035), as a [server row](../licensing.md#server-rows):
+- **The gateway agrees**: `ka bundle export … -licenses`. Without the flag it carries none, and
+  says so. It carries, for each repository source, the licences of that source's entry (spec 0035)
+  for the names whose files the bundle carries or the site already holds, in force, at most 1,000
+  per source; a private release's name only with `-private`. It prints each licence's name, holder
+  and expiry. From a gateway's upstream, those are the entry's server rows: relayed from a
+  credentialed upstream such as the issuer's (spec 0053); from a gateway's signed channel, those
+  the channel's tenant serves, its own while they count, else the server rows.
+- **The import** takes each licence after the files are in the catalogue, a single time however
+  many sources carry it, into the entry of **each** bundle-mode upstream of a carrying source that
+  supplies the name (a build of it in the catalogue, not taken back) and whose live keys verify it (spec 0035), as a [server row](../licensing.md#server-rows):
   every tenant whose channel serves the entry serves it. A licence an administrator imported at the
   site is that tenant's own row: a bundle never replaces it, and it wins in its tenant while it
   counts. A bundle removes no licence: one ends at its expiry plus grace. The import prints the

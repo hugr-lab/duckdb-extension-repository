@@ -46,7 +46,7 @@ func TestUpstreamLicenseKeys(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "pulled", signedWith(t, en.key, cpp("1.0", "v2.0.0"), lic.block, "pulled_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "plain", signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "plain_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "plain"})
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 {
@@ -57,12 +57,12 @@ func TestUpstreamLicenseKeys(t *testing.T) {
 		}
 
 		// pull-through
-		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "pulled"}))
+		u, err := en.add(en.pullSpec(store.UpstreamEntry{Name: "pulled"}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		p := en.puller()
-		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "pulled"})
+		p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "pulled"})
 		p.Drain(ctx)
 		if got := fmt.Sprint(en.keysOf(t)); got != "[pulled [{upstream pull}] tresor [{upstream acme-repo}]]" {
 			t.Fatalf("after the pull-through: %s", got)
@@ -70,13 +70,13 @@ func TestUpstreamLicenseKeys(t *testing.T) {
 
 		// removing the mirror drops its keys; added again, its run lands its own builds (spec 0053 phase
 		// 4d: nothing succeeds the removed one) and records their keys for the new upstream
-		if err := en.up.Remove(ctx, admin, "acme", sp.Name, 0); err != nil {
+		if err := en.up.Remove(ctx, admin, sp.Name, 0); err != nil {
 			t.Fatal(err)
 		}
 		if got := fmt.Sprint(en.keysOf(t)); got != "[pulled [{upstream pull}]]" {
 			t.Fatalf("after removing the upstream: %s", got)
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 {
@@ -103,7 +103,7 @@ func TestRelayLicenseKeys(t *testing.T) {
 			en.repo.put("v2.0.0", "linux_amd64", "plain", signed(t, en.key, cpp("1.0", "v2.0.0"), 2, "plain_duckdb_cpp_init"))
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "plain"})
 			sp.Credential = "sub"
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil {
 				t.Fatal(err)
 			}

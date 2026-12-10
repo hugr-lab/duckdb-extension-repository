@@ -13,7 +13,10 @@ import (
 )
 
 // fullTenant creates a tenant with a row in every table the reaper deletes from, and returns it
-// with its channel. n makes its ids and fingerprints distinct from another fullTenant's.
+// with its channel. n makes its ids and fingerprints distinct from another fullTenant's. It also
+// writes an upstream, the server's (spec 0053 phase 5b-6), with its children, a bundle's import and
+// upload and the upstream's entry's metadata, which the tenant's channel follows and its licence and
+// visibility rows name: the reaper keeps every one of them.
 func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, store.Channel) {
 	t.Helper()
 	tn := store.Tenant{Name: name, DisplayName: "The " + name}
@@ -33,7 +36,7 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	sig := make([]byte, 256)
 	tid, cid := tn.ID, ch.ID
 	own := store.TenantSource(tid) // spec 0053 phase 5a-3: the tenant's own source
-	// its upstream's name, unique among the server's live upstreams (spec 0053 phase 5b-5): core for the
+	// an upstream's name, unique among the server's live upstreams (spec 0053 phase 5b-5): core for the
 	// first tenant
 	core := "core"
 	if n != "1" {
@@ -63,8 +66,7 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"VALUES (?, ?, 'duckdb_extension', 'geo', '1.0', '', '', 'os:1:t', 'CVE', ?)", []any{id("t"), own, now}},
 		{"INSERT INTO entry_meta (package_type, source, name, summary, icon_sha256, icon_width, icon_height, icon_bytes, set_by, set_at) " +
 			"VALUES ('duckdb_extension', ?, 'acl', 'Access control', ?, 64, 64, 100, 'os:1:t', ?)", []any{own, hash, now}},
-		// an upstream's entry's metadata: reaped with the tenant (spec 0053 phase 5a-4; its own
-		// source's stays)
+		// an upstream's entry's metadata: the server's (spec 0053 phase 5b-6), kept
 		{"INSERT INTO entry_meta (package_type, source, name, summary, set_by, set_at) VALUES ('duckdb_extension', ?, 'json', 'JSON', 'os:1:t', ?)",
 			[]any{"upstream:" + id("u"), now}},
 		{"INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, 'json', ?, 'manual', 'os:1:t', ?)", []any{cid, own, now}},
@@ -80,12 +82,12 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 		// spec 0042: a retention pin, which references the channel
 		{"INSERT INTO retention_pins (id, channel_id, name, package_version, duckdb_version, reason, pinned_by, pinned_at) " +
 			"VALUES (?, ?, 'acl', '1.0', '', 'LTS nodes', 'os:1:t', ?)", []any{id("v"), cid, now}},
-		{"INSERT INTO bundle_imports (id, tenant_id, manifest_id, manifest_created_at, manifest_sha256, exporter, bundle_key, dry_run, " +
-			"state, counts, started_at, actor) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, 'done', '{}', ?, 'os:1:t')",
-			[]any{id("m"), tid, id("n"), now, hash, fp("d"), false, now}},
-		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-			"VALUES (?, ?, ?, 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, core, false, now}},
-		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", []any{id("u"), core, tid}}, // spec 0053 phase 5a-4
+		{"INSERT INTO bundle_imports (id, manifest_id, manifest_created_at, manifest_sha256, exporter, bundle_key, dry_run, " +
+			"state, counts, started_at, actor) VALUES (?, ?, ?, ?, '{}', ?, ?, 'done', '{}', ?, 'os:1:t')",
+			[]any{id("m"), id("n"), now, hash, fp("d"), false, now}},
+		{"INSERT INTO upstreams (id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
+			"VALUES (?, ?, 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), core, false, now}},
+		{"INSERT INTO sources (id, kind, name) VALUES (?, 'upstream', ?)", []any{id("u"), core}}, // spec 0053 phase 5a-4
 		{"INSERT INTO upstream_keys (upstream_id, fingerprint) VALUES (?, ?)", []any{id("u"), fp("c")}},
 		{"INSERT INTO upstream_platforms (upstream_id, platform) VALUES (?, 'linux_amd64')", []any{id("u")}},
 		{"INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, 'json', ?)", []any{id("u"), false}},
@@ -108,7 +110,7 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"expires_at, grace_until, visibility, actor, updated_at, version, entry_source) VALUES (?, 'duckdb_extension', " +
 			"'json', 'l2', 'https://i.example', 'acme', '', 'pro', 't', ?, 1, 2, 3, 'private', 'system:licenses', ?, 1, ?)",
 			[]any{id("m"), fp("l"), now, "upstream:" + id("u")}},
-		{"INSERT INTO license_syncs (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, '{}')", []any{id("u"), tid, now}},
+		{"INSERT INTO license_syncs (upstream_id, last_run_at, last_result) VALUES (?, ?, '{}')", []any{id("u"), now}},
 		{"INSERT INTO publisher_keys (id, tenant_id, type, public_key, fingerprint, title, created_at, created_by) " +
 			"VALUES (?, ?, 'ssh-ed25519', 'ssh-ed25519 AAAA', ?, '', ?, 'os:1:t')", []any{id("k"), tid, "SHA256:" + hash[:43], now}},
 		{"INSERT INTO issuers (id, tenant_id, name, url, algorithms, required_claims, roles_claim, groups_claim, client_claim, max_token_lifetime, " +
@@ -130,8 +132,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"'source', 'os:1:t', 'administrators', 1, ?)", []any{id("d"), own, hash, hash, now}},
 		{"INSERT INTO tenant_documents (tenant_id, package_type, source, name, set_by, set_at) VALUES (?, 'duckdb_extension', ?, 'json', 'os:1:t', ?)",
 			[]any{tid, "upstream:" + id("u"), now}},
-		{"INSERT INTO bundle_uploads (id, tenant_id, size, chunk_size, options, state, attempts, created_by, created_at, updated_at) " +
-			"VALUES (?, ?, 10, 10, '{}', 'uploading', 0, 'os:1:t', ?, ?)", []any{id("u"), tid, now, now}},
+		{"INSERT INTO bundle_uploads (id, size, chunk_size, options, state, attempts, created_by, created_at, updated_at) " +
+			"VALUES (?, 10, 10, '{}', 'uploading', 0, 'os:1:t', ?, ?)", []any{id("u"), now, now}},
 		{"INSERT INTO bundle_upload_chunks (upload_id, n, object_key, size, sha256, received_at) VALUES (?, 0, 'uploads/x', 10, ?, ?)",
 			[]any{id("u"), hash, now}},
 		{"INSERT INTO download_counts (tenant_id, channel_id, name, package_version, platform, duckdb_version, day, authenticated, count) " +
@@ -156,15 +158,8 @@ func rowsOf(t *testing.T, s *store.Store, tenantID, channelID string) map[string
 	for _, table := range store.ReapTables() {
 		where, arg := "tenant_id = ?", tenantID
 		switch table {
-		case "bundle_upload_chunks":
-			where = "upload_id IN (SELECT id FROM bundle_uploads WHERE tenant_id = ?)"
-		case "upstream_names", "upstream_asks", "upstream_cells", "upstream_versions", "upstream_entries", "upstream_platforms", "upstream_keys",
-			"upstream_duckdb_versions":
-			where = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
 		case "issuer_console_clients":
 			where = "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)"
-		case "entry_meta": // its upstreams' sources' rows (spec 0053 phase 5a-4)
-			where = "source LIKE 'upstream:%' AND SUBSTRING(source, 10, 36) IN (SELECT so.id FROM sources so WHERE so.tenant_id = ? AND so.kind = 'upstream')"
 		case "release_signatures", "channel_duckdb_versions", "purged_slots", "channel_sources", "channel_follows", "channel_next",
 			"retention_pins", "channel_info_names":
 			where, arg = "channel_id = ?", channelID
@@ -268,8 +263,9 @@ func TestReapTenant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the runners skip it; no statistics and no Build are written for it
-		if ups, err := s.DueUpstreams(ctx, s.Now(), true); err != nil || len(ups) != 1 || strings.HasPrefix(ups[0], "1") {
+		// the upstreams are the server's (spec 0053 phase 5b-6): both still due; no statistics and no
+		// Build are written for it
+		if ups, err := s.DueUpstreams(ctx, s.Now(), true); err != nil || len(ups) != 2 {
 			t.Fatalf("due upstreams: %v %v", ups, err)
 		}
 		dk := store.DownloadKey{TenantID: gone.ID, ChannelID: goneCh.ID, Name: "acl", PackageVersion: "9.9", Platform: "linux_amd64",
@@ -301,7 +297,7 @@ func TestReapTenant(t *testing.T) {
 		err = s.InTx(ctx, "", func(tx *store.Tx) error {
 			b := store.Build{Source: store.TenantSource(gone.ID), Name: "acl", PackageVersion: "2.0", Platform: "linux_amd64", ABI: "cpp", DuckDBVersion: "v2.0.0",
 				BodyHash: strings.Repeat("9", 64), Origin: "admin", CreatedBy: "os:1:t"}
-			return tx.FindOrInsertBuild(ctx, gone.ID, &b)
+			return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b)
 		})
 		if !errors.Is(err, store.ErrDeleting) { // spec 0053 phase 5a-4: the deletion fence answers as the closed tenant
 			t.Fatalf("a Build for a deleting tenant: %v", err)
@@ -329,12 +325,16 @@ func TestReapTenant(t *testing.T) {
 				t.Errorf("the other tenant's own %s: %d", table, n)
 			}
 		}
-		// its sources are removed now, its own and its upstream's; another tenant's are not
-		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NOT NULL", gone.ID); n != 2 {
-			t.Fatalf("the deleting tenant's removed sources: %d", n)
+		// its own source is removed now, nothing else (spec 0053 phase 5b-6: the upstreams are the
+		// server's); another tenant's is not
+		if n, _ := store.CountRaw(ctx, s, "sources", "kind = 'tenant' AND id = ? AND removed_at IS NOT NULL", gone.ID); n != 1 {
+			t.Fatalf("the deleting tenant's removed source: %d", n)
 		}
-		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NULL", kept.ID); n != 2 {
-			t.Fatalf("the other tenant's live sources: %d", n)
+		if n, _ := store.CountRaw(ctx, s, "sources", "kind = 'upstream' AND removed_at IS NULL"); n != 2 {
+			t.Fatalf("the upstreams' sources: %d", n)
+		}
+		if n, _ := store.CountRaw(ctx, s, "sources", "kind = 'tenant' AND id = ? AND removed_at IS NULL", kept.ID); n != 1 {
+			t.Fatalf("the other tenant's live source: %d", n)
 		}
 		// spec 0053 phase 5b-4: the client key is the server's setting, no tenant's
 		if len(d.Keys) != 1 || d.Keys[0].Kind != "channel" || d.Keys[0].SignerRef == "" || !slices.Equal(d.ChannelIDs, []string{goneCh.ID}) {
@@ -404,10 +404,26 @@ func TestReapTenant(t *testing.T) {
 		// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's: the reaper keeps
 		// the deleted tenant's builds, their keys and its entries' metadata, and its removed sources;
 		// phase 5b-2: its documents
-		// spec 0053 phase 5b-3: its own licence rows go, the server row of its upstream's entry stays,
-		// bound to the id (removing a source keeps its licences)
+		// spec 0053 phase 5b-3: its own licence rows go, the server row of an upstream's entry stays
 		if n, err := store.CountRaw(ctx, s, "licenses", "id = ?", "1"+"0000000-0000-0000-0000-00000000000m"); err != nil || n != 1 {
-			t.Errorf("the deleted tenant's upstream's server row: %d %v", n, err)
+			t.Errorf("the upstream's server row: %d %v", n, err)
+		}
+		// spec 0053 phase 5b-6: the upstream it followed, its children and metadata, the bundle's
+		// import and upload are the server's: kept
+		uid := "1" + "0000000-0000-0000-0000-00000000000u"
+		for table, where := range map[string]string{"upstreams": "id = ?", "upstream_keys": "upstream_id = ?", "upstream_platforms": "upstream_id = ?",
+			"upstream_entries": "upstream_id = ?", "upstream_versions": "upstream_id = ?", "upstream_duckdb_versions": "upstream_id = ?",
+			"upstream_cells": "upstream_id = ?", "upstream_asks": "upstream_id = ?", "upstream_names": "upstream_id = ?",
+			"license_syncs": "upstream_id = ?", "bundle_uploads": "id = ?", "bundle_upload_chunks": "upload_id = ?"} {
+			if n, err := store.CountRaw(ctx, s, table, where, uid); err != nil || n == 0 {
+				t.Errorf("the reaper took the server's %s: %d %v", table, n, err)
+			}
+		}
+		if n, err := store.CountRaw(ctx, s, "entry_meta", "source = ?", store.UpstreamSource(uid)); err != nil || n != 1 {
+			t.Errorf("the reaper took the upstream's entry's metadata: %d %v", n, err)
+		}
+		if n, err := store.CountRaw(ctx, s, "bundle_imports", "id = ?", "1"+"0000000-0000-0000-0000-00000000000m"); err != nil || n != 1 {
+			t.Errorf("the reaper took the server's bundle import: %d %v", n, err)
 		}
 		if n, err := store.CountRaw(ctx, s, "licenses", "id = ?", "1"+"0000000-0000-0000-0000-00000000000l"); err != nil || n != 0 {
 			t.Errorf("the deleted tenant's own licence row: %d %v", n, err)
@@ -418,8 +434,8 @@ func TestReapTenant(t *testing.T) {
 				t.Errorf("the reaper took the deleted tenant's %s: %d %v", table, n, err)
 			}
 		}
-		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NOT NULL", gone.ID); n != 2 {
-			t.Errorf("the deleted tenant's sources: %d", n)
+		if n, _ := store.CountRaw(ctx, s, "sources", "kind = 'tenant' AND id = ? AND removed_at IS NOT NULL", gone.ID); n != 1 {
+			t.Errorf("the deleted tenant's source: %d", n)
 		}
 		if _, err := s.GetTenant(ctx, "gone"); !errors.Is(err, store.ErrDeleted) {
 			t.Fatalf("a tombstone by name: %v", err)

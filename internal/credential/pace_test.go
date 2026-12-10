@@ -183,7 +183,7 @@ func TestBudgetByName(t *testing.T) {
 		res2 := &credential.Resolver{Rows: second}
 		for range 3 {
 			en.add(t, spec("moved"))
-			c, err := res2.For(ctx, "moved", "acme", prefix)
+			c, err := res2.For(ctx, "moved", prefix)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -358,7 +358,7 @@ func TestOneRequestAtATime(t *testing.T) {
 				switch i % 3 {
 				case 1: // a later resolve
 					var err error
-					if c, err = en.res.For(ctx, "enterest", "acme", prefix); err != nil {
+					if c, err = en.res.For(ctx, "enterest", prefix); err != nil {
 						errs[i] = err
 						return
 					}

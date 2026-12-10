@@ -39,7 +39,7 @@ func TestUploadChunksBusy(t *testing.T) {
 	}
 	create := func() string {
 		t.Helper()
-		u, err := g.up.CreateUpload(ctx, admin, "site", int64(len(data)), hexOf(data), chunk, upstream.UploadOptions{})
+		u, err := g.up.CreateUpload(ctx, admin, int64(len(data)), hexOf(data), chunk, upstream.UploadOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,15 +53,15 @@ func TestUploadChunksBusy(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = g.up.PutUploadChunk(ctx, admin, "site", first, n, &gated{started: started, gate: gate}, chunk, hexOf(part(n)))
+			_ = g.up.PutUploadChunk(ctx, admin, first, n, &gated{started: started, gate: gate}, chunk, hexOf(part(n)))
 		}()
 		<-started
 	}
 	defer func() { close(gate); wg.Wait() }()
-	if err := g.up.PutUploadChunk(ctx, admin, "site", first, 4, bytes.NewReader(part(4)), chunk, hexOf(part(4))); !errors.Is(err, upstream.ErrUploadBusy) {
+	if err := g.up.PutUploadChunk(ctx, admin, first, 4, bytes.NewReader(part(4)), chunk, hexOf(part(4))); !errors.Is(err, upstream.ErrUploadBusy) {
 		t.Fatalf("a fifth chunk of the upload: %v", err)
 	}
-	if err := g.up.PutUploadChunk(ctx, admin, "site", second, 0, bytes.NewReader(part(0)), chunk, hexOf(part(0))); !errors.Is(err, upstream.ErrIngestBusy) {
+	if err := g.up.PutUploadChunk(ctx, admin, second, 0, bytes.NewReader(part(0)), chunk, hexOf(part(0))); !errors.Is(err, upstream.ErrIngestBusy) {
 		t.Fatalf("another upload's chunk without an ingest slot: %v", err)
 	}
 }

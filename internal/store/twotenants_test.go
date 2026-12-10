@@ -14,11 +14,11 @@ import (
 // Spec 0053 phase 5b-5: one catalogue read by two tenants. Two tenants whose own sources and upstreams
 // hold one body: every read class sees both tenants' sources, whichever tenant reads (the reading
 // tenant's channels, blocks and releases its parameter: a rule, a follow, a block, a purged slot, a
-// live key); every write class keeps to the writing tenant's sources until 5b-6 (a build's arrival,
-// an entry's metadata, a purge, the backlog, a take-back), and a release takes another tenant's own
-// source's build, never another tenant's upstream's (the interim); sources resolve and are named
-// server-wide, an upstream's name unique among live upstreams; the collector and the trim are
-// server-wide. Mutation-checked per filter: each read's assertion fails with the tenant's filter put
+// live key); every write class keeps to the writing tenant's own source (phase 5b-6: a build's
+// arrival, an entry's metadata, a purge; an upstream's are the server's, tenantID ""), and a release
+// takes any source's build, an upstream's of no tenant's; sources resolve and are named server-wide,
+// an upstream's name unique among live upstreams; the collector and the trim are server-wide.
+// Mutation-checked per filter (phase 5b-5): each read's assertion fails with the tenant's filter put
 // back, each write's without it.
 func TestTwoTenantsOneBody(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
@@ -35,6 +35,8 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			bProd.TenantID = b.ID
 			return tx.CreateChannel(ctx, &bProd)
 		})
+		serveVersion(t, s, aProd.ID, "v2.0.0") // the builds' (spec 0053 phase 5b-6: a due look's servable builds)
+		serveVersion(t, s, bProd.ID, "v2.0.0")
 		ua, ub := testUpstream(t, s, a, "ua"), testUpstream(t, s, b, "ub")
 		srcA, srcB, srcUA, srcUB := store.TenantSource(a.ID), store.TenantSource(b.ID), store.UpstreamSource(ua.ID), store.UpstreamSource(ub.ID)
 		const typ = "duckdb_extension"
@@ -43,10 +45,11 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			t.Helper()
 			bd := store.Build{Source: src, Name: name, PackageVersion: ver, Platform: "linux_amd64", ABI: store.ABICPP, DuckDBVersion: "v2.0.0",
 				BodyHash: body, Origin: store.OriginPublication, CreatedBy: by, Checked: true, Visibility: store.Public}
+			writer := tn.ID
 			if strings.HasPrefix(src, store.SourceUpstreamPrefix) {
-				bd.Origin = store.OriginUpstream
+				bd.Origin, writer = store.OriginUpstream, "" // an upstream's intake names no tenant (spec 0053 phase 5b-6)
 			}
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &bd) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, writer, &bd) })
 			return bd
 		}
 		ga, gb := build(a, srcA, "geo", "1.0", x, "publisher:acme"), build(b, srcB, "geo", "1.0", x, "publisher:beta")
@@ -194,9 +197,11 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		} {
 			noErr(t, store.ExecRaw(ctx, s, q[0].(string), q[1:]...))
 		}
+		// (spec 0053 phase 5b-6, the coordinator's review: a rule whose builds the channel released is
+		// not due for them: aProd's geo)
 		rules, err := s.DueRules(ctx, false)
 		if err != nil || !slices.ContainsFunc(rules, func(r store.DueRule) bool { return r.ChannelID == bProd.ID && r.Source == srcA && r.Name == "tile" }) ||
-			!slices.ContainsFunc(rules, func(r store.DueRule) bool { return r.ChannelID == aProd.ID && r.Source == srcB && r.Name == "geo" }) {
+			slices.ContainsFunc(rules, func(r store.DueRule) bool { return r.ChannelID == aProd.ID && r.Source == srcB && r.Name == "geo" }) {
 			t.Errorf("due rules: %+v %v", rules, err)
 		}
 		follows, err := s.DueFollows(ctx, false)
@@ -257,7 +262,7 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			t.Errorf("a body the tenant blocked offered: %+v %v", offers, err)
 		}
 
-		// writes: the writing tenant's sources only (until 5b-6)
+		// writes: the writing tenant's own source only, an upstream's the server's (spec 0053 phase 5b-6)
 		stray := store.Build{Source: srcB, Name: "geo", PackageVersion: "1.1", Platform: "linux_amd64", ABI: store.ABICPP,
 			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("7", 64), Origin: store.OriginPublication, CreatedBy: "publisher:acme"}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, a.ID, &stray) }); !errors.Is(err, store.ErrInvalid) {
@@ -268,24 +273,29 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		}); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("an entry's metadata of another tenant's source written: %v", err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
-			return tx.PutEntryMeta(ctx, a.ID, store.EntryMeta{PackageType: typ, Source: srcUB, Name: "geo", Summary: "A wrote", SetBy: "os:1:t", SetAt: now})
-		}); !errors.Is(err, store.ErrInvalid) {
-			t.Errorf("an entry's metadata of another tenant's upstream written: %v", err)
+		for _, tn := range []store.Tenant{a, b} {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+				return tx.PutEntryMeta(ctx, tn.ID, store.EntryMeta{PackageType: typ, Source: srcUB, Name: "geo", Summary: "a tenant wrote", SetBy: "os:1:t", SetAt: now})
+			}); !errors.Is(err, store.ErrInvalid) {
+				t.Errorf("an upstream's entry's metadata written by tenant %s: %v", tn.Name, err)
+			}
 		}
+		inTx(t, s, func(tx *store.Tx) error {
+			return tx.PutEntryMeta(ctx, "", store.EntryMeta{PackageType: typ, Source: srcUB, Name: "geo", Summary: "the server wrote", SetBy: "os:1:t", SetAt: now})
+		})
 		if m, ok, err := s.EntryMeta(ctx, typ, srcB, "geo"); err != nil || !ok || m.Summary != "B's" {
 			t.Errorf("B's entry's metadata after A's write: %+v %v %v", m, ok, err)
 		}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, tb.ID); return err }); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("another tenant's build purged: %v", err)
 		}
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, b.ID, gub.ID); return err }); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("an upstream's build purged by a tenant: %v", err)
+		}
 		noErr(t, store.ExecRaw(ctx, s, "INSERT INTO blobs (domain, body_hash, stream_hash, body_len, body_crc32, stream_len, stream_chunks, created_at, committed_at) "+
 			"VALUES (?, ?, ?, 4096, 1, 4096, ?, ?, ?)", store.DefaultDomain, y, y, make([]byte, 32), store.TimeArg(s, now), store.TimeArg(s, now)))
-		if used, err := s.SourceUsage(ctx, b.ID, srcB); err != nil || used != 4096 {
+		if used, err := s.SourceUsage(ctx, srcB); err != nil || used != 4096 {
 			t.Errorf("the source's backlog: %d %v", used, err)
-		}
-		if used, err := s.SourceUsage(ctx, a.ID, srcB); err != nil || used != 0 {
-			t.Errorf("another tenant's source's backlog: %d %v", used, err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			// a document is its source's (spec 0053 phase 5b-2): the tenant's publication documents its
@@ -310,50 +320,34 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if n, _ := store.CountRaw(ctx, s, "builds", "id = ? AND used_at = ?", tb.ID, store.TimeArg(s, old)); n != 1 {
 			t.Error("a touch reached another tenant's build")
 		}
-		// a release takes another tenant's own source's build, never another tenant's upstream's (the
-		// interim until 5b-6)
-		if err := release(bProd, gua); !errors.Is(err, store.ErrInvalid) {
-			t.Errorf("a release in B's channel of A's upstream's build: %v", err)
+		// a release takes any source's build: another tenant's own source's, any upstream's (spec 0053
+		// phase 5b-6: the server's)
+		if err := release(bProd, gua); err != nil {
+			t.Errorf("a release in B's channel of the upstream ua's build: %v", err)
 		}
 		if err := release(bProd, ta); err != nil {
 			t.Errorf("a release in B's channel of A's own source's build: %v", err)
 		}
-		if err := release(bProd, gub); err != nil {
-			t.Errorf("a release in B's channel of B's upstream's build: %v", err)
-		}
-		inTx(t, s, func(tx *store.Tx) error {
-			for _, c := range []struct {
-				tenant, source string
-				want           bool
-			}{{b.ID, srcUA, true}, {a.ID, srcUA, false}, {b.ID, srcA, false}, {b.ID, srcUB, false}} {
-				if got, err := tx.ForeignUpstream(ctx, c.tenant, c.source); err != nil || got != c.want {
-					t.Errorf("ForeignUpstream(%s, %s): %v %v", c.tenant, c.source, got, err)
-				}
-			}
-			return nil
-		})
 
 		// the collector is server-wide: every tenant's dead builds
 		if ids, err := s.DeadBuilds(ctx, now.Add(time.Hour), "", 100); err != nil || slices.Contains(ids, ga.ID) || slices.Contains(ids, gb.ID) ||
-			slices.Contains(ids, ta.ID) || !slices.Contains(ids, gua.ID) {
+			slices.Contains(ids, ta.ID) || slices.Contains(ids, gua.ID) || !slices.Contains(ids, gub.ID) {
 			t.Errorf("dead builds, the withdrawn, landed and released ones kept: %v %v", ids, err)
 		}
 
-		// an upstream's name is unique among the server's live upstreams; a removed one's row keeps its
-		// tenant (its builds stay its tenant's to purge, nothing arrives from it) and frees its name
-		addUpstream := func(tn store.Tenant, name string) error {
-			u := store.Upstream{TenantID: tn.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example",
+		// an upstream's name is unique among the server's upstreams; a removed one's source row stays
+		// (its builds the server's to purge, nothing arrives from it) and frees its name
+		addUpstream := func(name string) error {
+			u := store.Upstream{Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example",
 				Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager,
 				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}
 			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
 		}
-		for _, tn := range []store.Tenant{a, b} {
-			if err := addUpstream(tn, "ua"); !errors.Is(err, store.ErrExists) {
-				t.Errorf("a second live upstream named ua in %s: %v", tn.Name, err)
-			}
+		if err := addUpstream("ua"); !errors.Is(err, store.ErrExists) {
+			t.Errorf("a second live upstream named ua: %v", err)
 		}
 		removeUpstream(t, s, ua)
-		if n, err := store.CountRaw(ctx, s, "sources", "kind = 'upstream' AND id = ? AND tenant_id = ? AND removed_at IS NOT NULL", ua.ID, a.ID); err != nil || n != 1 {
+		if n, err := store.CountRaw(ctx, s, "sources", "kind = 'upstream' AND id = ? AND removed_at IS NOT NULL", ua.ID); err != nil || n != 1 {
 			t.Errorf("a removed upstream's source: %d %v", n, err)
 		}
 		if _, err := s.ResolveSource(ctx, "upstream:ua"); !errors.Is(err, store.ErrNoSource) {
@@ -362,19 +356,22 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		if got, err := s.ResolveSource(ctx, "upstream-id:"+ua.ID); err != nil || got != srcUA {
 			t.Errorf("a removed upstream by its id: %q %v", got, err)
 		}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, b.ID, gua.ID); return err }); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("another tenant purged a removed upstream's build: %v", err)
+		for _, tn := range []store.Tenant{a, b} {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, gub.ID); return err }); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("tenant %s purged an upstream's build: %v", tn.Name, err)
+			}
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, a.ID, gua.ID); return err })
+		noErr(t, store.ExecRaw(ctx, s, "DELETE FROM releases WHERE build_id = ?", gua.ID))
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, "", gua.ID); return err })
 		again := store.Build{Source: srcUA, Name: "geo", PackageVersion: "2.0", Platform: "linux_amd64", ABI: store.ABICPP,
 			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("2", 64), Origin: store.OriginUpstream, CreatedBy: "upstream"}
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, a.ID, &again) }); !errors.Is(err, store.ErrSourceGone) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, "", &again) }); !errors.Is(err, store.ErrSourceGone) {
 			t.Errorf("an arrival from a removed upstream: %v", err)
 		}
-		if err := addUpstream(b, "ua"); err != nil {
-			t.Errorf("a removed upstream's name taken by another tenant: %v", err)
+		if err := addUpstream("ua"); err != nil {
+			t.Errorf("a removed upstream's name taken again: %v", err)
 		}
-		if err := addUpstream(a, "ua"); !errors.Is(err, store.ErrExists) {
+		if err := addUpstream("ua"); !errors.Is(err, store.ErrExists) {
 			t.Errorf("the name taken twice: %v", err)
 		}
 	})

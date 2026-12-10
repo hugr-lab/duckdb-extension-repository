@@ -35,8 +35,8 @@ func (en *env) passthrough(t *testing.T, names ...string) *serve.Handler {
 	for _, n := range names {
 		entries = append(entries, store.UpstreamEntry{Name: n})
 	}
-	u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
-		Platforms: []string{"linux_amd64"}, Entries: entries})
+	u, err := en.addIn(upstream.Spec{Name: "core", Kind: store.UpstreamCore, Visibility: store.Public,
+		Platforms: []string{"linux_amd64"}, Entries: entries}, "mirror")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +52,11 @@ func (en *env) passthrough(t *testing.T, names ...string) *serve.Handler {
 
 func (en *env) syncCore(t *testing.T) upstream.Result {
 	t.Helper()
-	if _, err := en.up.Sync(ctx, admin, "acme", "core", false); err != nil {
+	if _, err := en.up.Sync(ctx, admin, "core", false); err != nil {
 		t.Fatal(err)
 	}
 	en.run.Once(ctx)
-	u, _ := en.up.Get(ctx, admin, "acme", "core")
+	u, _ := en.up.Get(ctx, admin, "core")
 	var r upstream.Result
 	mustJSON(t, u.LastRun, &r)
 	return r
@@ -136,6 +136,21 @@ func TestPassthrough(t *testing.T) {
 		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
 			t.Fatalf("beside the tenant's own build: %d", code)
 		}
+		// a passthrough channel's releases are public: its upstream made private (a server
+		// administrator's change proceeds: spec 0053 phase 5b-6, P25), it serves nothing; public
+		// again, it serves
+		if _, err := en.up.Set(ctx, admin, "core", store.Private, "", 0); err != nil {
+			t.Fatalf("a passthrough channel's upstream made private: %v", err)
+		}
+		if code, _, _ := fetch(t, h, "GET", P); code != 404 {
+			t.Fatalf("its upstream private: %d", code)
+		}
+		if _, err := en.up.Set(ctx, admin, "core", store.Public, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := fetch(t, h, "GET", P); code != 200 {
+			t.Fatalf("its upstream public again: %d", code)
+		}
 		// a block reaches passthrough channels
 		hb, _, _ := extfile.HashBody(bytes.NewReader(file[:len(file)-extfile.SignatureSize]), 1<<30)
 		if _, _, err := en.rel.Block(ctx, admin, "acme", hb.String(), "CVE"); err != nil {
@@ -144,9 +159,36 @@ func TestPassthrough(t *testing.T) {
 		if code, _, _ := fetch(t, h, "GET", P+".gz"); code != 404 {
 			t.Fatalf("a blocked body: %d", code)
 		}
-		// a passthrough channel's releases are public; its upstreams core only
-		if _, err := en.up.Set(ctx, admin, "acme", "core", store.Private, "", 0); err == nil {
-			t.Fatal("a private passthrough upstream")
+		// a build that lands while it is private is placed nowhere in the passthrough channel (by the
+		// run nor the pass); public again, the pass places it with the upstream's visibility then, and
+		// it is served (the coordinator's review of 5b-6)
+		if _, err := en.up.Set(ctx, admin, "core", store.Private, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		next := signed(t, en.key, cpp("1.1", "v2.0.0"), 3, "json_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "json", next)
+		if r := en.syncCore(t); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("the run while private: %+v", r)
+		}
+		placePass(en)
+		if rs, err := en.rel.List(ctx, admin, "acme", "mirror", "json"); err != nil || len(rs) != 1 {
+			t.Fatalf("placed while its upstream is private: %+v %v", rs, err)
+		}
+		if _, err := en.up.Set(ctx, admin, "core", store.Public, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		placePass(en)
+		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, next) {
+			t.Fatalf("what landed while private, once public: %d", code)
+		}
+		rs, err := en.rel.List(ctx, admin, "acme", "mirror", "json")
+		if err != nil || len(rs) != 2 {
+			t.Fatalf("its releases: %+v %v", rs, err)
+		}
+		for _, r := range rs {
+			if r.Visibility != store.Public {
+				t.Fatalf("a release not public: %+v", r)
+			}
 		}
 	})
 }
@@ -173,15 +215,16 @@ func TestPassthroughBesideSigned(t *testing.T) {
 		der, _ := x509.MarshalPKIXPublicKey(&other.PublicKey)
 		theirs.keys = []string{base64.StdEncoding.EncodeToString(der)}
 		theirs.put("v2.0.0", "linux_amd64", "httpfs", signed(t, other, cpp("1.0", "v2.0.0"), 3, "httpfs_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "theirs", Kind: store.UpstreamRepo, Prefix: theirs.srv.URL,
-			Keys: []string{extfile.Fingerprint(&other.PublicKey)}, FollowIn: "other", Platforms: []string{"linux_amd64"},
-			Entries: []store.UpstreamEntry{{Name: "httpfs"}}}); err != nil {
+		if _, err := en.addIn(upstream.Spec{Name: "theirs", Kind: store.UpstreamRepo, Prefix: theirs.srv.URL,
+			Keys: []string{extfile.Fingerprint(&other.PublicKey)}, Platforms: []string{"linux_amd64"},
+			Entries: []store.UpstreamEntry{{Name: "httpfs"}}}, "other"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.Sync(ctx, admin, "acme", "theirs", false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, "theirs", false); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)
+		placePass(en) // a signed channel: the placement pass's (spec 0053 phase 5b-6, P22)
 		if rs := en.releasesIn(t, "other", "httpfs"); len(rs) != 1 {
 			t.Fatalf("another repository's httpfs in a signed channel: %+v", rs)
 		}
@@ -191,9 +234,9 @@ func TestPassthroughBesideSigned(t *testing.T) {
 		if code, body, _ := fetch(t, h, "GET", "/acme/mirror/v2.0.0/linux_amd64/httpfs.duckdb_extension"); code != 200 || !bytes.Equal(body, duck) {
 			t.Fatalf("DuckDB's httpfs from the passthrough channel: %d", code)
 		}
-		// asking for a private passthrough upstream is refused
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, FollowIn: "mirror",
-			Platforms: []string{"linux_amd64"}, Visibility: store.Private}); !errors.Is(err, store.ErrInvalid) {
+		// a passthrough channel's follow of a private upstream is refused
+		if _, err := en.addIn(upstream.Spec{Name: "core2", Kind: store.UpstreamCore,
+			Platforms: []string{"linux_amd64"}, Visibility: store.Private}, "mirror"); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a private passthrough upstream: %v", err)
 		}
 	})
@@ -209,18 +252,18 @@ func TestDueDuringRun(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.gate[p] = gate
 		en.repo.mu.Unlock()
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
 		go func() { en.run.Once(ctx); close(done) }()
 		<-en.repo.hit
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
 			t.Fatal(err)
 		}
 		close(gate)
 		<-done
-		u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+		u, _ := en.up.Get(ctx, admin, "acme-repo")
 		if u.NextRunAt.After(time.Now()) {
 			t.Fatalf("the run overwrote a due mark: next run %v", u.NextRunAt)
 		}
@@ -232,7 +275,7 @@ func TestSchedule(t *testing.T) {
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		p := cellPath("v2.0.0", "linux_amd64", "tresor")
@@ -240,7 +283,7 @@ func TestSchedule(t *testing.T) {
 		if g, _ := en.repo.count(p); g != 1 {
 			t.Fatalf("the first scheduled run: %d", g)
 		}
-		u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+		u, _ := en.up.Get(ctx, admin, "acme-repo")
 		if d := time.Until(u.NextRunAt); d < 55*time.Minute || d > 67*time.Minute {
 			t.Fatalf("the next run in %v", d)
 		}
@@ -250,7 +293,7 @@ func TestSchedule(t *testing.T) {
 		}
 		// a new entry, and a new DuckDB version registered on the server, make it due (spec 0053 phase
 		// 4b: a version added to a channel does not: the matrix is the server's)
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)
@@ -274,9 +317,9 @@ func TestSchedule(t *testing.T) {
 			t.Fatal("a new DuckDB version did not make it due")
 		}
 		// a dry run leaves the schedule
-		before, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+		before, _ := en.up.Get(ctx, admin, "acme-repo")
 		en.sync(t, true)
-		after, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+		after, _ := en.up.Get(ctx, admin, "acme-repo")
 		if !after.NextRunAt.Equal(before.NextRunAt) {
 			t.Fatalf("a dry run moved the schedule: %v -> %v", before.NextRunAt, after.NextRunAt)
 		}
@@ -311,8 +354,8 @@ func TestPassthroughFollow(t *testing.T) {
 		if err != nil || len(fs) != 1 || fs[0].Source != "upstream:core" || fs[0].Mode != store.RuleAuto {
 			t.Fatalf("the passthrough channel's follow: %+v %v", fs, err)
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
-			Platforms: []string{"linux_amd64"}}); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "exactly one follow") {
+		if _, err := en.addIn(upstream.Spec{Name: "second", Kind: store.UpstreamCore, Visibility: store.Public,
+			Platforms: []string{"linux_amd64"}}, "mirror"); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "exactly one follow") {
 			t.Fatalf("a second upstream in a passthrough channel: %v", err)
 		}
 		if err := en.rel.RemoveFollow(ctx, admin, "acme", "mirror", "upstream:core"); !errors.Is(err, store.ErrInvalid) {
@@ -336,7 +379,7 @@ func TestPassthroughFollow(t *testing.T) {
 		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
 			t.Fatalf("served by its follow: %d", code)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "core", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "core", 0); err != nil {
 			t.Fatal(err)
 		}
 		if code, _, _ := fetch(t, h, "GET", P); code != 404 {
@@ -360,12 +403,12 @@ func TestPassthroughFollow(t *testing.T) {
 		}
 		// a new duckdb-core upstream there is its follow, and serves what it brings (the removed one's
 		// release of the same body, taken over)
-		u, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core2", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
-			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}})
+		u, err := en.addIn(upstream.Spec{Name: "core2", Kind: store.UpstreamCore, Visibility: store.Public,
+			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}}, "mirror")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.Sync(ctx, admin, "acme", u.Name, false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, u.Name, false); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)

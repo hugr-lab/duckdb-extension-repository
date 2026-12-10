@@ -229,7 +229,7 @@ A grant has a **package type** (`package_type` in the API, `-type` in the CLI; s
   refused (`400`).
 - A grant without a name is of every type, `*`, by default (what every such grant meant before
   types existed), or of one type: then it covers that type's channels and packages only, and
-  nothing tenant-level, so creating channels, groups and grants, managing issuers and upstreams,
+  nothing tenant-level, so creating channels, groups and grants, managing issuers,
   reading the log and listing or importing licences take a `*` grant. `audit` is never granted on a
   grant of one type (`400`): the log has no type.
 - A grant on a channel covers the channel's type only. Without a name, `package_type` set to the
@@ -275,7 +275,7 @@ when it is not the default, and `GET /extension-groups?extension=` takes `?type=
 | Who | a principal of a server issuer listed in `auth.server_admins`, or the OS user running `kista admin` | a principal holding `admin` on the tenant |
 | Token audience | `auth.server_audiences` (default `serve.public_url`) | the tenant's audiences |
 | Scope | every tenant and the server | its tenant |
-| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing keys by signer reference; `-force` on key operations; the server's credentials (the file's entries and the credential rows, their writes and checks, the client key's public key; naming a row in an upstream, until upstreams are the server's: spec 0053 phase 5b-4); [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back its own source's versions, and lifts none); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
+| Server-only | creating, suspending and resuming tenants; DuckDB versions and their C APIs; assigned audiences; registering signing keys by signer reference; `-force` on key operations; the server's upstreams (spec 0053 phase 5b-6: every upstream route, its runs, cells, licence relay and entries' metadata) and bundles (uploads, imports); the server's credentials (the file's entries and the credential rows, their writes and checks, the client key's public key); [taking back](upstreams.md#take-backs) a version of any source and lifting any take-back (a tenant administrator takes back its own source's versions, and lifts none); purging any source's build; a tenant's publisher keys while `publishers.tenant_keys` is off | - |
 
 Administrators of a channel, an extension or an extension group administer that resource only.
 
@@ -311,9 +311,10 @@ gets `404`. See [HTTP API](api.md).
   reads, read-only and with the administrators' answers, the tenant's structure: `GET` on
   `issuers`, `issuers/{name}`, `audiences`, `grants`, `grants/{id}`, `extension-groups` (every
   group with its grants, `?extension=` too), `extension-groups/{g}` and its `members`,
-  `publisher-keys` and `publisher-keys/{id}`, and `upstreams` and `upstreams/{name}` (credentials and
-  the client key are the server's: a tenant reads none). It writes
-  nothing, and reads neither `grants/principals` nor an upstream's sub-routes. An administrator of
+  `publisher-keys` and `publisher-keys/{id}` (upstreams, credentials and the client key are the
+  server's: a tenant reads none; a live upstream's kind, mode and visibility show in the
+  [sources list](catalogue.md#the-sources-a-tenant-reads)). It writes nothing, and reads no
+  `grants/principals`. An administrator of
   one package type, a channel, an extension or a group holds no tenant-wide `audit` (a group's
   administrator still reads its own group). These reads write no event. An auditor reads the
   [decisions](catalogue.md#know-what-waits) on the decision queue too (spec 0041), and writes none.

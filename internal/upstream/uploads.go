@@ -58,7 +58,6 @@ func (s *Service) UploadExpiresAt(u store.BundleUpload) time.Time {
 type UploadOptions struct {
 	DryRun    bool     `json:"dry_run,omitempty"`
 	Upstreams []string `json:"upstreams,omitempty"`
-	AnyTenant bool     `json:"any_tenant,omitempty"`
 }
 
 // Upload errors.
@@ -107,23 +106,13 @@ func (s *Service) uploadSettings() UploadSettings {
 	return u
 }
 
-// writableTenant is a server administrator's tenant that takes writes: an active one.
-func (s *Service) writableTenant(ctx context.Context, a authz.Actor, tenant string) (store.Tenant, error) {
-	t, err := s.serverTenant(ctx, a, tenant)
-	if err != nil {
-		return t, err
-	}
-	if !t.SuspendedAt.IsZero() {
-		return t, fmt.Errorf("%w: tenant %s is suspended", store.ErrConflict, tenant)
-	}
-	return t, nil
-}
-
 // CreateUpload starts an upload of size bytes (sha256: its declared SHA-256, hex, or ""); chunkSize
 // is the client's wish (0: the server's).
-func (s *Service) CreateUpload(ctx context.Context, a authz.Actor, tenant string, size int64, sha string, chunkSize int64, o UploadOptions) (store.BundleUpload, error) {
-	t, err := s.writableTenant(ctx, a, tenant)
-	if err != nil {
+//
+// An upload is the server's (spec 0053 phase 5b-6): its import fills the server's bundle-mode
+// upstreams. A server administrator's, as is every act on an upload.
+func (s *Service) CreateUpload(ctx context.Context, a authz.Actor, size int64, sha string, chunkSize int64, o UploadOptions) (store.BundleUpload, error) {
+	if err := s.server(ctx, a); err != nil {
 		return store.BundleUpload{}, err
 	}
 	set := s.uploadSettings()
@@ -139,13 +128,13 @@ func (s *Service) CreateUpload(ctx context.Context, a authz.Actor, tenant string
 		chunkSize = set.ChunkSize
 	}
 	opts, _ := json.Marshal(o)
-	u := store.BundleUpload{TenantID: t.ID, Size: size, SHA256: sha, ChunkSize: chunkSize, Options: string(opts), CreatedBy: a.String()}
-	err = s.Store.InTenantTx(ctx, t.ID, []string{uploadsLock}, func(tx *store.Tx) error {
+	u := store.BundleUpload{Size: size, SHA256: sha, ChunkSize: chunkSize, Options: string(opts), CreatedBy: a.String()}
+	err := s.Store.InTxLocks(ctx, []string{uploadsLock}, func(tx *store.Tx) error {
 		if err := tx.InsertBundleUpload(ctx, &u, set.MaxUploads, set.MaxBytes); err != nil {
 			return err
 		}
-		return tx.Event(ctx, t.ID, a.String(), "bundle.upload", "tenant:"+t.Name, map[string]any{"upload": u.ID, "size": size,
-			"sha256": sha, "chunk_size": chunkSize, "dry_run": o.DryRun, "upstreams": o.Upstreams, "any_tenant": o.AnyTenant})
+		return tx.Event(ctx, "", a.String(), "bundle.upload", "upload:"+u.ID, map[string]any{"upload": u.ID, "size": size,
+			"sha256": sha, "chunk_size": chunkSize, "dry_run": o.DryRun, "upstreams": o.Upstreams})
 	})
 	return u, err
 }
@@ -154,14 +143,14 @@ func (s *Service) CreateUpload(ctx context.Context, a authz.Actor, tenant string
 const uploadsLock = "kista/bundle-uploads"
 
 // GetUpload reads an upload and its chunks.
-func (s *Service) GetUpload(ctx context.Context, a authz.Actor, tenant, id string) (store.BundleUpload, []store.UploadChunk, error) {
-	t, err := s.serverTenant(ctx, a, tenant)
-	if err != nil {
+func (s *Service) GetUpload(ctx context.Context, a authz.Actor, id string) (store.BundleUpload, []store.UploadChunk, error) {
+	if err := s.server(ctx, a); err != nil {
 		return store.BundleUpload{}, nil, err
 	}
 	var u store.BundleUpload
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		u, err = tx.GetBundleUpload(ctx, t.ID, id)
+		var err error
+		u, err = tx.GetBundleUpload(ctx, id)
 		return err
 	}); err != nil {
 		return u, nil, err
@@ -170,20 +159,18 @@ func (s *Service) GetUpload(ctx context.Context, a authz.Actor, tenant, id strin
 	return u, chunks, err
 }
 
-// ListUploads lists a tenant's uploads, newest first.
-func (s *Service) ListUploads(ctx context.Context, a authz.Actor, tenant string, limit int) ([]store.BundleUpload, error) {
-	t, err := s.serverTenant(ctx, a, tenant)
-	if err != nil {
+// ListUploads lists the server's uploads, newest first.
+func (s *Service) ListUploads(ctx context.Context, a authz.Actor, limit int) ([]store.BundleUpload, error) {
+	if err := s.server(ctx, a); err != nil {
 		return nil, err
 	}
-	return s.Store.ListBundleUploads(ctx, t.ID, limit)
+	return s.Store.ListBundleUploads(ctx, limit)
 }
 
 // PutUploadChunk stores chunk n: exactly its size, its SHA-256 (hex) the digest the request gave.
 // A chunk recorded with the same digest is a retry; another digest is a conflict.
-func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, tenant, id string, n int64, r io.Reader, length int64, digest string) error {
-	t, err := s.writableTenant(ctx, a, tenant)
-	if err != nil {
+func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, id string, n int64, r io.Reader, length int64, digest string) error {
+	if err := s.server(ctx, a); err != nil {
 		return err
 	}
 	if s.Blob == nil {
@@ -191,7 +178,8 @@ func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, tenant, id 
 	}
 	var u store.BundleUpload
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		u, err = tx.GetBundleUpload(ctx, t.ID, id)
+		var err error
+		u, err = tx.GetBundleUpload(ctx, id)
 		return err
 	}); err != nil {
 		return err
@@ -228,7 +216,7 @@ func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, tenant, id 
 		return err
 	}
 	var outcome string
-	err = s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error {
+	err = s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
 		outcome, err = tx.CommitChunk(ctx, store.UploadChunk{UploadID: u.ID, N: n, Key: key, Size: length, SHA256: digest})
 		return err
 	})
@@ -246,14 +234,13 @@ func (s *Service) PutUploadChunk(ctx context.Context, a authz.Actor, tenant, id 
 
 // CompleteUpload queues an upload whose chunks are all there; the administrator completing it is
 // the import's actor. A second call queues nothing more.
-func (s *Service) CompleteUpload(ctx context.Context, a authz.Actor, tenant, id string) (store.BundleUpload, error) {
-	t, err := s.writableTenant(ctx, a, tenant)
-	if err != nil {
+func (s *Service) CompleteUpload(ctx context.Context, a authz.Actor, id string) (store.BundleUpload, error) {
+	if err := s.server(ctx, a); err != nil {
 		return store.BundleUpload{}, err
 	}
 	var u store.BundleUpload
-	err = s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error {
-		cur, err := tx.GetBundleUpload(ctx, t.ID, id)
+	err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
+		cur, err := tx.GetBundleUpload(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -261,7 +248,7 @@ func (s *Service) CompleteUpload(ctx context.Context, a authz.Actor, tenant, id 
 		if u, err = tx.CompleteUpload(ctx, cur, a.String()); err != nil || u.State == before {
 			return err
 		}
-		return tx.Event(ctx, t.ID, a.String(), "bundle.upload_complete", "tenant:"+t.Name, map[string]any{"upload": u.ID, "retry": before == store.UploadFailed})
+		return tx.Event(ctx, "", a.String(), "bundle.upload_complete", "upload:"+u.ID, map[string]any{"upload": u.ID, "retry": before == store.UploadFailed})
 	})
 	if err == nil {
 		select {
@@ -273,13 +260,12 @@ func (s *Service) CompleteUpload(ctx context.Context, a authz.Actor, tenant, id 
 }
 
 // AbortUpload aborts an upload not importing; its chunks go with the collector.
-func (s *Service) AbortUpload(ctx context.Context, a authz.Actor, tenant, id string) error {
-	t, err := s.serverTenant(ctx, a, tenant)
-	if err != nil {
+func (s *Service) AbortUpload(ctx context.Context, a authz.Actor, id string) error {
+	if err := s.server(ctx, a); err != nil {
 		return err
 	}
-	return s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error {
-		u, err := tx.GetBundleUpload(ctx, t.ID, id)
+	return s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
+		u, err := tx.GetBundleUpload(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -290,7 +276,7 @@ func (s *Service) AbortUpload(ctx context.Context, a authz.Actor, tenant, id str
 		if !ok {
 			return fmt.Errorf("%w: the upload is %s", store.ErrUploadState, u.State)
 		}
-		return tx.Event(ctx, t.ID, a.String(), "bundle.upload_abort", "tenant:"+t.Name, map[string]any{"upload": u.ID})
+		return tx.Event(ctx, "", a.String(), "bundle.upload_abort", "upload:"+u.ID, map[string]any{"upload": u.ID})
 	})
 }
 
@@ -300,8 +286,8 @@ func (s *Service) AbortUpload(ctx context.Context, a authz.Actor, tenant, id str
 type UploadRunner struct {
 	Service *Service
 	Holder  string
-	// BundleKeys are the bundle keys pinned for a tenant (upstreams.bundle_keys).
-	BundleKeys func(tenant string) []string
+	// BundleKeys are the pinned bundle keys (upstreams.bundle_keys).
+	BundleKeys func() []string
 	Log        *slog.Logger
 	// Poll is the time between looks (default 10s).
 	Poll time.Duration
@@ -371,22 +357,18 @@ func (r *UploadRunner) retake(ctx context.Context, u store.BundleUpload) {
 		return
 	}
 	defer func() { _ = s.Store.ReleaseLease(context.WithoutCancel(ctx), uploadLease(u.ID), r.Holder) }()
-	var tn store.Tenant
-	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error { tn, err = tx.GetTenantByID(ctx, u.TenantID); return err }); err != nil {
-		return
-	}
-	r.finish(ctx, tn, u, store.UploadQueued, "interrupted", "")
+	r.finish(ctx, u, store.UploadQueued, "interrupted", "")
 }
 
 // finish ends an attempt: the upload goes back to the queue (its attempts not used up), or is
 // imported or failed; a failure is an event. It changes nothing when the upload is no longer at
 // that attempt.
-func (r *UploadRunner) finish(ctx context.Context, tn store.Tenant, u store.BundleUpload, state, class, input string) {
+func (r *UploadRunner) finish(ctx context.Context, u store.BundleUpload, state, class, input string) {
 	s := r.Service
 	if state == store.UploadQueued && u.Attempts >= maxUploadAttempts {
 		state = store.UploadFailed // class says why: interrupted, or busy
 	}
-	err := s.Store.InTenantTx(ctx, tn.ID, nil, func(tx *store.Tx) error {
+	err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
 		var ok bool
 		var err error
 		if state == store.UploadQueued {
@@ -401,7 +383,7 @@ func (r *UploadRunner) finish(ctx context.Context, tn store.Tenant, u store.Bund
 			return err
 		}
 		if state == store.UploadFailed {
-			return tx.Event(ctx, tn.ID, "system:bundle-upload", "bundle.upload_fail", "tenant:"+tn.Name,
+			return tx.Event(ctx, "", "system:bundle-upload", "bundle.upload_fail", "upload:"+u.ID,
 				map[string]any{"upload": u.ID, "import": u.ImportID, "error": class})
 		}
 		return nil
@@ -411,24 +393,18 @@ func (r *UploadRunner) finish(ctx context.Context, tn store.Tenant, u store.Bund
 	}
 }
 
-func uploadLease(id string) string             { return "kista/bundle-upload/" + id }
-func uploadTenantLease(tenantID string) string { return "kista/bundle-upload-tenant/" + tenantID }
+func uploadLease(id string) string { return "kista/bundle-upload/" + id }
 
-// take imports one queued upload, under its tenant's lease and its own.
+// uploadImportLease is held by the upload importing now: one at a time on the server (spec 0053
+// phase 5b-6 *(drafting)*: as one at a time per tenant before, the imports filling the server's
+// bundle-mode upstreams), so two never meet each other's targets busy.
+const uploadImportLease = "kista/bundle-upload-import"
+
+// take imports one queued upload, under the server's upload lease and its own.
 func (r *UploadRunner) take(ctx context.Context, u store.BundleUpload) {
 	s := r.Service
-	var tn store.Tenant
 	var err error
-	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error { tn, err = tx.GetTenantByID(ctx, u.TenantID); return err }); err != nil {
-		if errors.Is(err, store.ErrDeleting) {
-			_ = s.Store.InTx(ctx, "", func(tx *store.Tx) error { return tx.AbortTenantUploads(ctx, u.TenantID) })
-		}
-		return
-	}
-	if !tn.SuspendedAt.IsZero() {
-		return // it waits
-	}
-	for _, l := range []string{uploadTenantLease(u.TenantID), uploadLease(u.ID)} {
+	for _, l := range []string{uploadImportLease, uploadLease(u.ID)} {
 		ok, err := s.Store.AcquireLease(ctx, l, r.Holder, leaseTTL)
 		if err != nil || !ok {
 			return
@@ -452,7 +428,7 @@ func (r *UploadRunner) take(ctx context.Context, u store.BundleUpload) {
 				return
 			case <-tk.C:
 			}
-			for _, l := range []string{uploadTenantLease(u.TenantID), uploadLease(u.ID)} {
+			for _, l := range []string{uploadImportLease, uploadLease(u.ID)} {
 				if ok, err := s.Store.RenewLease(ictx, l, r.Holder, leaseTTL); err != nil || !ok {
 					cancel(errLeaseLost)
 					return
@@ -460,15 +436,15 @@ func (r *UploadRunner) take(ctx context.Context, u store.BundleUpload) {
 			}
 		}
 	}()
-	state, class, input := r.importUpload(ictx, tn, u)
-	r.finish(context.WithoutCancel(ctx), tn, u, state, class, input)
+	state, class, input := r.importUpload(ictx, u)
+	r.finish(context.WithoutCancel(ctx), u, state, class, input)
 }
 
 // importUpload reads the chunks (once for the declared SHA-256, then as the import's input) and
 // imports them; it answers the upload's next state, an error class (for queued: why, should its
 // attempts be used up), and the input's SHA-256. A chunk that cannot be read for now (the store,
 // the lease) is never a refusal: the upload goes back to the queue.
-func (r *UploadRunner) importUpload(ctx context.Context, t store.Tenant, u store.BundleUpload) (string, string, string) {
+func (r *UploadRunner) importUpload(ctx context.Context, u store.BundleUpload) (string, string, string) {
 	s := r.Service
 	chunks, err := s.Store.UploadChunks(ctx, u.ID)
 	if err != nil {
@@ -505,10 +481,10 @@ func (r *UploadRunner) importUpload(ctx context.Context, t store.Tenant, u store
 	defer cr.Close()
 	var keys []string
 	if r.BundleKeys != nil {
-		keys = r.BundleKeys(t.Name)
+		keys = r.BundleKeys()
 	}
-	res, err := s.Import(ctx, actor, t.Name, cr, ImportOptions{Upstreams: o.Upstreams, DryRun: o.DryRun,
-		AnyTenant: o.AnyTenant, BundleKeys: keys, Holder: r.Holder, ID: u.ImportID, Trusted: true})
+	res, err := s.Import(ctx, actor, cr, ImportOptions{Upstreams: o.Upstreams, DryRun: o.DryRun,
+		BundleKeys: keys, Holder: r.Holder, ID: u.ImportID, Trusted: true})
 	switch {
 	case cr.bad:
 		return store.UploadFailed, "storage", ""
@@ -533,8 +509,6 @@ func (r *UploadRunner) importUpload(ctx context.Context, t store.Tenant, u store
 // refusalClass names an import's refusal for an upload's record: never a store's raw error.
 func refusalClass(err error) string {
 	switch {
-	case errors.Is(err, ErrBundleTenant):
-		return "another tenant"
 	case errors.Is(err, store.ErrInvalid):
 		return "refused"
 	case errors.Is(err, store.ErrNotFound):

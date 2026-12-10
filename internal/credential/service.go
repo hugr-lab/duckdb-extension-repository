@@ -206,7 +206,7 @@ func (s *Service) signable() error {
 func names(uses []store.CredentialUse) string {
 	out := make([]string, len(uses))
 	for i, u := range uses {
-		out[i] = u.Tenant + "/" + u.Upstream
+		out[i] = u.Upstream
 	}
 	return strings.Join(out, ", ")
 }
@@ -277,8 +277,7 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (View, error)
 // Put replaces a row's members (expected: its version, 0 for any). Every member is stated; the name
 // and the prefix cannot change: another prefix is another credential. A Put that changes nothing
 // writes nothing; one that changes allow_public alone needs no client key. The change is a server
-// event and, for the upstreams that name the row, an event in each of their tenants (the name, what
-// changed and allow_public: no other tenant, no upstream).
+// event (spec 0053 phase 5b-6: the upstreams that name the row are the server's, no tenant's).
 func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int64) (View, error) {
 	if err := s.admin(ctx, a); err != nil {
 		return View{}, err
@@ -343,21 +342,7 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 		}
 		data := eventData(c)
 		data["changed"] = changed
-		if err := tx.Event(ctx, "", a.String(), "credential.change", subject(c.Name), data); err != nil {
-			return err
-		}
-		told := map[string]bool{}
-		for _, u := range usedBy {
-			if told[u.TenantID] {
-				continue
-			}
-			told[u.TenantID] = true
-			if err := tx.Event(ctx, u.TenantID, a.String(), "credential.change", subject(c.Name),
-				map[string]any{"name": c.Name, "changed": changed, "allow_public": c.AllowPublic}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return tx.Event(ctx, "", a.String(), "credential.change", subject(c.Name), data)
 	})
 	if err != nil {
 		return View{}, err
@@ -367,8 +352,8 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 
 // Remove deletes a row (expected: its version, 0 for any). It is refused (ErrInUse, naming them)
 // while an upstream names it: read in the removal's transaction, under the lock an upstream's add
-// and credential change that name a row take. So a removal has no tenant to tell: it is a server
-// event. A file entry's name is ErrFileEntry.
+// and credential change that name a row take. It is a server event. A file entry's name is
+// ErrFileEntry.
 func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expected int64) error {
 	if err := s.admin(ctx, a); err != nil {
 		return err

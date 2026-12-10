@@ -1,11 +1,9 @@
 import { useId, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
 import { seg } from '../lib/http'
 import type { Client } from '../lib/http'
-import type { Upstream } from './Upstreams'
 
 // Licences (spec 0012 phase 1d): the licences the tenant serves: its own, imported by its
 // administrators, and the server rows (spec 0053 phase 5b-3: relayed from a credentialed upstream or
@@ -36,8 +34,6 @@ export interface License {
   key: string
   source: 'import' | 'upstream'
   upstream?: string
-  /** On the server's routes: the tenant the upstream is attributed to (spec 0053 phase 5b-3). */
-  upstream_tenant?: string
   visibility: 'public' | 'private'
   /** The row's level (spec 0053 phase 5b-3): the tenant's own, or a server row (relayed, or brought
    * by a bundle) the tenant serves; a server administrator removes or changes a server row. */
@@ -134,7 +130,8 @@ export function arrival(l: Pick<License, 'level' | 'upstream'>) {
   return 'imported'
 }
 
-interface SyncResult {
+/** An upstream's licence relay run (spec 0012), as GET /upstreams/{name}/licenses answers it. */
+export interface SyncResult {
   counts: Record<string, number>
   refused?: { name?: string; id?: string; rule: string; reason: string }[]
   error?: string
@@ -232,14 +229,13 @@ export function Licenses() {
       <Import client={client} api={api} licenses={ls} keys={nks} keysLoading={keys.loading} keysError={keys.error}
         onImported={(key) => { setOpen(key); list.reload(); keys.reload() }} onStale={() => { list.reload(); keys.reload() }} />
       <Keys names={nks} loading={keys.loading} error={keys.error} reload={keys.reload} />
-      <Relays />
     </>
   )
 }
 
 /** A licence's claims and limits, and what an administrator changes. */
 function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () => void; onRemoved: () => void }) {
-  const { client, api, base } = useTenant()
+  const { client, api } = useTenant()
   const [pending, setPending] = useState<'public' | 'private' | 'remove' | null>(null)
   const { busy, failure, act } = useAction('The licence', onChanged)
   const run = async () => {
@@ -263,10 +259,9 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
     ['Grace until', when(l.grace_until)],
     ['Signed by', <Mono>{l.key}</Mono>],
     ['Entry', <><Mono>{l.entry}</Mono>: the catalogue entry it belongs to; a channel serves it where it serves {l.name} from this entry</>],
+    // spec 0053 phase 5b-6: the upstream is the server's, its page a server administrator's
     ['Source', l.level === 'server'
-      ? <>the server's, from upstream {removedEntry(l.entry)
-        ? <><Mono>{l.upstream ?? ''}</Mono> (removed)</>
-        : <Link className="font-mono" to={`${base}/upstreams/${seg(l.upstream ?? '')}`}>{l.upstream}</Link>} (its relay, or a bundle)</>
+      ? <>the server's, from upstream <Mono>{l.upstream ?? ''}</Mono>{removedEntry(l.entry) && ' (removed)'} (its relay, or a bundle)</>
       : 'imported'],
   ]
   const server = l.level === 'server'
@@ -450,56 +445,6 @@ function Keys({ names, loading, error, reload }: { names?: NameKeys[]; loading: 
             ['Entries', (r) => <span className="text-[13px]">{sourcesLine(r.sources)}</span>],
           ]} />
         )}
-      </div>
-    </Card>
-  )
-}
-
-/** The relay: each upstream that relays licences (a repository with a credential, not bundle mode),
- * its last run with its refusals, and a sync on request. */
-function Relays() {
-  const { client, api, base } = useTenant()
-  const ups = useLoad(async () => {
-    const all: Upstream[] = []
-    for (let cursor = ''; ;) {
-      const q = new URLSearchParams({ limit: '500' })
-      if (cursor) q.set('cursor', cursor)
-      const r = await client.get<{ upstreams: Upstream[]; next?: string }>(`${api}/upstreams?${q}`)
-      all.push(...r.data.upstreams)
-      if (!r.data.next) break
-      cursor = r.data.next
-    }
-    const relaying = all.filter((u) => u.kind === 'repository' && u.mode !== 'bundle' && u.credential)
-    return Promise.all(relaying.map(async (u) => {
-      const s = await client.get<{ last_run_at?: string; result: SyncResult | null }>(`${api}/upstreams/${seg(u.name)}/licenses`)
-      return { u, at: s.data.last_run_at, result: s.data.result }
-    }))
-  }, [api])
-  const { busy, failure, act } = useAction()
-  return (
-    <Card title="Relay from upstreams" actions={<Button onClick={ups.reload}>Refresh</Button>}>
-      <div className="flex flex-col gap-3">
-        <Note>A repository upstream with a credential hands on the licences its credential holds, for the extensions it supplies, every few hours.</Note>
-        {failure != null && <ErrorBox error={failure} />}
-        {ups.loading && !ups.data ? <Loading /> : ups.error ? <ErrorBox error={ups.error} /> : ups.data!.length === 0 ? <Empty>No upstream relays licences.</Empty> : ups.data!.map(({ u, at, result }) => (
-          <div key={u.name} className="flex flex-col gap-2 border-t border-line pt-3 first:border-t-0 first:pt-0">
-            <div className="flex flex-wrap items-center gap-3">
-              <Link className="font-mono font-medium" to={`${base}/upstreams/${seg(u.name)}`}>{u.name}</Link>
-              {u.state !== 'active' && <Badge>{u.state}</Badge>}
-              <span className="text-[13px] text-ink-muted">{at ? <>last {when(at)} · {result?.error ? 'failed' : syncLine(result)}</> : 'never relayed'}</span>
-              <span className="ml-auto"><Button tone="outline" disabled={busy || u.state !== 'active'} onClick={() => act(() => client.post(`${api}/upstreams/${seg(u.name)}/licenses/sync`)).then(ups.reload)}>Sync now</Button></span>
-            </div>
-            {result?.error && <ErrorBox error={result.error} />}
-            {(result?.refused ?? []).length > 0 && (
-              <Table rows={result!.refused!} rowKey={(x) => `${x.name}|${x.id}|${x.rule}`} columns={[
-                ['Extension', (x) => <Mono>{x.name ?? ''}</Mono>],
-                ['Licence', (x) => <Mono>{x.id ?? ''}</Mono>],
-                ['Rule', (x) => <Badge>{x.rule}</Badge>],
-                ['Why', (x) => <span className="text-[13px]">{x.reason}</span>],
-              ]} />
-            )}
-          </div>
-        ))}
       </div>
     </Card>
   )

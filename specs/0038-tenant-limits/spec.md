@@ -9,6 +9,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: the ceiling `publishers` goes with publishers (`limits.ceilings.publishers` an unknown key); `publisher_keys` bounds a tenant's unexpired keys, 100 by default (the table's 10 was a publisher's), and twice it every key it holds, expired ones included.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-2): documents are a source's: the ceiling `attachments` (`MaxSourceAttachments`, 100,000) counts the documents a writing source writes of its own, the server's uncounted (its operator bounds them); `attachment_heads` counts the heads per (source, type, name, body, kind, writer).
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): the ceiling `credentials` counts the server's credential rows; `signing_keys` applies to a channel's keys only (a tenant's client keys go).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): `limits.ceilings.upstreams` counts the server's upstreams; `tenant_cells` goes (a configuration that sets it is refused), `upstream_cells` stays per upstream.
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 

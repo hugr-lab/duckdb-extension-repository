@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
@@ -96,11 +97,11 @@ type Service struct {
 	Signers SignerOpener
 	Authz   authz.Authorizer
 	// MayPublish reports whether a private upstream's credential (spec 0009 phase 3), or a bundle
-	// import's "bundle:<prefix>" pseudo-credential (spec 0014), allows the releases it brought into
-	// the tenant to be public; nil allows none. A credential row is read (spec 0053 phase 5b-4):
-	// through tx when the caller is inside one, else nil; arrived is the build's arrival (zero: now),
-	// so a row made after it allows nothing of it.
-	MayPublish func(ctx context.Context, tx *store.Tx, tenant, credential string, arrived time.Time) bool
+	// import's "bundle:<prefix>" pseudo-credential (spec 0014), allows the releases it brought to be
+	// public, in any tenant (spec 0053 phase 5b-6: the server's credentials); nil allows none. A
+	// credential row is read (spec 0053 phase 5b-4): through tx when the caller is inside one, else nil;
+	// arrived is the build's arrival (zero: now), so a row made after it allows nothing of it.
+	MayPublish func(ctx context.Context, tx *store.Tx, credential string, arrived time.Time) bool
 
 	// MaxBytes bounds a source's backlog in the catalogue, its stored bodies (spec 0033:
 	// catalogue.max_bytes; spec 0053 phase 5b-1); 0: no bound.
@@ -131,6 +132,11 @@ type Service struct {
 	// room); nil: slog's default.
 	Log *slog.Logger
 
+	// kick holds the placement pass's Kick (SetKick: a kickFn): PlaceArrivals calls it once it placed
+	// what it places at once, so the other channels taking the arrival do not wait for the pass's
+	// interval. An atomic.Value, which a test's copy of the service may copy.
+	kick atomic.Value
+
 	beforeResign     func([]store.Release)       // tests: between reading a re-sign batch and inserting it
 	beforeMetaCommit func()                      // tests: between a metadata write's checks (and upload) and its transaction
 	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
@@ -152,6 +158,21 @@ func CredentialOf(r store.Release) string {
 	return p.Credential
 }
 
+// SetKick sets what PlaceArrivals calls, with the arrival's source, once it has placed it where it
+// places at once (spec 0053 phase 5b-6, the coordinator's reviews: the placement pass looks at the
+// source's other follows and rules then); nil sets none.
+func (s *Service) SetKick(kick func(source string)) { s.kick.Store(kickFn{kick}) }
+
+// kickFn is what Service.kick holds (an atomic.Value holds one type, never nil).
+type kickFn struct{ f func(string) }
+
+// kicked calls the placement pass's Kick for a source, when one is set.
+func (s *Service) kicked(source string) {
+	if k, ok := s.kick.Load().(kickFn); ok && k.f != nil {
+		k.f(source)
+	}
+}
+
 // log is the service's logger.
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
@@ -161,6 +182,19 @@ func (s *Service) log() *slog.Logger {
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
+
+// upstreamLocks are the locks of the upstreams whose builds items holds, shared, sorted (spec 0053
+// phase 5b-6: an upstream's own lock, exclusive for its changes, before any channel lock; shared, so
+// placements of one upstream's builds into many channels do not wait for each other).
+func upstreamLocks(items []item) []string {
+	var out []string
+	for _, it := range items {
+		if id, ok := strings.CutPrefix(it.b.Source, store.SourceUpstreamPrefix); ok {
+			out = append(out, store.Shared(store.UpstreamLock(id)))
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
 
 // ChannelLock is a channel's lock, which every release into it takes.
 func ChannelLock(channelID string) string { return lockKey(channelID) }
@@ -417,12 +451,10 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 		var out, made []store.Release
 		existing := 0
 		need = nil
-		// a signed channel's inserts take the tenant's upstream lock first (spec 0009): spec 0039's
-		// check of a discovered name is made under it
-		locks := []string{lockKey(channelID)}
-		if !passthrough {
-			locks = []string{store.TenantUpstreamLock(ch.TenantID), lockKey(channelID)}
-		}
+		// an upstream's builds' inserts take its lock first (spec 0009; spec 0053 phase 5b-6: the
+		// upstream's own lock, sorted, before the channel's): spec 0039's check of a discovered name is
+		// made under it
+		locks := append(upstreamLocks(items), lockKey(channelID))
 		err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
 			out, made, existing, need = nil, nil, 0, nil
 			bump := false // a cleared source set again by its release (spec 0031)
@@ -434,6 +466,14 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if err := sameType(c, it.b); err != nil {
 					return err
 				}
+			}
+			// a passthrough channel takes nothing while its upstream does not fit it (P25), read under
+			// the upstream's lock, which a change takes exclusive
+			if unfit, err := passthroughUnfit(ctx, tx, c); err != nil || unfit {
+				if err == nil {
+					err = errUnfit
+				}
+				return err
 			}
 			keys, err := tx.ChannelKeys(ctx, channelID)
 			if err != nil {
@@ -468,15 +508,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 			for i, it := range items {
 				b := it.b
 				// spec 0053 phase 5b-5: a channel takes a build of any source, whatever placed it (a rule, a
-				// follow, by hand), but not of another tenant's upstream until 5b-6 (the store refuses it
-				// too)
-				label, err := tx.SourceLabel(ctx, b.Source) // what errors name: the source as answers name it
-				if err != nil {
-					return err
-				}
-				if err := s.takesSource(ctx, tx, c.TenantID, b.Source, label); err != nil {
-					return err
-				}
+				// follow, by hand); phase 5b-6: any upstream's, the server's
 				// spec 0008: a body blocked after the caller's first check is never released
 				if blocked, err := tx.Blocked(ctx, c.TenantID, b.BodyHash); err != nil || blocked {
 					if err == nil {
@@ -494,21 +526,18 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
 				}
 				// spec 0053 phase 4d (post-PR review): a rule's placement of a removed source's build is
-				// never made; by hand, an administrator may still place a leftover of the tenant's own
-				// removed upstream, and nothing else of a removed source (phase 5b-5, the owner's: its
-				// releases stay, no new ones)
+				// never made, nor one by hand (phase 5b-5, the owner's: its releases stay, no new ones;
+				// phase 5b-6: a removed upstream's leftovers are no tenant's)
 				if live, err := tx.LiveSource(ctx, it.source); err != nil {
 					return err
 				} else if !live && !it.hand {
 					return fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
 				} else if !live {
-					owner, _, err := tx.SourceTenantOf(ctx, it.source)
+					label, err := tx.SourceLabel(ctx, it.source) // what errors name: the source as answers name it
 					if err != nil {
 						return err
 					}
-					if err := leftover(c.TenantID, it.source, owner, label); err != nil {
-						return err
-					}
+					return leftover(label)
 				}
 				if it.b.Source != it.source {
 					return fmt.Errorf("release: a build of %s released as %s's", it.b.Source, it.source)
@@ -558,8 +587,8 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 				}
 				// spec 0053: a mirror's release is public only while its upstream is, read again under the
-				// tenant's upstream lock its visibility change takes (a passthrough channel's upstream is
-				// public by nature)
+				// upstream's lock its visibility change takes (a passthrough channel's upstream is public
+				// by nature, or the channel serves nothing: phase 5b-6, P25)
 				if it.visibility == store.Public && it.source != store.TenantSource(c.TenantID) {
 					vis, read := upVis[it.source]
 					if !read {
@@ -748,6 +777,47 @@ func acceptsAny(capis map[string][]store.CAPI, c store.CAPI) bool {
 
 var errResign = errors.New("release: keys changed")
 
+// errUnfit is a placement into a passthrough channel while its upstream does not fit it (spec 0053
+// phase 5b-6, P25, the coordinator's review): nothing is placed there then, so what it serves once the
+// upstream fits again is placed with the upstream's visibility then; the pass looks again (the
+// upstream's change to fit makes the channel's follow and rules due afresh).
+var errUnfit = errors.New("release: the passthrough channel's upstream does not fit it now")
+
+// passthroughUnfit reports whether a channel is a passthrough one whose followed upstream does not
+// fit it now (store.PassthroughUpstream), read in tx: a removed upstream, or none followed, does not.
+func passthroughUnfit(ctx context.Context, tx *store.Tx, c store.Channel) (bool, error) {
+	if c.Kind != store.ChannelPassthrough {
+		return false, nil
+	}
+	fs, err := tx.FollowsTx(ctx, c.ID)
+	if err != nil || len(fs) != 1 {
+		return err == nil, err
+	}
+	id, ok := strings.CutPrefix(fs[0].Source, store.SourceUpstreamPrefix)
+	if !ok {
+		return true, nil
+	}
+	u, err := tx.GetUpstreamByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	return err == nil && store.PassthroughUpstream(u) != nil, err
+}
+
+// unfitNow is passthroughUnfit in a transaction of its own (a look's check before it places).
+func (s *Service) unfitNow(ctx context.Context, c store.Channel) (bool, error) {
+	if c.Kind != store.ChannelPassthrough {
+		return false, nil
+	}
+	unfit := false
+	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		unfit, err = passthroughUnfit(ctx, tx, c)
+		return err
+	})
+	return unfit, err
+}
+
 func (s *Service) channelByID(ctx context.Context, id string) (store.Channel, error) {
 	var c store.Channel
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
@@ -865,8 +935,8 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 				if err != nil {
 					return err
 				}
-				if s.MayPublish == nil || !s.MayPublish(ctx, tx, tenant, cr, b.CreatedAt) {
-					if s.MayPublish != nil && s.MayPublish(ctx, tx, tenant, cr, time.Time{}) { // allows it now, but not for this build
+				if s.MayPublish == nil || !s.MayPublish(ctx, tx, cr, b.CreatedAt) {
+					if s.MayPublish != nil && s.MayPublish(ctx, tx, cr, time.Time{}) { // allows it now, but not for this build
 						return fmt.Errorf("%w: the release came through credential %s before its row was made: a row made after the build "+
 							"arrived allows nothing of it", ErrState, cr)
 					}
@@ -997,7 +1067,7 @@ func buildLocks(tenantID string, b store.Build) []string {
 		return []string{store.PublisherAuthLock(tenantID)}
 	}
 	if id, ok := strings.CutPrefix(b.Source, store.SourceUpstreamPrefix); ok && id != "" {
-		return []string{store.UpstreamLock(id)}
+		return []string{store.Shared(store.UpstreamLock(id))} // intakes of its cells at once; a take-back's is exclusive
 	}
 	return nil
 }

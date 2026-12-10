@@ -33,7 +33,7 @@ func TestDashRoutesNewerAPI(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.names = []string{"tresor"}
 		en.repo.mu.Unlock()
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "*"})); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Counts["discovered"] != 1 {
@@ -50,7 +50,7 @@ func TestDashRoutesNewerAPI(t *testing.T) {
 		if got := en.discovered(t); !slices.Equal(got, []string{"tresor"}) {
 			t.Fatalf("api 2 changed the names: %v", got)
 		}
-		u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+		u, _ := en.up.Get(ctx, admin, "acme-repo")
 		if !u.RemoteKista || !strings.Contains(upstream.OlderThanSource(u.LastRun), "not read until an upgrade") {
 			t.Fatalf("the upstream after api 2: %+v, %q", u, upstream.OlderThanSource(u.LastRun))
 		}
@@ -109,7 +109,7 @@ func TestLicenseNewerFormat(t *testing.T) {
 				if i == 0 {
 					sp := en.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "geo"})
 					sp.Credential = "sub"
-					if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+					if _, err := en.add(sp); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -117,7 +117,7 @@ func TestLicenseNewerFormat(t *testing.T) {
 			if r := en.sync(t, false); r.Counts[store.CellLanded] != 2 {
 				t.Fatalf("a run: %+v", r)
 			}
-			u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+			u, err := en.up.Get(ctx, admin, "acme-repo")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -214,7 +214,7 @@ func TestExportNewerPlan(t *testing.T) {
 			g.put(t, "tresor", "1.0", 1)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -233,7 +233,7 @@ func TestExportNewerPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			var buf bytes.Buffer
-			res, err := g.up.Export(ctx, admin, "acme", &buf, upstream.ExportOptions{Plan: raw, Key: g.priv, Holder: "test", Version: "kista test"})
+			res, err := g.up.Export(ctx, admin, &buf, upstream.ExportOptions{Plan: raw, Key: g.priv, Holder: "test", Version: "kista test"})
 			if err != nil {
 				t.Fatalf("the export of a newer site's plan: %v", err)
 			}
@@ -259,15 +259,15 @@ func TestProbeNewerAPI(t *testing.T) {
 		en.repo.names, en.repo.namesAPI = []string{"tresor"}, 2
 		en.repo.mu.Unlock()
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); err == nil ||
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "*"})); err == nil ||
 			!strings.Contains(err.Error(), "an api newer than this kista reads") {
 			t.Fatalf("a * mirror of a newer source: %v", err)
 		}
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil || u.RemoteKista {
 			t.Fatalf("a plain mirror of a newer source: %+v %v", u, err)
 		}
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "*"}); err == nil ||
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "*"}); err == nil ||
 			!strings.Contains(err.Error(), "an api newer than this kista reads") {
 			t.Fatalf("* on a mirror of a newer source: %v", err)
 		}
@@ -283,14 +283,14 @@ func TestImportMaxBytes(t *testing.T) {
 			g.put(t, "tresor", "1.0", 1)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
 			g.air(t, "tresor")
 			_, data := g.export(t, g.plan(t), upstream.ExportOptions{})
 			imp := func(max int64) (upstream.ImportResult, error) {
-				return g.up.Import(ctx, admin, "site", bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test",
+				return g.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test",
 					MaxBytes: max})
 			}
 			res, err := imp(int64(len(data)) - 600) // the bundle's last blocks are past the bound
@@ -318,13 +318,13 @@ func TestOlderThanSourceKept(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.names = []string{"tresor"}
 		en.repo.mu.Unlock()
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "*"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "*"})); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
 		ahead := func() (upstream.SourceAhead, bool) {
 			t.Helper()
-			u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+			u, err := en.up.Get(ctx, admin, "acme-repo")
 			if err != nil {
 				t.Fatal(err)
 			}

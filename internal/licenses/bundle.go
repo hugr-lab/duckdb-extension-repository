@@ -21,7 +21,9 @@ const (
 // 0021; spec 0034: a bundle's sources are of one type each), by name: of each entry the one the
 // tenant serves (spec 0053 phase 5b-3: its own row while it counts, else the server row; counts: in
 // force, its key not refused and live for its entry, spec 0035), when it is valid or in grace and of
-// holder when one is named (never another candidate in its place). Off, none.
+// holder when one is named (never another candidate in its place). tenantID "" is the server's view
+// (spec 0053 phase 5b-6: an export of an upstream's source): the server rows, counted server-wide.
+// Off, none.
 func (s *Service) Exportable(ctx context.Context, tenantID, packageType, holder string) ([]store.License, error) {
 	if !s.Enabled {
 		return nil, ErrOff
@@ -61,13 +63,13 @@ type BundleLicense struct {
 
 // ApplyBundle stores the licences a bundle carries (spec 0021), in one transaction, as server rows
 // (spec 0053 phase 5b-3: every tenant whose channel serves the entry serves them, a tenant's own row,
-// an administrator's import, winning there; until 5b-6 only the importing tenant's channels take the
-// upstreams' builds). Each goes into the entry of every one of its upstreams that supplies its name
-// (spec 0035), verified there with that entry's live keys (in the importing tenant until 5b-6) and,
-// when holder is named, of that holder; spec 0012's relay rules apply per entry. The counts (stored,
-// replaced, unchanged, refused) are per target. Nothing is removed: a bundle may be partial. A dry
-// run stores nothing and counts. The result's Error is a failure that stored nothing.
-func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder string, ls []BundleLicense, dryRun bool) Result {
+// an administrator's import, winning there; phase 5b-6: the import is the server's). Each goes into
+// the entry of every one of its upstreams that supplies its name (spec 0035), verified there with
+// that entry's live keys, read server-wide (store.Tx.ServerLicenseKeys), and, when holder is named, of
+// that holder; spec 0012's relay rules apply per entry. The counts (stored, replaced, unchanged,
+// refused) are per target. Nothing is removed: a bundle may be partial. A dry run stores nothing and
+// counts. The result's Error is a failure that stored nothing.
+func (s *Service) ApplyBundle(ctx context.Context, actor, holder string, ls []BundleLicense, dryRun bool) Result {
 	res := Result{Counts: map[string]int{"received": len(ls)}}
 	type item struct {
 		BundleLicense
@@ -126,7 +128,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 	var per map[string]map[string]int // by target
 	var refused []Refusal
 	slices.Sort(locks)
-	err = s.Store.InTenantTx(ctx, t.ID, slices.Compact(locks), func(tx *store.Tx) error {
+	err = s.Store.InTxLocks(ctx, slices.Compact(locks), func(tx *store.Tx) error {
 		counts, per, refused = map[string]int{}, map[string]map[string]int{}, nil
 		for _, it := range ok {
 			name := it.Name
@@ -171,7 +173,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 				count := func(k string) { counts[k]++; per[u.Name][k]++ }
 				refuse := func(r Refusal) { refused = append(refused, r); per[u.Name]["refused"]++ }
 				// the live keys of the upstream's own entry verify it (spec 0021; spec 0035)
-				if err := s.verifyIn(ctx, tx, t.ID, typ, src, it.tok, lb.of(src)); err != nil {
+				if err := s.verifyServer(ctx, tx, typ, src, it.tok, lb.of(src)); err != nil {
 					if r := refusal(err, it.tok); r != nil {
 						refuse(*r)
 						continue
@@ -200,7 +202,7 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 				}
 				switch {
 				case old.Version == 0:
-				case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, t.ID, old)):
+				case replaces(old, l, s.Store.Now().Unix(), s.deadKey(ctx, tx, old)):
 					l.Visibility = old.Visibility
 				default:
 					refuse(Refusal{Name: name, ID: it.tok.ID, Rule: "superseded",

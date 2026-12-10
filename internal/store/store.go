@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -60,7 +61,8 @@ func (s *Store) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
 // Now is the store's clock.
 func (t *Tx) Now() time.Time { return t.s.Now() }
 
-// InTx runs fn in a transaction that first takes the exclusive lock lockKey (if not empty). A
+// InTx runs fn in a transaction that first takes the lock lockKey (if not empty): exclusive, or
+// shared when it is made by Shared. A
 // retryable engine error (deadlock, serialization, lock timeout, SQLITE_BUSY) retries the whole
 // function up to 8 times with jitter, so fn must read what it needs inside the transaction. Any
 // other error, ErrConflict included, rolls back and returns: a compare-and-set against a stale
@@ -73,10 +75,21 @@ func (s *Store) InTx(ctx context.Context, lockKey string, fn func(*Tx) error) er
 }
 
 // InTxLocks is InTx holding several lock keys, taken in the order given: callers that take the same
-// keys take them in one order (spec 0009: the tenant's upstream lock, then a channel's).
+// keys take them in one order (spec 0009; spec 0053 phase 5b-6: an upstream's lock, then a channel's).
+// A key made by Shared is taken shared.
 func (s *Store) InTxLocks(ctx context.Context, lockKeys []string, fn func(*Tx) error) error {
 	return s.tx(ctx, lockKeys, fn)
 }
+
+// sharedPrefix marks a lock key taken shared (Shared).
+const sharedPrefix = "shared:"
+
+// Shared is a lock key taken shared (spec 0053 phase 5b-6, the coordinator's review of the fan-out):
+// many transactions hold it at once, and the key's exclusive lock waits for them all and holds them
+// back. An upstream's lock is shared by what inserts its builds or reads it to follow it (an intake,
+// a placement, a passthrough channel's follow of it) and exclusive for what changes what they read
+// (its changes, a take-back, a lift, its removal).
+func Shared(key string) string { return sharedPrefix + key }
 
 func (s *Store) tx(ctx context.Context, lockKeys []string, fn func(*Tx) error) error {
 	if h := txHook.Load(); h != nil {
@@ -125,7 +138,8 @@ func (s *Store) once(ctx context.Context, lockKeys []string, fn func(*Tx) error)
 		return err
 	}
 	for _, k := range lockKeys {
-		if err = s.d.lock(ctx, sqlTx, k, s.LockTimeout); err != nil {
+		key, shared := strings.CutPrefix(k, sharedPrefix)
+		if err = s.d.lock(ctx, sqlTx, key, shared, s.LockTimeout); err != nil {
 			return err
 		}
 	}

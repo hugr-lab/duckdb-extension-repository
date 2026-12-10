@@ -211,10 +211,10 @@ function api(r: HomeReads, deleted = 204) {
       return new Response(null, { status: 204 })
     }
     // spec 0053 phase 5b-5: the sources the tenant reads, its own marked (the home reads the catalogue
-    // by its own and those its channels rule or follow)
+    // by its own and those its channels rule or follow); phase 5b-6: an upstream is the server's
     if (c.path === '/catalogue/sources') {
       return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
-        { source: 'upstream:ci', kind: 'upstream', name: 'ci', own: true }, { source: 'upstream:community', kind: 'upstream', name: 'community', own: true }] })
+        { source: 'upstream:ci', kind: 'upstream', name: 'ci' }, { source: 'upstream:community', kind: 'upstream', name: 'community' }] })
     }
     if (c.path === '/catalogue') return json({ entries: r.entries })
     if (c.path === '/licenses') return json({ licenses: [] })
@@ -370,7 +370,8 @@ describe('the pages', () => {
 
   // spec 0053 phase 5b-5 (the coordinator's review): the own sources come with the home's reads; while
   // they are not known (read, or failed) the actions they gate are not offered, and a failure is shown
-  it("offers no Edit, Place or licence while the tenant's own sources are unknown, and shows why", async () => {
+  // (phase 5b-6: they gate Edit and Purge only; any source is placed and licensed)
+  it("offers no Edit while the tenant's own sources are unknown, and shows why", async () => {
     const r = reads()
     r.entries = [entry('tenant:acme', 'maps')]
     api(r)
@@ -388,8 +389,6 @@ describe('the pages', () => {
       </MemoryRouter>)
     expect(await screen.findByText(/the sources could not be read/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Edit…' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Place…' })).toBeNull()
-    expect(screen.queryByText(/^No licence in this entry/)).toBeNull()
   })
 
   it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {

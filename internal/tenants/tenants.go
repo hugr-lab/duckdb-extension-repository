@@ -132,16 +132,15 @@ func (s *Service) AddVersion(ctx context.Context, a authz.Actor, name, kind stri
 			}
 		}
 		// spec 0053 phase 4b: the version joins the matrix of every upstream without a list of its own;
-		// refused when one, or a tenant, would pass the matrix caps (their administrators narrow their
-		// lists first); those mirrors fetch it now
+		// refused when one would pass the matrix cap (phase 5b-6, P23: per upstream; a server
+		// administrator narrows its list first); those mirrors fetch it now
 		over, err := tx.MatrixOver(ctx, kind == "dev")
 		if err != nil {
 			return err
 		}
 		if len(over) > 0 {
-			return fmt.Errorf("%w: the version would take past the matrix caps (limits.ceilings upstream_cells %d, tenant_cells %d): %s; "+
-				"give those upstreams their own DuckDB versions first", store.ErrInvalid, store.MaxUpstreamCells, store.MaxTenantCells,
-				strings.Join(over, ", "))
+			return fmt.Errorf("%w: the version would take past the matrix cap (limits.ceilings.upstream_cells %d): %s; "+
+				"give those upstreams their own DuckDB versions first", store.ErrInvalid, store.MaxUpstreamCells, strings.Join(over, ", "))
 		}
 		if err := tx.MakeMatrixDue(ctx, kind == "dev"); err != nil {
 			return err
@@ -243,10 +242,8 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 		return c, err
 	}
 	// spec 0038: an update lock on the tenant's row orders its channel creates against its channels
-	// limit (and a change of its limits); the tenant's upstream lock orders it against what takes it
-	// with channel locks (a release into the tenant's signed channels, a take-back of its source; on
-	// SQL Server the row's update lock does not wait for their shared one)
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
+	// limit (and a change of its limits)
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, nil, func(tx *store.Tx) error {
 		c.TenantID = t.ID
 		if err := tx.CreateChannel(ctx, &c); err != nil {
 			return err
@@ -260,14 +257,11 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 	return c, err
 }
 
-// errNotTenants is a passthrough channel's upstream that is none of its tenant's.
-var errNotTenants = errors.New("tenants: not an upstream of the tenant")
-
-// CreatePassthrough creates a passthrough channel that follows an upstream of the tenant (spec 0053
-// phase 4b: an upstream fills the catalogue; phase 4d: it has no home channel). Its one follow is
-// checked here, at its creation: a duckdb-core upstream, an eager mirror
-// or a bundle-mode one, public; the new channel has no delay. Its DuckDB versions are added after,
-// as any channel's. A tenant administrator's.
+// CreatePassthrough creates a passthrough channel that follows an upstream (spec 0053 phase 4b: an
+// upstream fills the catalogue; phase 4d: it has no home channel; phase 5b-6: any of the server's).
+// Its one follow is checked here, at its creation, under the upstream's lock its changes take: a
+// duckdb-core upstream, an eager mirror or a bundle-mode one, public; the new channel has no delay.
+// Its DuckDB versions are added after, as any channel's. A tenant administrator's.
 func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, name, upstream string) (store.Channel, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant}); err != nil {
 		return store.Channel{}, err
@@ -277,10 +271,20 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 	if err != nil {
 		return c, err
 	}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
-		u, err := tx.GetUpstream(ctx, t.ID, upstream)
+	var id string
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		u, err := tx.GetUpstream(ctx, upstream)
+		id = u.ID
+		return err
+	}); errors.Is(err, store.ErrNotFound) {
+		return c, fmt.Errorf("%w: upstream %s is none of the server's", store.ErrInvalid, upstream)
+	} else if err != nil {
+		return c, err
+	}
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.Shared(store.UpstreamLock(id))}, func(tx *store.Tx) error {
+		u, err := tx.GetUpstreamByID(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
-			return errNotTenants
+			return fmt.Errorf("%w: upstream %s is none of the server's", store.ErrInvalid, upstream)
 		}
 		if err != nil {
 			return err
@@ -302,15 +306,6 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 		return tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+c.Name,
 			map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto})
 	})
-	if errors.Is(err, errNotTenants) {
-		// spec 0053 phase 5b-5: upstream names are the server's; another tenant's upstream is not followed
-		// until upstreams are the server's (5b-6)
-		if _, rerr := s.Store.ResolveSource(ctx, store.SourceUpstreamPrefix+upstream); rerr == nil {
-			return c, fmt.Errorf("%w: upstream %s is another tenant's: a passthrough channel follows its tenant's own duckdb-core "+
-				"upstream until upstreams are the server's", store.ErrInvalid, upstream)
-		}
-		return c, fmt.Errorf("%w: upstream %s is not one of the tenant's", store.ErrInvalid, upstream)
-	}
 	return c, err
 }
 

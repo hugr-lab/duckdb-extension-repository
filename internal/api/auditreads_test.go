@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 	"time"
 
@@ -10,8 +9,8 @@ import (
 )
 
 // Spec 0040: a tenant-wide auditor reads the tenant's structure through the administrators' routes,
-// with their answers (spec 0053 phase 5a-3: the tenant's publisher keys among them), and writes
-// nothing; nobody else gains a read.
+// with their answers (spec 0053 phase 5a-3: the tenant's publisher keys among them; phase 5b-6: no
+// upstreams, which are the server's), and writes nothing; nobody else gains a read.
 func TestAuditReads(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
@@ -35,14 +34,14 @@ func TestAuditReads(t *testing.T) {
 	aud := tok("aud")
 
 	// the structure: groups (one with a member and its administrator), two publisher keys, one a
-	// server administrator added, an upstream
+	// server administrator added; and an upstream, the server's
 	call(201, "POST", T+"/extension-groups", ta, `{"name":"platform"}`)
 	call(201, "POST", T+"/extension-groups", ta, `{"name":"tools"}`)
 	call(200, "POST", T+"/extension-groups/platform/members", ta, `{"add":["acl"]}`)
 	gid := call(201, "POST", T+"/grants", ta, `{"principal":"subject:corp|gina","verbs":["admin"],"extension_group":"platform"}`).json(t)["id"].(string)
 	kid := call(201, "POST", T+"/publisher-keys", ta, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
 	sakid := call(201, "POST", T+"/publisher-keys", sa, `{"public_key":"`+newSigner(t).authKey+`"}`).json(t)["id"].(string)
-	call(201, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`)
+	call(201, "POST", "/api/v1/upstreams", sa, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`)
 
 	// the issuer's id is the one a principal's created_by names; its console client, once set
 	is := call(200, "GET", T+"/issuers/corp", aud, "")
@@ -64,8 +63,7 @@ func TestAuditReads(t *testing.T) {
 	// the administrators' answers, byte for byte, the group list's full view and ?extension= included
 	reads := []string{T + "/issuers", T + "/issuers/corp", T + "/audiences", T + "/grants", T + "/grants?extension=acl",
 		T + "/grants/" + gid, T + "/extension-groups", T + "/extension-groups?extension=acl", T + "/extension-groups/platform",
-		T + "/extension-groups/platform/members", T + "/publisher-keys", T + "/publisher-keys/" + kid, T + "/publisher-keys/" + sakid,
-		T + "/upstreams", T + "/upstreams/core"}
+		T + "/extension-groups/platform/members", T + "/publisher-keys", T + "/publisher-keys/" + kid, T + "/publisher-keys/" + sakid}
 	for _, p := range reads {
 		a, b := call(200, "GET", p, aud, ""), call(200, "GET", p, ta, "")
 		if !bytes.Equal(a.body, b.body) || a.header.Get("ETag") != b.header.Get("ETag") {
@@ -78,11 +76,11 @@ func TestAuditReads(t *testing.T) {
 	if k := call(200, "GET", T+"/publisher-keys/"+sakid, aud, "").json(t); k["created_by"] != "server" {
 		t.Errorf("a server administrator's key: %v", k)
 	}
-	if strings.Contains(string(call(200, "GET", T+"/upstreams/core", aud, "").body), "token") {
-		t.Error("an upstream's answer names a token")
+	// every write, the grants' principals, the tenant's upstream routes (gone) and the server's: 404
+	for _, p := range []string{"/api/v1/upstreams", "/api/v1/upstreams/core"} {
+		call(404, "GET", p, aud, "")
+		call(404, "GET", p, ta, "")
 	}
-
-	// every write, the grants' principals and an upstream's sub-routes: 404
 	for _, c := range []struct{ method, path, body string }{
 		{"POST", T + "/issuers", `{"name":"x","url":"https://x.example"}`},
 		{"DELETE", T + "/issuers/corp", ""},
@@ -103,6 +101,8 @@ func TestAuditReads(t *testing.T) {
 		{"DELETE", T + "/upstreams/core", ""},
 		{"POST", T + "/upstreams/core/pause", ""},
 		{"GET", T + "/grants/principals", ""},
+		{"GET", T + "/upstreams", ""},
+		{"GET", T + "/upstreams/core", ""},
 		{"GET", T + "/upstreams/core/cells", ""},
 		{"GET", T + "/upstreams/core/names", ""},
 		{"GET", T + "/upstreams/core/licenses", ""},

@@ -98,15 +98,15 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -type: the package type it serves, never changed (spec 0034;
                                                   default duckdb_extension, a passthrough channel's); -upstream:
                                                   the duckdb-core upstream a passthrough channel follows (spec 0053:
-                                                  an eager mirror or a bundle-mode one, public, the tenant's own)
+                                                  an eager mirror or a bundle-mode one, public, the server's)
   channel versions <tenant>/<channel> [-add v]... [-remove v]...
   channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto|manual] | -clear]
                                                   a name's source in the channel (spec 0031):
                                                   tenant:<a tenant> or upstream:<name> (spec 0053: any tenant's own
-                                                  source; an upstream of the tenant's); only it is served
+                                                  source; any upstream, the server's); only it is served
   channel follow <tenant>/<channel> [<source> [-mode auto|manual]]
                                                   follow a whole source (spec 0033; spec 0053: any tenant's own
-                                                  source, an upstream of the tenant's): its names the channel has
+                                                  source, any upstream, the server's): its names the channel has
                                                   no rule for are taken, each new version placed (auto, a new
                                                   follow's default) or left to an administrator (manual); -mode
                                                   changes a follow's; a passthrough channel with no follow (none
@@ -156,9 +156,9 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   catalogue list <tenant> [-source <source>] [-name <name>] [-type t]
                                                   the catalogue, every source's (spec 0053): their names and versions,
                                                   and the tenant's channels whose rule takes them (spec 0033)
-  catalogue sources <tenant>                      the sources the tenant reads (spec 0053): those with a build, and its
-                                                  own (OWN true: its source and its upstreams); a source not listed is
-                                                  still named by its form
+  catalogue sources <tenant>                      the sources the tenant reads (spec 0053): those with a build, every
+                                                  upstream (the server's), and its own source (OWN true); a source not
+                                                  listed is still named by its form
   catalogue show <tenant> <source> <name> [-type t]   an entry's versions, builds and where each is released
   catalogue add <tenant> <file|-> -name <name> [-private] [-type t]
                                                   put the tenant's own build into the catalogue (its source,
@@ -179,12 +179,14 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   lift a version's take-back (the server's alone): its builds are served
                                                   again and placed by the rules that never placed them, and an
                                                   upstream's version is fetched again
-  catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
+  catalogue meta [<tenant>] <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
                                                   an entry's metadata: its icon and summary (spec 0036), its links
                                                   and its licence text (spec 0050): without a flag, printed; a
-                                                  member not named keeps its value. It reads, then
+                                                  member not named keeps its value; without a tenant, the
+                                                  server's, of any source (an upstream's, a deleted
+                                                  tenant's: spec 0053 phase 5b-6). It reads, then
                                                   writes the whole metadata: a text member someone
                                                   else changed between the two is overwritten (only
                                                   the icon is guarded, by its hash)
@@ -196,33 +198,33 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -take-back-since: take back every version of the tenant's own
                                                   source it published at or after the time (a stolen key; spec
                                                   0053 phase 5b-1)
-  upstream add <tenant> <name> -kind duckdb-core|duckdb-community|repository
+  upstream add <name> -kind duckdb-core|duckdb-community|repository   the server's (spec 0053: any tenant's
+               channels follow it or rule its names)
                -platforms <p,...> [-extensions <name,...|*>] [-prefix <https://...> -keys <sha256:...,...>] [-public]
                [-mode mirror|pull-through|bundle] [-fetch eager|lazy] [-credential <name>]
                [-duckdb-versions <v,...>]   its matrix's DuckDB versions (spec 0053: default the server's registered ones)
-  upstream duckdb-versions <tenant> <name> <v,...|->   the upstream's own DuckDB versions (- for the server's)
-  upstream names <tenant> <name>                  the names a mirror's "*" took from its kista remote (spec 0039)
-  upstream fetch <tenant> <name> eager|lazy       a mirror's fetch mode (spec 0032): lazy fetches the cells asked for
+  upstream duckdb-versions <name> <v,...|->       the upstream's own DuckDB versions (- for the server's)
+  upstream names <name>                           the names a mirror's "*" took from its kista remote (spec 0039)
+  upstream fetch <name> eager|lazy                a mirror's fetch mode (spec 0032): lazy fetches the cells asked for
                                                   and its eager entries; sync fetches the whole matrix
-  upstream credential <tenant> <name> <credential|->   a private upstream's credential: a file entry's name or a
+  upstream credential <name> <credential|->       a private upstream's credential: a file entry's name or a
                                                   credential row's (spec 0053 phase 5b-4) (- clears it)
-  upstream credentials                            the server's credentials: the file's entries (names, tenants,
-                                                  prefixes), then the rows with the upstreams that name each
-  upstream list <tenant>
-  upstream show|remove|pause|resume|public|private <tenant> <name>
-  upstream sync <tenant> <name> [-dry-run]        a running kista serve takes the run
-  upstream cells <tenant> <name> [-outcome <outcome>]   a lazy upstream's -outcome not_asked: offered, not fetched
-  upstream licenses <tenant> <name> [-sync]        the upstream's last licence relay (spec 0012); -sync asks for one now
-  upstream extension add <tenant> <name> <extension> [-versions <v,...>] [-eager]
-  upstream extension remove <tenant> <name> <extension>
-  upstream platform|key add|remove <tenant> <name> <platform|fingerprint>
+  upstream credentials                            the server's credentials: the file's entries (names, prefixes),
+                                                  then the rows with the upstreams that name each
+  upstream list
+  upstream show|remove|pause|resume|public|private <name>
+  upstream sync <name> [-dry-run]                 a running kista serve takes the run
+  upstream cells <name> [-outcome <outcome>]      a lazy upstream's -outcome not_asked: offered, not fetched
+  upstream licenses <name> [-sync]                the upstream's last licence relay (spec 0012); -sync asks for one now
+  upstream extension add <name> <extension> [-versions <v,...>] [-eager]
+  upstream extension remove <name> <extension>
+  upstream platform|key add|remove <name> <platform|fingerprint>
   license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the catalogue's builds in the tenant, by name, each
                                                   with the entries it is live for and their builds declaring
                                                   it: what an import into each accepts (spec 0035)
   license list <tenant> [-source s] [-type t]      the licences the tenant may serve: its own (LEVEL tenant) and
-                                                  the server rows of its sources' entries (LEVEL server: relayed,
-                                                  or brought by a bundle; spec 0053), its own first, served while
-                                                  it counts
+                                                  the server rows (LEVEL server: relayed, or brought by a bundle;
+                                                  spec 0053), its own first, served while it counts
   license show|token <tenant> <name> [-source s] [-type t]   a licence's claims and state, or its token as
                                                   received; -source: the licence's entry, where the extension
                                                   has licences in several (spec 0035)
@@ -241,17 +243,18 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   license verify <file|-> -key <pem>              check a licence offline against a public key
   events list [-server] [-kind <k>] [-subject <prefix>] [-actor <a>] [-since <RFC 3339>] [-limit <n>]
               [-follow] [-format table|jsonl] [<tenant>]          the event buffer (spec 0010), newest first
-  bundle plan <tenant> [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
-           what the tenant's bundle-mode upstreams ask for (spec 0014); -licenses asks for the licences of the
+  bundle plan [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]
+           what the server's bundle-mode upstreams ask for (spec 0014); -licenses asks for the licences of the
            names whose files come
-  bundle import <tenant> <file|-|blob:default/imports/<name>> [-upstream <name,...>] [-dry-run] [-any-tenant]
-                                                              take a signed bundle into the bundle-mode upstreams
-  bundle export <tenant> -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
-                                                              a bundle answering a site's plan, from this tenant's mirrors;
+  bundle import <file|-|blob:default/imports/<name>> [-upstream <name,...>] [-dry-run]
+                                                              take a signed bundle into the server's bundle-mode upstreams
+  bundle export -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
+                                                              a bundle answering a site's plan, from the server's mirrors
+                                                              or the channels its prefixes name (<public_url>/<tenant>/<channel>);
                                                               -licenses carries the licences the plan asks for
-  bundle list <tenant> [-limit <n>]                           the tenant's bundle imports, the newest first
-  bundle show <tenant> <import id>                            one import: its manifest, bundle key and counts
-  bundle reset <tenant> <upstream>                            clear an upstream's bundle mark (it takes older bundles)
+  bundle list [-limit <n>]                                    the server's bundle imports, the newest first
+  bundle show <import id>                                     one import: its manifest, bundle key and counts
+  bundle reset <upstream>                                     clear an upstream's bundle mark (it takes older bundles)
   block add <tenant> <body-hash> -reason <text>   ban a body tenant-wide: its releases are yanked
   block list <tenant>
   block remove <tenant> <body-hash>
@@ -399,6 +402,56 @@ func positionals(args, valued []string) []string {
 	return out
 }
 
+// upstreamValueFlags and bundleValueFlags are the upstream and bundle commands' flags that take a
+// value.
+var (
+	upstreamValueFlags = []string{"kind", "platforms", "extensions", "prefix", "keys", "outcome", "mode", "credential", "fetch",
+		"duckdb-versions", "versions"}
+	bundleValueFlags = []string{"upstream", "o", "limit", "plan", "key", "license-holder", "private"}
+)
+
+// serverForms are the positionals each upstream and bundle command takes since spec 0053 phase 5b-6
+// (upstreams and bundles are the server's: no tenant), with its usage.
+var serverForms = map[string]struct {
+	n     int
+	usage string
+}{
+	"upstream add": {1, "upstream add <name> -kind ..."}, "upstream list": {0, "upstream list"},
+	"upstream show": {1, "upstream show <name>"}, "upstream remove": {1, "upstream remove <name>"},
+	"upstream pause": {1, "upstream pause <name>"}, "upstream resume": {1, "upstream resume <name>"},
+	"upstream public": {1, "upstream public <name>"}, "upstream private": {1, "upstream private <name>"},
+	"upstream names": {1, "upstream names <name>"}, "upstream sync": {1, "upstream sync <name>"},
+	"upstream cells": {1, "upstream cells <name>"}, "upstream licenses": {1, "upstream licenses <name>"},
+	"upstream credential": {2, "upstream credential <name> <credential|->"}, "upstream fetch": {2, "upstream fetch <name> eager|lazy"},
+	"upstream duckdb-versions": {2, "upstream duckdb-versions <name> <v,...|->"},
+	"upstream extension":       {3, "upstream extension add|remove <name> <extension>"},
+	"upstream platform":        {3, "upstream platform add|remove <name> <platform>"},
+	"upstream key":             {3, "upstream key add|remove <name> <fingerprint>"},
+	"bundle plan":              {0, "bundle plan"}, "bundle import": {1, "bundle import <file|-|blob:...>"},
+	"bundle export": {0, "bundle export -plan <plan.json> ..."}, "bundle list": {0, "bundle list"},
+	"bundle show": {1, "bundle show <import id>"}, "bundle reset": {1, "bundle reset <upstream>"},
+}
+
+// tenantForm names an upstream or bundle command given the tenant it took before spec 0053 phase 5b-6
+// (one positional more than its server form; and bundle import's -any-tenant); "" otherwise.
+func tenantForm(args []string) string {
+	sf, ok := serverForms[args[0]+" "+args[1]]
+	if !ok {
+		return ""
+	}
+	valued := upstreamValueFlags
+	if args[0] == "bundle" {
+		valued = bundleValueFlags
+		if slices.ContainsFunc(args[2:], func(f string) bool { return strings.TrimLeft(f, "-") == "any-tenant" }) {
+			return "bundle import -any-tenant was removed (spec 0053 phase 5b-6): an import is the server's, and a plan's tenant informs only"
+		}
+	}
+	if len(positionals(args[2:], valued)) != sf.n+1 {
+		return ""
+	}
+	return args[0] + " " + args[1] + " takes no tenant (spec 0053 phase 5b-6: upstreams and bundles are the server's): " + sf.usage
+}
+
 // removedCommand names what replaces a command or a flag spec 0053 phases 4d, 5a and 5b removed (a
 // usage error, that line first); "" when args name none.
 func removedCommand(args []string) string {
@@ -412,6 +465,9 @@ func removedCommand(args []string) string {
 	}
 	if len(args) < 2 {
 		return ""
+	}
+	if why := tenantForm(args); why != "" {
+		return why
 	}
 	switch args[0] + " " + args[1] {
 	case "catalogue purge": // spec 0053 phase 5b-1: a build's id names it server-wide
@@ -1766,8 +1822,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		}
 	}
 	switch {
-	case sub == "add" && len(pos) == 2:
-		sp := upstream.Spec{Name: pos[1], Kind: *kind, Prefix: *prefix, Keys: commaList(*keys),
+	case sub == "add" && len(pos) == 1:
+		sp := upstream.Spec{Name: pos[0], Kind: *kind, Prefix: *prefix, Keys: commaList(*keys),
 			Platforms: commaList(*platforms), Visibility: store.Private, Mode: *mode, Credential: *cred, FetchMode: *fetch,
 			DuckDBVersions: commaList(*duckdbVersions)}
 		if *public {
@@ -1776,13 +1832,13 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		for _, n := range commaList(*extensions) {
 			sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: n})
 		}
-		u, err := a.svc.Upstreams.Add(ctx, a.actor, pos[0], sp)
+		u, err := a.svc.Upstreams.Add(ctx, a.actor, sp)
 		if err != nil {
 			return err
 		}
-		a.logf("upstream add %s %s (%s)", pos[0], u.Name, u.Kind)
-	case sub == "list" && len(pos) == 1:
-		us, err := a.svc.Upstreams.List(ctx, a.actor, pos[0])
+		a.logf("upstream add %s (%s)", u.Name, u.Kind)
+	case sub == "list" && len(pos) == 0:
+		us, err := a.svc.Upstreams.List(ctx, a.actor)
 		if err != nil {
 			return err
 		}
@@ -1800,49 +1856,49 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", u.Name, u.Kind, m, u.State, u.Visibility, len(u.Entries), last, u.ID)
 			}
 		})
-	case sub == "show" && len(pos) == 2:
-		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
+	case sub == "show" && len(pos) == 1:
+		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
 		}
 		show(u)
-	case sub == "remove" && len(pos) == 2:
-		if err := a.svc.Upstreams.Remove(ctx, a.actor, pos[0], pos[1], 0); err != nil {
+	case sub == "remove" && len(pos) == 1:
+		if err := a.svc.Upstreams.Remove(ctx, a.actor, pos[0], 0); err != nil {
 			return err
 		}
-		a.logf("upstream remove %s %s", pos[0], pos[1])
-	case (sub == "pause" || sub == "resume" || sub == "public" || sub == "private") && len(pos) == 2:
+		a.logf("upstream remove %s", pos[0])
+	case (sub == "pause" || sub == "resume" || sub == "public" || sub == "private") && len(pos) == 1:
 		vis, state := map[string]string{"public": store.Public, "private": store.Private}[sub],
 			map[string]string{"pause": store.UpstreamPaused, "resume": store.UpstreamActive}[sub]
-		if _, err := a.svc.Upstreams.Set(ctx, a.actor, pos[0], pos[1], vis, state, 0); err != nil {
+		if _, err := a.svc.Upstreams.Set(ctx, a.actor, pos[0], vis, state, 0); err != nil {
 			return err
 		}
-		a.logf("upstream %s %s %s", sub, pos[0], pos[1])
-	case sub == "credential" && len(pos) == 3:
-		name := pos[2]
+		a.logf("upstream %s %s", sub, pos[0])
+	case sub == "credential" && len(pos) == 2:
+		name := pos[1]
 		if name == "-" {
 			name = ""
 		}
-		if _, err := a.svc.Upstreams.SetCredential(ctx, a.actor, pos[0], pos[1], name, 0); err != nil {
+		if _, err := a.svc.Upstreams.SetCredential(ctx, a.actor, pos[0], name, 0); err != nil {
 			return err
 		}
-		a.logf("upstream credential %s %s %s", pos[0], pos[1], pos[2])
-	case sub == "duckdb-versions" && len(pos) == 3: // spec 0053 phase 4b
+		a.logf("upstream credential %s %s", pos[0], pos[1])
+	case sub == "duckdb-versions" && len(pos) == 2: // spec 0053 phase 4b
 		var vs []string
-		if pos[2] != "-" {
-			vs = commaList(pos[2])
+		if pos[1] != "-" {
+			vs = commaList(pos[1])
 		}
-		if _, err := a.svc.Upstreams.SetDuckDBVersions(ctx, a.actor, pos[0], pos[1], vs, 0); err != nil {
+		if _, err := a.svc.Upstreams.SetDuckDBVersions(ctx, a.actor, pos[0], vs, 0); err != nil {
 			return err
 		}
-		a.logf("upstream duckdb-versions %s %s %s", pos[0], pos[1], pos[2])
-	case sub == "fetch" && len(pos) == 3:
-		if _, err := a.svc.Upstreams.SetFetchMode(ctx, a.actor, pos[0], pos[1], pos[2], 0); err != nil {
+		a.logf("upstream duckdb-versions %s %s", pos[0], pos[1])
+	case sub == "fetch" && len(pos) == 2:
+		if _, err := a.svc.Upstreams.SetFetchMode(ctx, a.actor, pos[0], pos[1], 0); err != nil {
 			return err
 		}
-		a.logf("upstream fetch %s %s %s", pos[0], pos[1], pos[2])
-	case sub == "names" && len(pos) == 2: // spec 0039 PR 2
-		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0], pos[1])
+		a.logf("upstream fetch %s %s", pos[0], pos[1])
+	case sub == "names" && len(pos) == 1: // spec 0039 PR 2
+		u, err := a.svc.Upstreams.Get(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
 		}
@@ -1850,9 +1906,9 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			fmt.Fprintln(a.out, n)
 		}
 	case sub == "credentials" && len(pos) == 0:
-		a.table("NAME\tKIND\tTENANTS\tPREFIXES\tPUBLIC", func(w io.Writer) {
+		a.table("NAME\tKIND\tPREFIXES\tPUBLIC", func(w io.Writer) {
 			for _, i := range a.svc.Upstreams.Credentials.Infos() {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%v\n", i.Name, i.Kind, strings.Join(i.Tenants, ","), strings.Join(i.Prefixes, ","), i.AllowPublic)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%v\n", i.Name, i.Kind, strings.Join(i.Prefixes, ","), i.AllowPublic)
 			}
 		})
 		// spec 0053 phase 5b-4: the credential rows a server administrator writes, each with the
@@ -1871,25 +1927,25 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 					}
 					used := make([]string, len(c.UsedBy))
 					for i, u := range c.UsedBy {
-						used[i] = u.Tenant + "/" + u.Upstream
+						used[i] = u.Upstream
 					}
 					fmt.Fprintf(w, "%s\t%s\t%s\t%v\t%s\n", c.Name, c.Prefix, host, c.AllowPublic, cmp.Or(strings.Join(used, ","), "-"))
 				}
 			})
 		}
-	case sub == "sync" && len(pos) == 2:
-		if _, err := a.svc.Upstreams.Sync(ctx, a.actor, pos[0], pos[1], *dryRun); err != nil {
+	case sub == "sync" && len(pos) == 1:
+		if _, err := a.svc.Upstreams.Sync(ctx, a.actor, pos[0], *dryRun); err != nil {
 			return err
 		}
-		a.logf("upstream sync %s %s (dry run: %v): a running kista serve takes it", pos[0], pos[1], *dryRun)
-	case sub == "licenses" && len(pos) == 2:
+		a.logf("upstream sync %s (dry run: %v): a running kista serve takes it", pos[0], *dryRun)
+	case sub == "licenses" && len(pos) == 1:
 		if *sync {
-			if err := a.svc.Licenses.Sync(ctx, a.actor, pos[0], pos[1]); err != nil {
+			if err := a.svc.Licenses.Sync(ctx, a.actor, pos[0]); err != nil {
 				return err
 			}
-			a.logf("upstream licenses %s %s: a running kista serve takes the relay", pos[0], pos[1])
+			a.logf("upstream licenses %s: a running kista serve takes the relay", pos[0])
 		}
-		at, res, err := a.svc.Licenses.LastSync(ctx, a.actor, pos[0], pos[1])
+		at, res, err := a.svc.Licenses.LastSync(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
 		}
@@ -1911,7 +1967,7 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		for _, r := range res.Refused {
 			fmt.Fprintf(a.out, "refused: %s %s (%s): %s\n", r.Name, r.ID, r.Rule, r.Reason)
 		}
-	case sub == "cells" && len(pos) == 2:
+	case sub == "cells" && len(pos) == 1:
 		var after [3]string
 		// spec 0053 phase 4c: an outcome no cell records is refused before the table
 		if *outcome != "" && !upstream.CellOutcome(*outcome) {
@@ -1919,14 +1975,14 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		}
 		// the first page before the table: an unknown upstream or a refusal fails the command (exit 1);
 		// a later page's failure is printed where it stopped
-		cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 500)
+		cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500)
 		if err != nil {
 			return err
 		}
 		a.table("DUCKDB\tPLATFORM\tNAME\tOUTCOME\tFETCHED\tDETAIL", func(w io.Writer) {
 			for first := true; ; first = false {
 				if !first {
-					if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], pos[1], *outcome, after, 500); err != nil {
+					if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500); err != nil {
 						fmt.Fprintf(w, "error: %v\n", err)
 						return
 					}
@@ -1952,32 +2008,32 @@ func (a *adminCmd) upstreamItem(ctx context.Context, what, sub string, args []st
 	versions := fs.String("versions", "", "")
 	eager := fs.Bool("eager", false, "")
 	pos, err := flags(fs, args)
-	if err != nil || len(pos) != 3 || (sub != "add" && sub != "remove") {
+	if err != nil || len(pos) != 2 || (sub != "add" && sub != "remove") {
 		return errUsage
 	}
 	if what != "extension" && (*versions != "" || *eager) {
 		return errUsage
 	}
-	t, name, item := pos[0], pos[1], pos[2]
+	name, item := pos[0], pos[1]
 	up := a.svc.Upstreams
 	switch what + " " + sub {
 	case "extension add":
-		_, err = up.PutEntry(ctx, a.actor, t, name, store.UpstreamEntry{Name: item, Versions: commaList(*versions), Eager: *eager})
+		_, err = up.PutEntry(ctx, a.actor, name, store.UpstreamEntry{Name: item, Versions: commaList(*versions), Eager: *eager})
 	case "extension remove":
-		err = up.RemoveEntry(ctx, a.actor, t, name, item)
+		err = up.RemoveEntry(ctx, a.actor, name, item)
 	case "platform add":
-		err = up.AddPlatform(ctx, a.actor, t, name, item)
+		err = up.AddPlatform(ctx, a.actor, name, item)
 	case "platform remove":
-		err = up.RemovePlatform(ctx, a.actor, t, name, item)
+		err = up.RemovePlatform(ctx, a.actor, name, item)
 	case "key add":
-		err = up.AddKey(ctx, a.actor, t, name, item)
+		err = up.AddKey(ctx, a.actor, name, item)
 	case "key remove":
-		err = up.RemoveKey(ctx, a.actor, t, name, item)
+		err = up.RemoveKey(ctx, a.actor, name, item)
 	}
 	if err != nil {
 		return err
 	}
-	a.logf("upstream %s %s %s %s %s", what, sub, t, name, item)
+	a.logf("upstream %s %s %s %s", what, sub, name, item)
 	return nil
 }
 
@@ -2219,7 +2275,6 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 	names := fs.String("upstream", "", "")
 	out := fs.String("o", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
-	anyTenant := fs.Bool("any-tenant", false, "")
 	limit := fs.Int("limit", 50, "")
 	planFile := fs.String("plan", "", "")
 	keyFile := fs.String("key", "", "")
@@ -2237,19 +2292,19 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 		return fmt.Errorf("%w: -licenses is for bundle plan and export, -license-holder for bundle plan", errUsage)
 	}
 	switch {
-	case sub == "export" && len(pos) == 1:
+	case sub == "export" && len(pos) == 0:
 		if *planFile == "" || *out == "" || (*keyFile == "") == !*unsigned {
 			return fmt.Errorf("%w: bundle export needs -plan, -o, and -key or -unsigned", errUsage)
 		}
-		return a.bundleExport(ctx, pos[0], *planFile, *keyFile, *out, upstream.ExportOptions{Private: private, Sync: *syncFirst,
+		return a.bundleExport(ctx, *planFile, *keyFile, *out, upstream.ExportOptions{Private: private, Sync: *syncFirst,
 			Licenses: *withLicenses})
-	case sub == "import" && len(pos) == 2:
-		return a.bundleImport(ctx, pos[0], pos[1], upstream.ImportOptions{Upstreams: commaList(*names),
-			DryRun: *dryRun, AnyTenant: *anyTenant, BundleKeys: a.cfg.BundleKeysFor(pos[0]),
+	case sub == "import" && len(pos) == 1:
+		return a.bundleImport(ctx, pos[0], upstream.ImportOptions{Upstreams: commaList(*names),
+			DryRun: *dryRun, BundleKeys: a.cfg.BundleKeys(),
 			// the same managed bound as an upload's: no bundle is read past bundles.max_size
 			MaxBytes: int64(a.cfg.Bundles.Settings().MaxSize)})
-	case sub == "list" && len(pos) == 1:
-		is, err := a.svc.Upstreams.Imports(ctx, a.actor, pos[0], *limit)
+	case sub == "list" && len(pos) == 0:
+		is, err := a.svc.Upstreams.Imports(ctx, a.actor, *limit)
 		if err != nil {
 			return err
 		}
@@ -2258,8 +2313,8 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 				fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%s\t%s\n", i.ID, ts(i.StartedAt), importState(i), i.DryRun, i.ManifestID, ts(i.ManifestCreatedAt))
 			}
 		})
-	case sub == "show" && len(pos) == 2:
-		i, err := a.svc.Upstreams.GetImport(ctx, a.actor, pos[0], pos[1])
+	case sub == "show" && len(pos) == 1:
+		i, err := a.svc.Upstreams.GetImport(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
 		}
@@ -2275,18 +2330,18 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 			b, _ := json.MarshalIndent(counts, "", "  ")
 			fmt.Fprintf(a.out, "counts       %s\n", b)
 		}
-	case sub == "reset" && len(pos) == 2:
-		u, err := a.svc.Upstreams.ResetBundle(ctx, a.actor, pos[0], pos[1])
+	case sub == "reset" && len(pos) == 1:
+		u, err := a.svc.Upstreams.ResetBundle(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
 		}
-		a.logf("bundle reset %s/%s (it last imported %s)", pos[0], u.Name, orNone(u.BundleID))
-	case sub == "plan" && len(pos) == 1:
+		a.logf("bundle reset %s (it last imported %s)", u.Name, orNone(u.BundleID))
+	case sub == "plan" && len(pos) == 0:
 		if *holder != "" && !*withLicenses {
 			return fmt.Errorf("%w: -license-holder needs -licenses", errUsage)
 		}
-		plan, err := a.svc.Upstreams.Plan(ctx, a.actor, pos[0], upstream.PlanTargets{Upstreams: commaList(*names),
-			Licenses: *withLicenses, LicenseHolder: *holder}, a.cfg.BundleKeysFor(pos[0]))
+		plan, err := a.svc.Upstreams.Plan(ctx, a.actor, upstream.PlanTargets{Upstreams: commaList(*names),
+			Licenses: *withLicenses, LicenseHolder: *holder}, a.cfg.BundleKeys())
 		if err != nil {
 			return err
 		}
@@ -2306,7 +2361,7 @@ func (a *adminCmd) bundle(ctx context.Context, sub string, args []string) error 
 		for _, s := range plan.Sources {
 			cells += len(s.Cells)
 		}
-		a.logf("bundle plan %s: %d sources, %d cells -> %s", pos[0], len(plan.Sources), cells, *out)
+		a.logf("bundle plan: %d sources, %d cells -> %s", len(plan.Sources), cells, *out)
 		return nil
 	default:
 		return errUsage
@@ -2319,7 +2374,7 @@ var errExportFailed = errors.New("a source of the plan failed as a whole: see ab
 
 // bundleExport writes a bundle answering a plan: to a temporary file beside the output, linked
 // when complete, so an interrupted export leaves no output.
-func (a *adminCmd) bundleExport(ctx context.Context, tenant, planFile, keyFile, out string, o upstream.ExportOptions) (err error) {
+func (a *adminCmd) bundleExport(ctx context.Context, planFile, keyFile, out string, o upstream.ExportOptions) (err error) {
 	if o.Plan, err = os.ReadFile(planFile); err != nil {
 		return err
 	}
@@ -2352,7 +2407,7 @@ func (a *adminCmd) bundleExport(ctx context.Context, tenant, planFile, keyFile, 
 	host, _ := os.Hostname()
 	o.Holder = fmt.Sprintf("admin/%s/%d", host, os.Getpid())
 	o.PublicURL, o.Version = a.cfg.Serve.PublicURL, "kista "+app.Version
-	res, err := a.svc.Upstreams.Export(ctx, a.actor, tenant, tmp, o)
+	res, err := a.svc.Upstreams.Export(ctx, a.actor, tmp, o)
 	if err != nil {
 		return err
 	}
@@ -2371,7 +2426,7 @@ func (a *adminCmd) bundleExport(ctx context.Context, tenant, planFile, keyFile, 
 	if res.BundleKey != "" {
 		signed = "signed with " + res.BundleKey
 	}
-	a.logf("bundle export %s: %s, %d files, %d bytes, %s -> %s", tenant, res.ID, res.Files, res.Bytes, signed, out)
+	a.logf("bundle export: %s, %d files, %d bytes, %s -> %s", res.ID, res.Files, res.Bytes, signed, out)
 	a.table("KIND\tPREFIX\tFROM\tCOUNTS\tBYTES\tERROR", func(w io.Writer) {
 		for _, s := range res.Sources {
 			why := ""
@@ -2411,7 +2466,7 @@ var errImportFailed = errors.New("the import did not complete: see above")
 
 // bundleImport imports a bundle from a file, standard input ("-") or an object the operator
 // uploaded to the storage domain's imports/ prefix ("blob:default/imports/<name>").
-func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstream.ImportOptions) error {
+func (a *adminCmd) bundleImport(ctx context.Context, src string, o upstream.ImportOptions) error {
 	svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.NewTextHandler(a.errw, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	if err != nil {
 		return err
@@ -2443,7 +2498,7 @@ func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstr
 	}
 	host, _ := os.Hostname()
 	o.Holder = fmt.Sprintf("admin/%s/%d", host, os.Getpid())
-	res, err := a.svc.Upstreams.Import(ctx, a.actor, tenant, in, o)
+	res, err := a.svc.Upstreams.Import(ctx, a.actor, in, o)
 	if err != nil {
 		return err
 	}
@@ -2452,7 +2507,7 @@ func (a *adminCmd) bundleImport(ctx context.Context, tenant, src string, o upstr
 	if i.DryRun {
 		what = "bundle import (dry run)"
 	}
-	a.logf("%s %s: %s, manifest %s, %s", what, tenant, i.ID, i.ManifestID, i.State)
+	a.logf("%s: %s, manifest %s, %s", what, i.ID, i.ManifestID, i.State)
 	a.table("TARGET\tSTATUS\tCOUNTS\tDETAIL", func(w io.Writer) {
 		for _, t := range res.Targets {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.Upstream, t.Status, countsText(t.Result.Counts), t.Detail)
@@ -2649,6 +2704,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		})
 	case sub == "meta" && len(pos) == 3:
 		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
+	case sub == "meta" && len(pos) == 2: // spec 0053 phase 5b-6: the server's, any source (an upstream's, a deleted tenant's)
+		return a.catalogueMeta(ctx, append([]string{""}, pos...), typ, metaFlags, edit)
 	case sub == "take-back" && len(pos) == 3 && *reason != "": // spec 0053 phase 5b-1: the server's, any source
 		tb, err := a.svc.Releases.TakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2], *reason)
 		if err != nil {
@@ -2859,7 +2916,7 @@ func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, 
 	if err != nil {
 		return err
 	}
-	a.logf("catalogue meta %s %s %s", pos[0], pos[1], pos[2])
+	a.logf("catalogue meta %s", strings.Join(slices.DeleteFunc(slices.Clone(pos), func(s string) bool { return s == "" }), " "))
 	a.printMeta(v, true)
 	return nil
 }

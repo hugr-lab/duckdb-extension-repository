@@ -184,7 +184,7 @@ func TestTakeBackRoutes(t *testing.T) {
 		t.Fatalf("an unknown upstream's list: %s", r.body)
 	}
 	// the upstream's answer shows its id, which names its source once it is removed (upstream-id:<id>)
-	if r := call(200, "GET", T+"/upstreams/repo", sa, ""); r.json(t)["id"] != upstream {
+	if r := call(200, "GET", "/api/v1/upstreams/repo", sa, ""); r.json(t)["id"] != upstream {
 		t.Fatalf("the upstream's id: %s", r.body)
 	}
 	// a version not arrived yet: the server's to take back

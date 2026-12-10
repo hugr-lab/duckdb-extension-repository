@@ -53,21 +53,22 @@ func TestKeySources(t *testing.T) {
 func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 	cfg := config.Default()
 	cfg.Store = config.Store{Kind: "sqlite", SQLite: config.SQLite{Path: "/tmp/x.db"}, Migrate: "auto", Login: config.Login{Kind: "password"}}
-	cfg.Upstreams.Credentials = []config.Credential{{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"},
+	cfg.Upstreams.Credentials = []config.Credential{{Name: "c", Prefixes: []string{"https://u.example/"},
 		Kind: "token_file", TokenFile: "/t", AllowPublic: true}}
-	cfg.Upstreams.BundleSources = []config.BundleSource{{Prefixes: []string{"https://b.example/"}, Tenants: []string{"acme"}, AllowPublic: true}}
+	cfg.Upstreams.BundleSources = []config.BundleSource{{Prefixes: []string{"https://b.example/"}, AllowPublic: true}}
 	st := storetest.SQLite(t)
 	svc, err := NewServices(cfg, st, authz.ServerAdmin{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := svc.WithAuthz(authz.ServerAdmin{})
-	may := func(tenant, cred string) bool { return m.Releases.MayPublish(ctx, nil, tenant, cred, time.Time{}) }
-	if m.Upstreams.Credentials.Configured["c"] == nil || m.Releases.MayPublish == nil || !may("acme", "c") || may("acme", "x") {
+	may := func(cred string) bool { return m.Releases.MayPublish(ctx, nil, cred, time.Time{}) }
+	if m.Upstreams.Credentials.Configured["c"] == nil || m.Releases.MayPublish == nil || !may("c") || may("x") {
 		t.Fatal("the credentials are lost")
 	}
-	// spec 0014: a bundle's pseudo-credential follows upstreams.bundle_sources, per tenant
-	if !may("acme", "bundle:https://b.example/x") || may("beta", "bundle:https://b.example/x") || may("acme", "bundle:https://c.example/x") {
+	// spec 0014: a bundle's pseudo-credential follows upstreams.bundle_sources (spec 0053 phase 5b-6:
+	// the server's, no tenant named)
+	if !may("bundle:https://b.example/x") || may("bundle:https://c.example/x") {
 		t.Error("bundle_sources")
 	}
 	// spec 0053 phase 5b-4: a credential row by its own allow_public, read from the store; the old
@@ -78,12 +79,12 @@ func TestServicesWithAuthzKeepCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !may("acme", "open") || !may("beta", "open") || may("acme", "closed") || may("acme", "tenant:open") || may("acme", "Open") {
+	if !may("open") || may("closed") || may("tenant:open") || may("Open") {
 		t.Error("a row's allow_public")
 	}
 	// a build that arrived before the row was made came through another credential of the name: the row
 	// allows nothing of it (coordinator's review of 5b-4)
-	if m.Releases.MayPublish(ctx, nil, "acme", "open", time.Now().Add(-time.Hour)) || !m.Releases.MayPublish(ctx, nil, "acme", "open", time.Now().Add(time.Hour)) {
+	if m.Releases.MayPublish(ctx, nil, "open", time.Now().Add(-time.Hour)) || !m.Releases.MayPublish(ctx, nil, "open", time.Now().Add(time.Hour)) {
 		t.Error("a row and the builds that arrived before it")
 	}
 	// the one resolver and its token sources are shared by the services and survive WithAuthz
@@ -213,7 +214,7 @@ func TestStartCredentials(t *testing.T) {
 	if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error { return tx.InsertCredential(ctx, &row, "os:1:t") }); err != nil {
 		t.Fatal(err)
 	}
-	ghost := store.Upstream{TenantID: tn.ID, Name: "ghost", Kind: store.UpstreamRepo, Prefix: "https://u.example/x", Mode: store.ModeMirror,
+	ghost := store.Upstream{Name: "ghost", Kind: store.UpstreamRepo, Prefix: "https://u.example/x", Mode: store.ModeMirror,
 		Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "gone",
 		Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 	if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &ghost) }); err != nil {
@@ -235,12 +236,12 @@ func TestStartCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out := logs.String(); !strings.Contains(out, "more than limits.ceilings.credentials") || !strings.Contains(out, "credential=gone") ||
-		!strings.Contains(out, "upstreams=acme/ghost") || strings.Contains(out, "credential=enterest") {
+		!strings.Contains(out, "upstreams=ghost") || strings.Contains(out, "credential=enterest") {
 		t.Fatalf("the start's warnings: %s", out)
 	}
 	// one name space: a row whose name the file gains refuses the start
 	if _, err := start(t, st, func(c *config.Config) {
-		c.Upstreams.Credentials = []config.Credential{{Name: "enterest", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"},
+		c.Upstreams.Credentials = []config.Credential{{Name: "enterest", Prefixes: []string{"https://u.example/"},
 			Kind: "token_file", TokenFile: "/t"}}
 	}); err == nil || !strings.Contains(err.Error(), "enterest is both an entry of the configuration file and a credential row") {
 		t.Fatalf("a name both a file entry and a row: %v", err)

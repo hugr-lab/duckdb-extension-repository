@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react'
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { Building2, Cpu, KeyRound, KeySquare, List } from 'lucide-react'
+import { Building2, CloudDownload, Cpu, KeyRound, KeySquare, List, Upload } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, Table, when } from '../components/ui'
 import { Perms, TenantContext, useLoad, usePaged } from '../lib/context'
 import { useSections } from '../lib/frame'
 import { ApiError, type Client, seg } from '../lib/http'
 import { useAction } from '../lib/action'
+import { BundleUploads } from './BundleUploads'
 import { Events } from './Events'
 import { Credentials, ServerLicenses } from './ServerLists'
 import { TenantArea } from './TenantArea'
+import { UpstreamPage, Upstreams } from './Upstreams'
 
 export interface DeletionKey {
   kind: string
@@ -53,6 +55,9 @@ export function Server({ client, root }: { client: Client; root: string }) {
     items: [
       { to: `${root}/tenants`, label: 'Tenants', icon: Building2 },
       { to: `${root}/versions`, label: 'DuckDB versions', icon: Cpu },
+      // spec 0053 phase 5b-6 (P28): upstreams and bundles are the server's
+      { to: `${root}/upstreams`, label: 'Upstreams', icon: CloudDownload },
+      { to: `${root}/bundle-uploads`, label: 'Bundle uploads', icon: Upload },
       { to: `${root}/credentials`, label: 'Credentials', icon: KeySquare },
       { to: `${root}/licenses`, label: 'Licences', icon: KeyRound }, // spec 0053 phase 5b-3: the server rows
       { to: `${root}/events`, label: 'Server events', icon: List, end: true },
@@ -67,6 +72,9 @@ export function Server({ client, root }: { client: Client; root: string }) {
       <Route index element={<Navigate to={`${root}/tenants`} replace />} />
       <Route path="tenants" element={<Tenants client={client} root={root} />} />
       <Route path="versions" element={<Versions client={client} />} />
+      <Route path="upstreams" element={<Upstreams client={client} root={root} />} />
+      <Route path="upstreams/:name" element={<UpstreamPage client={client} root={root} />} />
+      <Route path="bundle-uploads" element={<BundleUploads client={client} />} />
       <Route path="credentials" element={<Credentials client={client} />} />
       <Route path="licenses" element={<ServerLicenses client={client} />} />
       <Route path="events" element={<Events key="server" client={client} path="/events" title="Server events" />} />
@@ -191,7 +199,7 @@ function ServerTenantView({ t, client, root }: { t: string; client: Client; root
       </Confirm>
       <Confirm open={deleting} title={`Delete ${t}?`} confirm="Delete" danger disabled={typed !== t} onConfirm={remove}
         onClose={() => { setDeleting(false); setTyped('') }}>
-        <p>Its channels, keys, releases, grants, publisher keys, upstreams, documents and statistics are removed, and cannot be
+        <p>Its channels, keys, releases, grants, publisher keys, documents and statistics are removed, and cannot be
           restored. Its name is never given to another tenant. Its events stay until their retention ends.</p>
         <p>Retire its keys in their key sources afterwards: the deletion's record lists them.</p>
         <label className="block">

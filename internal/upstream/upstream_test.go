@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -355,13 +356,32 @@ func signedWith(t *testing.T, key *rsa.PrivateKey, m extfile.Metadata, extra []b
 	return append(b, sig...)
 }
 
-// spec is the tests' repository upstream, followed in prod (FollowIn, the bootstrap's sugar: spec
-// 0053 phase 4b; phase 4d: an upstream has no home channel), its matrix the server's DuckDB versions
-// (v2.0.0 and v2.1.0).
+// spec is the tests' repository upstream, its matrix the server's DuckDB versions (v2.0.0 and
+// v2.1.0); add adds it followed in prod (spec 0053 phase 4d: an upstream has no home channel; phase
+// 5b-6: it is the server's, any tenant's channel follows it).
 func (en *env) spec(entries ...store.UpstreamEntry) upstream.Spec {
-	return upstream.Spec{Name: "acme-repo", Kind: store.UpstreamRepo, Prefix: en.repo.srv.URL, FollowIn: "prod",
+	return upstream.Spec{Name: "acme-repo", Kind: store.UpstreamRepo, Prefix: en.repo.srv.URL,
 		Keys: []string{en.fp}, Platforms: []string{"linux_amd64"}, Entries: entries}
 }
+
+// addIn adds an upstream, the server's (spec 0053 phase 5b-6), and makes acme's channel follow it
+// ("": none), as the bootstrap's sugar does: the add's error first, then the follow's.
+func (en *env) addIn(sp upstream.Spec, follow string) (store.Upstream, error) {
+	return en.addTo(sp, "acme", follow)
+}
+
+// addTo is addIn with a tenant's channel following the upstream.
+func (en *env) addTo(sp upstream.Spec, tenant, follow string) (store.Upstream, error) {
+	u, err := en.up.Add(ctx, admin, sp)
+	if err != nil || follow == "" {
+		return u, err
+	}
+	_, err = en.rel.SetFollow(ctx, admin, tenant, follow, store.SourceUpstreamPrefix+u.Name, "")
+	return u, err
+}
+
+// add is addIn following prod, the tests' usual.
+func (en *env) add(sp upstream.Spec) (store.Upstream, error) { return en.addIn(sp, "prod") }
 
 // specOne is spec with its own list of DuckDB versions, v2.0.0: the tests that count one version's
 // cells.
@@ -375,6 +395,42 @@ func (en *env) specOne(entries ...store.UpstreamEntry) upstream.Spec {
 func (en *env) chID(t *testing.T, name string) string {
 	t.Helper()
 	ch, err := en.st.GetChannel(ctx, "acme", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ch.ID
+}
+
+// tenant makes another tenant with a signed channel prod, as acme's (v2.0.0, its own key): spec 0053
+// phase 5b-6's tests of an upstream every tenant follows.
+func (en *env) tenant(t *testing.T, name string) store.Tenant {
+	t.Helper()
+	tn, err := en.ten.CreateTenant(ctx, admin, name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, func() error {
+		_, err := en.ten.CreateChannel(ctx, admin, name, "prod", store.ChannelSigned, "")
+		return err
+	})
+	must(t, func() error {
+		_, err := en.ten.SetChannelVersions(ctx, admin, name, "prod", []string{"v2.0.0"}, nil)
+		return err
+	})
+	if err := signer.GenerateKeyFile(filepath.Join(en.dir, name+"-prod.pem")); err != nil {
+		t.Fatal(err)
+	}
+	must(t, func() error {
+		_, err := en.ks.Add(ctx, admin, name, "prod", "file:"+name+"-prod.pem", true)
+		return err
+	})
+	return tn
+}
+
+// chIDIn is chID in a tenant.
+func (en *env) chIDIn(t *testing.T, tenant, name string) string {
+	t.Helper()
+	ch, err := en.st.GetChannel(ctx, tenant, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,14 +453,25 @@ const ownLabel = "tenant:acme"
 // own is the tenant's own source as stored (tenant:<its id>).
 func (en *env) own(t *testing.T) string { return store.TenantSource(en.tenantID(t)) }
 
-// sync requests a run and runs it on this replica.
+// sync requests a run and runs it on this replica, then one placement pass: a run places at once in
+// the passthrough channels that follow the upstream only, every other channel by the pass (spec
+// 0053 phase 5b-6, P22).
 func (en *env) sync(t *testing.T, dryRun bool) upstream.Result {
 	t.Helper()
-	if _, err := en.up.Sync(ctx, admin, "acme", "acme-repo", dryRun); err != nil {
+	r := en.syncAlone(t, dryRun)
+	placePass(en)
+	return r
+}
+
+// syncAlone is sync without the placement pass, whose sweep also trims the landed builds: the tests
+// of the backlog.
+func (en *env) syncAlone(t *testing.T, dryRun bool) upstream.Result {
+	t.Helper()
+	if _, err := en.up.Sync(ctx, admin, "acme-repo", dryRun); err != nil {
 		t.Fatal(err)
 	}
 	en.run.Once(ctx)
-	u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+	u, err := en.up.Get(ctx, admin, "acme-repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +496,7 @@ func (en *env) releases(t *testing.T, name string) []store.Candidate {
 
 func (en *env) cell(t *testing.T, name string) store.UpstreamCell {
 	t.Helper()
-	cs, err := en.up.Cells(ctx, admin, "acme", "acme-repo", "", [3]string{}, 100)
+	cs, err := en.up.Cells(ctx, admin, "acme-repo", "", [3]string{}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +511,7 @@ func (en *env) cell(t *testing.T, name string) store.UpstreamCell {
 func TestMirror(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "gone"}))
+		u, err := en.add(en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "gone"}))
 		if err != nil || u.Visibility != store.Private || u.Version != 1 {
 			t.Fatalf("add: %+v %v", u, err)
 		}
@@ -494,29 +561,33 @@ func TestMirror(t *testing.T) {
 		if len(rs) != 2 || rs[0].PackageVersion != "1.1" || rs[0].Seq <= rel.Seq {
 			t.Fatalf("the new version: %+v", rs)
 		}
-		// events (spec 0010): each build landed (spec 0053 phase 4b) and placed, each run summarised, a
-		// cell turning into a refusal
+		// events (spec 0010): each build landed (spec 0053 phase 4b), each run summarised and a cell
+		// turning into a refusal, at the server (phase 5b-6); each placed, in the tenant
 		kinds := map[string]int{}
-		evs, _ := en.st.ListEvents(ctx, rs[0].TenantID, store.EventFilter{Limit: 1000})
+		evs, _ := en.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Limit: 1000})
 		for _, e := range evs {
 			kinds[e.Kind]++
-			if e.Kind == "catalogue.arrival" && e.Actor != "system:upstream:acme/acme-repo" {
+			if e.Kind == "catalogue.arrival" && e.Actor != "system:upstream:acme-repo" {
 				t.Errorf("an upstream arrival's actor: %s", e.Actor)
 			}
 		}
-		if kinds["catalogue.arrival"] != 2 || kinds["release.place"] != 2 || kinds["upstream.run"] < 5 || kinds["upstream.rejected"] != 1 {
-			t.Fatalf("events: %v", kinds)
+		if kinds["catalogue.arrival"] != 2 || kinds["upstream.run"] < 5 || kinds["upstream.rejected"] != 1 {
+			t.Fatalf("server events: %v", kinds)
+		}
+		placed, _ := en.st.ListEvents(ctx, rs[0].TenantID, store.EventFilter{Kind: "release.place", Limit: 1000})
+		if len(placed) != 2 {
+			t.Fatalf("release.place in the tenant: %d", len(placed))
 		}
 		// cells page by (DuckDB version, platform, name)
-		one, err := en.up.Cells(ctx, admin, "acme", "acme-repo", "", [3]string{}, 1)
+		one, err := en.up.Cells(ctx, admin, "acme-repo", "", [3]string{}, 1)
 		if err != nil || len(one) != 1 || one[0].Name != "gone" {
 			t.Fatalf("the first page: %+v %v", one, err)
 		}
-		next, err := en.up.Cells(ctx, admin, "acme", "acme-repo", "", [3]string{one[0].DuckDBVersion, one[0].Platform, one[0].Name}, 10)
+		next, err := en.up.Cells(ctx, admin, "acme-repo", "", [3]string{one[0].DuckDBVersion, one[0].Platform, one[0].Name}, 10)
 		if err != nil || len(next) != 1 || next[0].Name != "tresor" {
 			t.Fatalf("the next page: %+v %v", next, err)
 		}
-		if missing, _ := en.up.Cells(ctx, admin, "acme", "acme-repo", store.CellMissing, [3]string{}, 10); len(missing) != 1 {
+		if missing, _ := en.up.Cells(ctx, admin, "acme-repo", store.CellMissing, [3]string{}, 10); len(missing) != 1 {
 			t.Fatalf("by outcome: %+v", missing)
 		}
 	})
@@ -550,7 +621,7 @@ func TestIntakeRejects(t *testing.T) {
 		// not gzip, not an extension
 		en.repo.putRaw("/v2.0.0/linux_amd64/junk.duckdb_extension.gz", []byte("<html>not here</html>"))
 		entries = append(entries, store.UpstreamEntry{Name: "bomb"}, store.UpstreamEntry{Name: "junk"})
-		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(entries...)); err != nil {
+		if _, err := en.add(en.specOne(entries...)); err != nil {
 			t.Fatal(err)
 		}
 		r := en.sync(t, false)
@@ -582,17 +653,17 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})); err != nil {
+		if _, err := en.add(en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatalf("an entry another source holds: %v", err)
 		}
 		// a second upstream following the channel may list acl too (spec 0053 phase 4d: no collision; the
 		// channel's rule, or its first follow, decides)
 		sp := en.specOne(store.UpstreamEntry{Name: "acl"})
 		sp.Name = "second"
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatalf("a name on two upstreams a channel follows: %v", err)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "second", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "second", 0); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Counts[store.CellMissing] != 1 {
@@ -624,8 +695,9 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 		if r := en.sync(t, false); r.Counts[store.CellUnchanged] != 1 || r.Counts[store.CellMissing] != 1 {
 			t.Fatalf("switched back: %+v", r)
 		}
-		// a blocked body is not released
-		if err := en.up.RemoveEntry(ctx, admin, "acme", "acme-repo", "acl"); err != nil {
+		// a body the tenant blocked lands in the catalogue (spec 0053 phase 5b-6: intake consults no
+		// tenant's block) and is not placed in its channel
+		if err := en.up.RemoveEntry(ctx, admin, "acme-repo", "acl"); err != nil {
 			t.Fatal(err)
 		}
 		f := signed(t, en.key, cpp("1.0", "v2.0.0"), 3, "kwack_duckdb_cpp_init")
@@ -634,11 +706,14 @@ func TestOtherSourceAndBlocks(t *testing.T) {
 		if _, _, err := en.rel.Block(ctx, admin, "acme", h.String(), "CVE"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "kwack"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "kwack"}); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellBlocked] != 1 {
-			t.Fatalf("blocked: %+v", r)
+		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("blocked in the tenant: %+v", r)
+		}
+		if rs := en.releases(t, "kwack"); len(rs) != 0 {
+			t.Fatalf("a blocked body placed: %+v", rs)
 		}
 	})
 }
@@ -672,60 +747,56 @@ func TestAddChecks(t *testing.T) {
 			"wasm":              func(s *upstream.Spec) { s.Platforms = []string{"wasm_eh"} },
 			"a kind":            func(s *upstream.Spec) { s.Kind = "enterest" },
 			"a mode":            func(s *upstream.Spec) { s.Mode = "push" },
-			"pull-through into passthrough": func(s *upstream.Spec) {
-				s.Kind, s.Prefix, s.Keys, s.FollowIn, s.Mode = store.UpstreamCore, "", nil, "mirror", store.ModePullThrough
-			},
-			"a passthrough channel": func(s *upstream.Spec) { s.FollowIn = "mirror" },
-			"a core prefix":         func(s *upstream.Spec) { s.Kind = store.UpstreamCore },
-			"a private address":     func(s *upstream.Spec) { s.Prefix = "https://10.0.0.1" },
+			"a core prefix":     func(s *upstream.Spec) { s.Kind = store.UpstreamCore },
+			"a private address": func(s *upstream.Spec) { s.Prefix = "https://10.0.0.1" },
 		} {
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			f(&sp)
-			if _, err := en.up.Add(ctx, admin, "acme", sp); !errors.Is(err, store.ErrInvalid) {
+			if _, err := en.add(sp); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
 		// spec 0052: a name DuckDB has is an entry like any other, on a repository upstream and on
 		// duckdb-core
 		sp := en.spec(store.UpstreamEntry{Name: "httpfs"}, store.UpstreamEntry{Name: "h3"})
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatalf("httpfs and h3 on a repository upstream: %v", err)
 		}
-		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "other", Platforms: []string{"linux_amd64"},
+		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}}
-		if u, err := en.up.Add(ctx, admin, "acme", core); err != nil || u.Prefix != "" {
+		if u, err := en.addIn(core, "other"); err != nil || u.Prefix != "" {
 			t.Fatalf("a core upstream: %+v %v", u, err)
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", core); !errors.Is(err, store.ErrExists) {
+		if _, err := en.addIn(core, "other"); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("the same name: %v", err)
 		}
 		// entries replace in place; platforms and keys keep one
-		if created, err := en.up.PutEntry(ctx, admin, "acme", "core", store.UpstreamEntry{Name: "json", Versions: []string{"abc"}}); err != nil || created {
+		if created, err := en.up.PutEntry(ctx, admin, "core", store.UpstreamEntry{Name: "json", Versions: []string{"abc"}}); err != nil || created {
 			t.Fatalf("replace an entry: %v %v", created, err)
 		}
-		if err := en.up.RemovePlatform(ctx, admin, "acme", "core", "linux_amd64"); !errors.Is(err, store.ErrInvalid) {
+		if err := en.up.RemovePlatform(ctx, admin, "core", "linux_amd64"); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("the last platform: %v", err)
 		}
-		if err := en.up.AddKey(ctx, admin, "acme", "core", en.fp); !errors.Is(err, store.ErrInvalid) {
+		if err := en.up.AddKey(ctx, admin, "core", en.fp); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a key on a core upstream: %v", err)
 		}
-		u, err := en.up.Get(ctx, admin, "acme", "core")
+		u, err := en.up.Get(ctx, admin, "core")
 		if err != nil || len(u.Entries) != 1 || u.Entries[0].Versions[0] != "abc" {
 			t.Fatalf("get: %+v %v", u, err)
 		}
-		if _, err := en.up.Set(ctx, admin, "acme", "core", store.Public, "", u.Version+1); !errors.Is(err, store.ErrConflict) {
+		if _, err := en.up.Set(ctx, admin, "core", store.Public, "", u.Version+1); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("a stale version: %v", err)
 		}
-		if u, err := en.up.Set(ctx, admin, "acme", "core", "", store.UpstreamPaused, u.Version); err != nil || u.State != store.UpstreamPaused {
+		if u, err := en.up.Set(ctx, admin, "core", "", store.UpstreamPaused, u.Version); err != nil || u.State != store.UpstreamPaused {
 			t.Fatalf("pause: %+v %v", u, err)
 		}
-		if _, err := en.up.Sync(ctx, admin, "acme", "core", false); !errors.Is(err, upstream.ErrPaused) {
+		if _, err := en.up.Sync(ctx, admin, "core", false); !errors.Is(err, upstream.ErrPaused) {
 			t.Fatalf("sync a paused upstream: %v", err)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "core", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "core", 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.Get(ctx, admin, "acme", "core"); !errors.Is(err, store.ErrNotFound) {
+		if _, err := en.up.Get(ctx, admin, "core"); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("removed: %v", err)
 		}
 	})
@@ -752,7 +823,7 @@ func TestConditionalRequests(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := cellPath("v2.0.0", "linux_amd64", "tresor")
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "stale"},
+		if _, err := en.add(en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "stale"},
 			store.UpstreamEntry{Name: "fixme"})); err != nil {
 			t.Fatal(err)
 		}
@@ -831,7 +902,7 @@ func TestFooterRules(t *testing.T) {
 		for _, n := range []string{"arm", "unst", "newcapi"} {
 			entries = append(entries, store.UpstreamEntry{Name: n})
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(entries...)); err != nil {
+		if _, err := en.add(en.spec(entries...)); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellRejected] != 3 {
@@ -854,7 +925,7 @@ func TestCStructOrder(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "capx", signed(t, en.key, capiMeta("1.0"), 1, "capx_init_c_api"))
 		en.repo.put("v2.1.0", "linux_amd64", "capx", signed(t, en.key, capiMeta("1.1"), 2, "capx_init_c_api"))
 		sp := en.spec(store.UpstreamEntry{Name: "capx"})
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		for range 3 { // the order holds whatever the timing
@@ -877,10 +948,10 @@ func TestCStructOrder(t *testing.T) {
 			t.Fatalf("the current release is %s", cur.PackageVersion)
 		}
 		// a removed platform's and entry's cells go with the next run
-		if err := en.up.RemoveEntry(ctx, admin, "acme", "acme-repo", "capx"); err != nil {
+		if err := en.up.RemoveEntry(ctx, admin, "acme-repo", "capx"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "other"}); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
@@ -900,23 +971,23 @@ func TestRunControl(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "slow", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "slow_duckdb_cpp_init"))
 		en.repo.put("v2.1.0", "linux_amd64", "slow", signed(t, en.key, cpp("1.0", "v2.1.0"), 1, "slow_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "slow"})
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		// a paused upstream with a pending request does not run
-		if _, err := en.up.Sync(ctx, admin, "acme", "acme-repo", false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, "acme-repo", false); err != nil {
 			t.Fatal(err)
 		}
-		u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamPaused, u.Version); err != nil {
+		u, _ := en.up.Get(ctx, admin, "acme-repo")
+		if _, err := en.up.Set(ctx, admin, "acme-repo", "", store.UpstreamPaused, u.Version); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)
 		if g, _ := en.repo.count(p0); g != 0 {
 			t.Fatal("a paused upstream ran")
 		}
-		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamActive, u.Version); err != nil {
+		u, _ = en.up.Get(ctx, admin, "acme-repo")
+		if _, err := en.up.Set(ctx, admin, "acme-repo", "", store.UpstreamActive, u.Version); err != nil {
 			t.Fatal(err)
 		}
 		// two replicas, one upstream: one run; a request during the run is kept for the next
@@ -930,12 +1001,12 @@ func TestRunControl(t *testing.T) {
 		go func() { defer wg.Done(); en.run.Once(ctx) }()
 		<-en.repo.hit
 		second.Once(ctx) // the lease is held: nothing runs
-		if _, err := en.up.Sync(ctx, admin, "acme", "acme-repo", false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, "acme-repo", false); err != nil {
 			t.Fatal(err)
 		}
 		// pausing during the run stops it after the cell in progress: v2.0.0's cell is not fetched
-		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamPaused, u.Version); err != nil {
+		u, _ = en.up.Get(ctx, admin, "acme-repo")
+		if _, err := en.up.Set(ctx, admin, "acme-repo", "", store.UpstreamPaused, u.Version); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(2100 * time.Millisecond) // the run reads the upstream at most every two seconds
@@ -947,7 +1018,7 @@ func TestRunControl(t *testing.T) {
 		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "slow")); g != 0 {
 			t.Fatal("a paused run went on")
 		}
-		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")
+		u, _ = en.up.Get(ctx, admin, "acme-repo")
 		if u.RequestedAt.IsZero() {
 			t.Fatal("the request made during the run was lost")
 		}
@@ -981,11 +1052,11 @@ func TestBundleMode(t *testing.T) {
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Name, sp.Prefix = "air", "https://air.example.org:9443/acme/prod" // a port egress does not reach
 			sp.Keys = []string{"sha256:" + strings.Repeat("1", 64)}              // listed nowhere: checked at import
-			if _, err := en.up.Add(ctx, admin, "acme", sp); err == nil || !strings.Contains(err.Error(), "egress does not reach that port") {
+			if _, err := en.add(sp); err == nil || !strings.Contains(err.Error(), "egress does not reach that port") {
 				t.Fatalf("the same prefix in mirror mode: %v", err)
 			}
 			sp.Mode = store.ModeBundle
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil || u.Mode != store.ModeBundle || u.Prefix != "https://air.example.org:9443/acme/prod" {
 				t.Fatalf("a bundle-mode repository upstream: %+v %v", u, err)
 			}
@@ -994,37 +1065,37 @@ func TestBundleMode(t *testing.T) {
 			}
 			http := sp
 			http.Name, http.Prefix = "air-http", "http://air.example.org/acme/prod"
-			if _, err := en.up.Add(ctx, admin, "acme", http); !errors.Is(err, store.ErrInvalid) {
+			if _, err := en.add(http); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("an http prefix: %v", err)
 			}
 			for _, dry := range []bool{false, true} {
-				if _, err := en.up.Sync(ctx, admin, "acme", "air", dry); !errors.Is(err, upstream.ErrBundle) {
+				if _, err := en.up.Sync(ctx, admin, "air", dry); !errors.Is(err, upstream.ErrBundle) {
 					t.Errorf("sync (dry %v): %v", dry, err)
 				}
 			}
-			if _, err := en.up.SetCredential(ctx, admin, "acme", "air", "any", u.Version); !errors.Is(err, store.ErrInvalid) {
+			if _, err := en.up.SetCredential(ctx, admin, "air", "any", u.Version); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("a credential on the route: %v", err)
 			}
 			cred := sp
 			cred.Name, cred.Credential = "air-cred", "any"
-			if _, err := en.up.Add(ctx, admin, "acme", cred); !errors.Is(err, store.ErrInvalid) {
+			if _, err := en.add(cred); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("a credential at creation: %v", err)
 			}
 			// everything that makes a mirror due leaves it alone: pause and resume, a platform, an
 			// entry, a DuckDB version of its channel
-			u, _ = en.up.Get(ctx, admin, "acme", "air")
-			if u, err = en.up.Set(ctx, admin, "acme", "air", "", store.UpstreamPaused, u.Version); err != nil {
+			u, _ = en.up.Get(ctx, admin, "air")
+			if u, err = en.up.Set(ctx, admin, "air", "", store.UpstreamPaused, u.Version); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := en.up.Sync(ctx, admin, "acme", "air", false); !errors.Is(err, upstream.ErrBundle) {
+			if _, err := en.up.Sync(ctx, admin, "air", false); !errors.Is(err, upstream.ErrBundle) {
 				t.Errorf("sync while paused: %v (the mode answers first)", err)
 			}
-			if _, err := en.up.Set(ctx, admin, "acme", "air", "", store.UpstreamActive, u.Version); err != nil {
+			if _, err := en.up.Set(ctx, admin, "air", "", store.UpstreamActive, u.Version); err != nil {
 				t.Fatal(err)
 			}
-			must(t, func() error { return en.up.AddPlatform(ctx, admin, "acme", "air", "linux_arm64") })
+			must(t, func() error { return en.up.AddPlatform(ctx, admin, "air", "linux_arm64") })
 			must(t, func() error {
-				_, err := en.up.PutEntry(ctx, admin, "acme", "air", store.UpstreamEntry{Name: "other"})
+				_, err := en.up.PutEntry(ctx, admin, "air", store.UpstreamEntry{Name: "other"})
 				return err
 			})
 			must(t, func() error {
@@ -1032,12 +1103,12 @@ func TestBundleMode(t *testing.T) {
 				return err
 			})
 			en.run.Once(ctx)
-			if u, _ = en.up.Get(ctx, admin, "acme", "air"); !u.LastRunAt.IsZero() || !u.NextRunAt.IsZero() || !u.RequestedAt.IsZero() {
+			if u, _ = en.up.Get(ctx, admin, "air"); !u.LastRunAt.IsZero() || !u.NextRunAt.IsZero() || !u.RequestedAt.IsZero() {
 				t.Errorf("a bundle-mode upstream was scheduled or run: %+v", u)
 			}
-			core := upstream.Spec{Name: "air-core", Kind: store.UpstreamCore, FollowIn: "mirror", Mode: store.ModeBundle, Visibility: store.Public,
+			core := upstream.Spec{Name: "air-core", Kind: store.UpstreamCore, Mode: store.ModeBundle, Visibility: store.Public,
 				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}}
-			if u, err := en.up.Add(ctx, admin, "acme", core); err != nil || u.Visibility != store.Public {
+			if u, err := en.addIn(core, "mirror"); err != nil || u.Visibility != store.Public {
 				t.Fatalf("a core bundle-mode upstream into a passthrough channel: %+v %v", u, err)
 			}
 		})
@@ -1063,13 +1134,13 @@ func TestPlan(t *testing.T) {
 		})
 		fp := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 		const prefix = "https://src.example.org/acme/prod"
-		add := func(sp upstream.Spec) store.Upstream {
+		add := func(sp upstream.Spec, follow string) store.Upstream {
 			t.Helper()
 			sp.Mode = store.ModeBundle
 			if sp.Platforms == nil {
 				sp.Platforms = []string{"linux_amd64"}
 			}
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.addIn(sp, follow)
 			if err != nil {
 				t.Fatalf("%s: %v", sp.Name, err)
 			}
@@ -1077,19 +1148,19 @@ func TestPlan(t *testing.T) {
 		}
 		// spec 0053 phase 4b: a plan's DuckDB versions are each upstream's matrix (here their own lists; a
 		// DuckDB one takes no development build)
-		coreA := add(upstream.Spec{Name: "core-a", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: "json"}},
-			DuckDBVersions: []string{"v2.0.0"}})
-		if _, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core-dev", Kind: store.UpstreamCore, FollowIn: "prod", Mode: store.ModeBundle,
-			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}, DuckDBVersions: []string{"eb0d9df1a2"}}); !errors.Is(err, store.ErrInvalid) {
+		coreA := add(upstream.Spec{Name: "core-a", Kind: store.UpstreamCore, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: "json"}},
+			DuckDBVersions: []string{"v2.0.0"}}, "mirror")
+		if _, err := en.addIn(upstream.Spec{Name: "core-dev", Kind: store.UpstreamCore, Mode: store.ModeBundle,
+			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}, DuckDBVersions: []string{"eb0d9df1a2"}}, "prod"); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a core upstream's development build: %v", err)
 		}
-		coreB := add(upstream.Spec{Name: "core-b", Kind: store.UpstreamCore, FollowIn: "prod",
-			Entries: []store.UpstreamEntry{{Name: "json", Versions: []string{"1.0.0"}}}, DuckDBVersions: []string{"v2.0.0"}})
-		repoA := add(upstream.Spec{Name: "repo-a", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod", Keys: []string{fp("1")},
-			Entries: []store.UpstreamEntry{{Name: "x", Versions: []string{"1.0"}}}, DuckDBVersions: []string{"v2.0.0", "eb0d9df1a2"}})
-		repoB := add(upstream.Spec{Name: "repo-b", Kind: store.UpstreamRepo, Prefix: prefix + "/", FollowIn: "other", Keys: []string{fp("2")},
-			Entries: []store.UpstreamEntry{{Name: "x"}}, DuckDBVersions: []string{"v2.0.0"}})
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil { // a mirror: not planned
+		coreB := add(upstream.Spec{Name: "core-b", Kind: store.UpstreamCore,
+			Entries: []store.UpstreamEntry{{Name: "json", Versions: []string{"1.0.0"}}}, DuckDBVersions: []string{"v2.0.0"}}, "prod")
+		repoA := add(upstream.Spec{Name: "repo-a", Kind: store.UpstreamRepo, Prefix: prefix, Keys: []string{fp("1")},
+			Entries: []store.UpstreamEntry{{Name: "x", Versions: []string{"1.0"}}}, DuckDBVersions: []string{"v2.0.0", "eb0d9df1a2"}}, "prod")
+		repoB := add(upstream.Spec{Name: "repo-b", Kind: store.UpstreamRepo, Prefix: prefix + "/", Keys: []string{fp("2")},
+			Entries: []store.UpstreamEntry{{Name: "x"}}, DuckDBVersions: []string{"v2.0.0"}}, "other")
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil { // a mirror: not planned
 			t.Fatal(err)
 		}
 		h := func(c string) string { return strings.Repeat(c, 64) }
@@ -1110,13 +1181,13 @@ func TestPlan(t *testing.T) {
 				return nil
 			})
 		})
-		if _, err := en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{}, nil); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.up.Plan(ctx, admin, upstream.PlanTargets{}, nil); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("no bundle key: %v", err)
 		}
-		if _, err := en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{Upstreams: []string{"acme-repo"}}, []string{fp("9")}); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.up.Plan(ctx, admin, upstream.PlanTargets{Upstreams: []string{"acme-repo"}}, []string{fp("9")}); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("a mirror named: %v", err)
 		}
-		p, err := en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{}, []string{fp("9")})
+		p, err := en.up.Plan(ctx, admin, upstream.PlanTargets{}, []string{fp("9")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1145,26 +1216,26 @@ func TestPlan(t *testing.T) {
 				t.Errorf("a cell %+v", c)
 			}
 		}
-		if p.Tenant != "acme" || p.Format != bundle.PlanFormat || p.BundleKeys[0] != fp("9") {
+		if p.Tenant != "" || p.Format != bundle.PlanFormat || p.BundleKeys[0] != fp("9") { // the server's (spec 0053 phase 5b-6)
 			t.Errorf("the plan: %+v", p)
 		}
-		one, err := en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{Upstreams: []string{"core-a"}}, []string{fp("9")})
+		one, err := en.up.Plan(ctx, admin, upstream.PlanTargets{Upstreams: []string{"core-a"}}, []string{fp("9")})
 		if err != nil || len(one.Sources) != 1 || one.Sources[0].Kind != store.UpstreamCore {
 			t.Errorf("one upstream: %+v %v", one, err)
 		}
-		if _, err := en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{Upstreams: []string{"nope"}}, []string{fp("9")}); !errors.Is(err, store.ErrNotFound) {
+		if _, err := en.up.Plan(ctx, admin, upstream.PlanTargets{Upstreams: []string{"nope"}}, []string{fp("9")}); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("an unknown upstream: %v", err)
 		}
 		// a paused upstream is left out, and refused when named; core-a alone then holds json, and
 		// core-b's cell no longer spoils the agreement
-		u, _ := en.up.Get(ctx, admin, "acme", "core-b")
-		if _, err := en.up.Set(ctx, admin, "acme", "core-b", "", store.UpstreamPaused, u.Version); err != nil {
+		u, _ := en.up.Get(ctx, admin, "core-b")
+		if _, err := en.up.Set(ctx, admin, "core-b", "", store.UpstreamPaused, u.Version); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{Upstreams: []string{"core-b"}}, []string{fp("9")}); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.up.Plan(ctx, admin, upstream.PlanTargets{Upstreams: []string{"core-b"}}, []string{fp("9")}); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("a paused upstream named: %v", err)
 		}
-		p, err = en.up.Plan(ctx, admin, "acme", upstream.PlanTargets{}, []string{fp("9")})
+		p, err = en.up.Plan(ctx, admin, upstream.PlanTargets{}, []string{fp("9")})
 		if err != nil || len(p.Sources[0].Cells) != 1 || p.Sources[0].Cells[0].BodyHash != h("a") {
 			t.Errorf("paused left out: %+v %v", p.Sources, err)
 		}
@@ -1182,12 +1253,12 @@ func TestCheckAddAll(t *testing.T) {
 		}
 		before := events()
 		a := en.spec(store.UpstreamEntry{Name: "tresor"})
-		b := upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "other", Platforms: []string{"linux_amd64"},
+		b := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}}
-		if i, err := en.up.CheckAddAll(ctx, admin, "acme", []upstream.Spec{a, b}); err != nil || i != -1 {
+		if i, err := en.up.CheckAddAll(ctx, admin, []upstream.Spec{a, b}); err != nil || i != -1 {
 			t.Fatalf("both: %d %v", i, err)
 		}
-		if ups, _ := en.up.List(ctx, admin, "acme"); len(ups) != 0 || events() != before {
+		if ups, _ := en.up.List(ctx, admin); len(ups) != 0 || events() != before {
 			t.Fatalf("written: %d upstreams, %d events", len(ups), events()-before)
 		}
 		// two listing one name, followed in one channel: no collision (spec 0053 phase 4d); one of the
@@ -1196,25 +1267,25 @@ func TestCheckAddAll(t *testing.T) {
 		c.Name = "core2"
 		dup := a
 		dup.Kind, dup.Prefix, dup.Keys = store.UpstreamCore, "", nil
-		if i, err := en.up.CheckAddAll(ctx, admin, "acme", []upstream.Spec{a, b, c}); err != nil || i != -1 {
+		if i, err := en.up.CheckAddAll(ctx, admin, []upstream.Spec{a, b, c}); err != nil || i != -1 {
 			t.Fatalf("two listing one name: %d %v", i, err)
 		}
-		if i, err := en.up.CheckAddAll(ctx, admin, "acme", []upstream.Spec{a, b, dup}); !errors.Is(err, store.ErrExists) || i != 2 {
+		if i, err := en.up.CheckAddAll(ctx, admin, []upstream.Spec{a, b, dup}); !errors.Is(err, store.ErrExists) || i != 2 {
 			t.Fatalf("a name taken among them: %d %v", i, err)
 		}
 		// Add takes them, and refuses a name taken as CheckAddAll did
 		for _, sp := range []upstream.Spec{a, b, c} {
-			if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := en.add(sp); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", dup); !errors.Is(err, store.ErrExists) {
+		if _, err := en.add(dup); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("add: %v", err)
 		}
 		// a field refused names its upstream before anything is read of the store
 		bad := a
 		bad.Name, bad.Keys = "bad", []string{"sha256:XYZ"}
-		if i, err := en.up.CheckAddAll(ctx, admin, "acme", []upstream.Spec{b, bad}); !errors.Is(err, store.ErrInvalid) || i != 1 {
+		if i, err := en.up.CheckAddAll(ctx, admin, []upstream.Spec{b, bad}); !errors.Is(err, store.ErrInvalid) || i != 1 {
 			t.Fatalf("a bad field: %d %v", i, err)
 		}
 	})
@@ -1227,7 +1298,7 @@ func TestCheckAddAll(t *testing.T) {
 func TestUpstreamAddedAgain(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		old, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}))
+		old, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1245,10 +1316,10 @@ func TestUpstreamAddedAgain(t *testing.T) {
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "acl", first[0].ID, release.Yank, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "acme-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "acme-repo", 0); err != nil {
 			t.Fatal(err)
 		}
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1279,7 +1350,7 @@ func TestUpstreamAddedAgain(t *testing.T) {
 func TestUpstreamManualLands(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
@@ -1348,8 +1419,7 @@ func TestUpstreamWithoutChannel(t *testing.T) {
 			en.repo.put("v2.0.0", "linux_amd64", n, signed(t, en.key, cpp("1.0", "v2.0.0"), len(n), n+"_duckdb_cpp_init"))
 		}
 		sp := en.spec(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"})
-		sp.FollowIn = ""
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1375,11 +1445,11 @@ func TestUpstreamWithoutChannel(t *testing.T) {
 			t.Fatal(err)
 		}
 		// removed, and added again without a channel listing acl only: prod's rules name the removed one
-		if err := en.up.Remove(ctx, admin, "acme", "acme-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "acme-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		sp.Entries = []store.UpstreamEntry{{Name: "acl"}}
-		u2, err := en.up.Add(ctx, admin, "acme", sp)
+		u2, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1428,7 +1498,7 @@ func TestUpstreamWithoutChannel(t *testing.T) {
 		if c := served(); c == nil || c.Source == src {
 			t.Fatalf("geo served before: %+v", c)
 		}
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
 			t.Fatal(err)
 		}
 		if _, g := sources(); g.Source == src {
@@ -1457,7 +1527,7 @@ func TestRemovedSourceFirstFollowWins(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		run := func(name string) {
 			t.Helper()
-			if _, err := en.up.Sync(ctx, admin, "acme", name, false); err != nil {
+			if _, err := en.up.Sync(ctx, admin, name, false); err != nil {
 				t.Fatal(err)
 			}
 			en.run.Once(ctx)
@@ -1466,7 +1536,7 @@ func TestRemovedSourceFirstFollowWins(t *testing.T) {
 			t.Helper()
 			sp := en.spec(store.UpstreamEntry{Name: "acl"})
 			sp.Name = name
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1477,7 +1547,7 @@ func TestRemovedSourceFirstFollowWins(t *testing.T) {
 		a := add("a-repo")
 		run("a-repo") // a offers acl now (its build landed; it loses to r's live rule)
 		b := add("b-repo")
-		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		run("b-repo")
@@ -1507,20 +1577,20 @@ func TestRemovedSourceLazyFollowAsked(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "acl"})
 		sp.Name = "r-repo"
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.Sync(ctx, admin, "acme", "r-repo", false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, "r-repo", false); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)
 		lz := en.spec(store.UpstreamEntry{Name: "acl"})
 		lz.Name, lz.FetchMode = "l-repo", store.FetchLazy
-		l, err := en.up.Add(ctx, admin, "acme", lz)
+		l, err := en.add(lz)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "r-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		(&release.Placer{Service: en.rel, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, true)

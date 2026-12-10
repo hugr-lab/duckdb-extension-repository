@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
@@ -59,28 +60,28 @@ const hostMsg = "egress: refused: 127.0.0.1 is not on this server's egress host 
 func TestEgressHostsAdd(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.up.Hosts = hostsClient(t, "other.example")
-		_, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		_, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 		refusedHost(t, "a repository", err, "127.0.0.1")
 		for kind, host := range map[string]string{store.UpstreamCore: "extensions.duckdb.org", store.UpstreamCommunity: "community-extensions.duckdb.org"} {
-			_, err := en.up.Add(ctx, admin, "acme", upstreamSpec(kind))
+			_, err := en.add(upstreamSpec(kind))
 			refusedHost(t, kind, err, host)
 		}
 		if n := en.repo.total(); n != 0 {
 			t.Fatalf("the repository was asked %d times", n)
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", en.bundleSpec("air", "pg")); err != nil { // src.example.org: unlisted
+		if _, err := en.add(en.bundleSpec("air", "pg")); err != nil { // src.example.org: unlisted
 			t.Fatalf("a bundle-mode upstream on an unlisted host: %v", err)
 		}
 		// listed, the same repository is added
 		en.up.Hosts = hostsClient(t, "127.0.0.1")
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 			t.Fatalf("a listed host: %v", err)
 		}
 	})
 }
 
 func upstreamSpec(kind string) (sp upstream.Spec) {
-	sp.Name, sp.Kind, sp.FollowIn, sp.Platforms = kind, kind, "prod", []string{"linux_amd64"}
+	sp.Name, sp.Kind, sp.Platforms = kind, kind, []string{"linux_amd64"}
 	sp.Entries = []store.UpstreamEntry{{Name: map[string]string{store.UpstreamCore: "inet", store.UpstreamCommunity: "h3"}[kind]}}
 	return sp
 }
@@ -92,7 +93,7 @@ func TestEgressHostsRun(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		_, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,10 +115,10 @@ func TestEgressHostsRun(t *testing.T) {
 		if c := en.cell(t, "tresor"); c != before {
 			t.Fatalf("the cell changed: %+v, was %+v", c, before)
 		}
-		if _, runs := en.runEvents(t, u.TenantID, "", "egress-host"); runs != 1 {
+		if _, runs := en.runEvents(t, audit.ServerTenant, "", "egress-host"); runs != 1 {
 			t.Fatalf("upstream.run events of class egress-host: %d", runs)
 		}
-		cur, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+		cur, err := en.up.Get(ctx, admin, "acme-repo")
 		if err != nil || cur.NextRunAt.Before(start.Add(50*time.Minute)) {
 			t.Fatalf("the next run (not an interrupted one's): %v %v", cur.NextRunAt, err)
 		}
@@ -134,13 +135,13 @@ func TestEgressHostsRun(t *testing.T) {
 func TestEgressHostsLazyAndPullThrough(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
-		pt, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
+		pt, err := en.add(en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		en.up.Hosts = hostsClient(t, "other.example")
 		asked := en.repo.total()
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		if coming, err := p.Ask(ctx, true, miss); err != nil || !coming {
@@ -155,11 +156,11 @@ func TestEgressHostsLazyAndPullThrough(t *testing.T) {
 			t.Fatalf("an ask after the refusal is answered as any (404): %v %v", coming, err)
 		}
 
-		pm := release.Miss{TenantID: pt.TenantID, UpstreamID: pt.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
+		pm := release.Miss{TenantID: en.tenantID(t), UpstreamID: pt.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor",
 			Principal: "user:alice"}
 		p.Offer(pm)
 		p.Drain(ctx)
-		cs, err := en.up.Cells(ctx, admin, "acme", "pull", "", [3]string{}, 10)
+		cs, err := en.up.Cells(ctx, admin, "pull", "", [3]string{}, 10)
 		if err != nil || len(cs) != 0 {
 			t.Fatalf("a pull-through miss recorded: %+v %v", cs, err)
 		}
@@ -176,7 +177,7 @@ func TestEgressHostsExport(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			g := newGateway(t, e)
 			g.put(t, "tresor", "1.0", 1)
-			if _, err := g.up.Add(ctx, admin, "acme", g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			if _, err := g.add(g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -199,7 +200,7 @@ func TestEgressHostsRelay(t *testing.T) {
 			en, _ := privateEnv(t, e)
 			idp := &tokens{list: []string{"T-sub"}}
 			t.Setenv("KISTA_TEST_SECRET", "x")
-			creds, err := credential.New([]config.Credential{{Name: "cc", Tenants: []string{"acme"}, Prefixes: []string{en.repo.srv.URL + "/"},
+			creds, err := credential.New([]config.Credential{{Name: "cc", Prefixes: []string{en.repo.srv.URL + "/"},
 				Kind: "client_credentials", TokenURL: "https://idp.example/token", ClientID: "cid", ClientAuth: "secret",
 				ClientSecretEnv: "KISTA_TEST_SECRET"}}, credential.Deps{Poster: func(config.Credential) (credential.Poster, error) { return idp, nil }})
 			if err != nil {
@@ -208,7 +209,7 @@ func TestEgressHostsRelay(t *testing.T) {
 			en.up.Credentials = credential.Configured(creds)
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "cc"
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil {
 				t.Fatal(err)
 			}

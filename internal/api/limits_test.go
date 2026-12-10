@@ -177,15 +177,17 @@ func TestUpstreamAndKeyCeilings(t *testing.T) {
 	c.Upstreams, c.PublisherKeys = 1, 1
 	store.SetCeilings(c)
 	key := func() string { return `{"public_key":"` + newSigner(t).authKey + `"}` }
-	for _, add := range [][3]string{
-		{"/upstreams", `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`,
-			`{"name":"core2","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`},
-		{"/publisher-keys", key(), key()},
+	// spec 0053 phase 5b-6: limits.ceilings.upstreams counts the server's upstreams, a server
+	// administrator's
+	for _, add := range [][4]string{
+		{"/api/v1/upstreams", `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`,
+			`{"name":"core2","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`, m.toks["server admin"]},
+		{T + "/publisher-keys", key(), key(), ta},
 	} {
-		if r := m.call(t, "POST", T+add[0], ta, add[1]); r.status != 201 {
+		if r := m.call(t, "POST", add[0], add[3], add[1]); r.status != 201 {
 			t.Fatalf("the first of %s: %d %s", add[0], r.status, r.body)
 		}
-		r := m.call(t, "POST", T+add[0], ta, add[2])
+		r := m.call(t, "POST", add[0], add[3], add[2])
 		if p := r.json(t); r.status != 400 || p["type"] == "urn:kista:problem:tenant-limit" || !strings.Contains(p["detail"].(string), "at most 1") {
 			t.Fatalf("the second of %s: %d %s", add[0], r.status, r.body)
 		}

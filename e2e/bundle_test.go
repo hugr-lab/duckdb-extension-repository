@@ -46,8 +46,8 @@ func TestBundleAirGapped(t *testing.T) {
 	}
 	gwUp := &upstream.Service{Store: gw.st, Releases: gw.rel, Blob: gw.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := gwUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
-		Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
+	if _, err := addUpstream(ctx, gw, gwUp, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix,
+		Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public, Entries: []store.UpstreamEntry{{Name: name}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,9 +59,9 @@ func TestBundleAirGapped(t *testing.T) {
 	}
 	siteUp := &upstream.Service{Store: site.st, Releases: site.rel, Blob: site.blob, Fetch: none, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
+	if _, err := addUpstream(ctx, site, siteUp, upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix,
 		Mode: store.ModeBundle, Keys: []string{srcFP}, Platforms: []string{b.platform}, Visibility: store.Public,
-		Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
+		Entries: []store.UpstreamEntry{{Name: name}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	pemKey, bundleFP, err := bundle.GenerateKey()
@@ -76,21 +76,22 @@ func TestBundleAirGapped(t *testing.T) {
 	// plan at the site, export with -sync at the gateway, import at the site
 	cycle := func() upstream.TargetResult {
 		t.Helper()
-		plan, err := siteUp.Plan(ctx, serveAdmin, "acme", upstream.PlanTargets{}, []string{bundleFP})
+		plan, err := siteUp.Plan(ctx, serveAdmin, upstream.PlanTargets{}, []string{bundleFP})
 		if err != nil {
 			t.Fatal(err)
 		}
 		pd, _ := json.Marshal(plan)
 		var buf bytes.Buffer
-		res, err := gwUp.Export(ctx, serveAdmin, "acme", &buf, upstream.ExportOptions{Plan: pd, Key: bundleKey, Sync: true, Holder: "e2e",
+		res, err := gwUp.Export(ctx, serveAdmin, &buf, upstream.ExportOptions{Plan: pd, Key: bundleKey, Sync: true, Holder: "e2e",
 			PublicURL: "https://" + gw.addr, Version: "kista e2e"})
 		if err != nil || res.Failed() {
 			t.Fatalf("export: %+v %v", res, err)
 		}
-		ir, err := siteUp.Import(ctx, serveAdmin, "acme", &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
+		ir, err := siteUp.Import(ctx, serveAdmin, &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
 		if err != nil || len(ir.Targets) != 1 {
 			t.Fatalf("import: %+v %v", ir, err)
 		}
+		site.place(ctx) // an import places in the passthrough channels only; prod by the pass (spec 0053 phase 5b-6, P22)
 		return ir.Targets[0]
 	}
 	if tr := cycle(); tr.Result.Counts[store.CellLanded] != 1 {

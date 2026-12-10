@@ -216,9 +216,10 @@ func marks(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), "
 
 // FindOrInsertBuild inserts b, or, if its source already has a build of that name and body, loads it
 // into b (the footer fields then must agree, which they do for one body). A checked b marks an
-// existing unchecked build checked. Its source must be live and the tenant's it arrives in, read with
-// a lock its removal waits for (spec 0053 phase 5a-4, the deletion fence: SourceLive; another
-// tenant's source is ErrInvalid). A build taken back, by its version's row or its own, never arrives
+// existing unchecked build checked. Its source must be live, read with a lock its removal waits for
+// (spec 0053 phase 5a-4, the deletion fence: SourceLive), and, written by a tenant (tenantID set), the
+// tenant's own (another source is ErrInvalid); an upstream's intake names no tenant (tenantID "",
+// phase 5b-6: the server's). A build taken back, by its version's row or its own, never arrives
 // again, whatever its source (spec 0053 phase 5b-1: ErrWithdrawn; the caller holds the source's
 // lock, which its take-back takes too). A purged build's tombstone of the body is revived (spec 0053
 // phase 5b-1): the body arrives again, as a new arrival of its row (Inserted set).
@@ -242,7 +243,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if err != nil {
 		return err
 	}
-	if owner != tenantID {
+	if tenantID != "" && owner != tenantID {
 		return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, b.Source)
 	}
 	// spec 0053 phase 5b-1: no build of a version taken back from its source arrives again, nor a
@@ -290,7 +291,7 @@ func (t *Tx) FindOrInsertBuild(ctx context.Context, tenantID string, b *Build) e
 	if len(b.OriginSignature) > 0 {
 		sig = b.OriginSignature
 	}
-	if err := t.SlotTaken(ctx, tenantID, *b); err != nil {
+	if err := t.SlotTaken(ctx, owner, *b); err != nil {
 		return err
 	}
 	b.Landed = false
@@ -526,9 +527,8 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	if len(r.Provenance) > 4000 {
 		return fmt.Errorf("%w: provenance is too long", ErrInvalid)
 	}
-	// spec 0053 phase 5b-5: a release takes a build of any source, its own source, but no build of
-	// another tenant's upstream (ForeignUpstream: the interim until 5b-6); phase 5b-1: never a purged
-	// build's tombstone, read with a shared row lock its purge's update waits for (Tx.PurgeBuild), so
+	// spec 0053 phase 5b-5: a release takes a build of any source (phase 5b-6: any upstream's too, the
+	// server's); phase 5b-1: never a purged build's tombstone, read with a shared row lock its purge's update waits for (Tx.PurgeBuild), so
 	// the purge either sees this release or this read sees the tombstone
 	var src string
 	var purged time.Time
@@ -540,15 +540,6 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	}
 	if src != r.Source {
 		return fmt.Errorf("%w: the build's source %s is not the release's", ErrInvalid, src)
-	}
-	if foreign, err := t.ForeignUpstream(ctx, r.TenantID, src); err != nil {
-		return err
-	} else if foreign {
-		label, err := t.SourceLabel(ctx, src)
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("%w: the build's source %s is another tenant's upstream", ErrInvalid, label)
 	}
 	_, err := t.exec(ctx, `INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state,
 visibility, seq, created_at, created_by, state_changed_at, state_changed_by, version, origin, provenance, origin_signature,

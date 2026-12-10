@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -33,7 +34,7 @@ func lazySetup(t *testing.T, en *env) store.Upstream {
 	}
 	sp := en.spec(store.UpstreamEntry{Name: "a", Eager: true}, store.UpstreamEntry{Name: "b"}, store.UpstreamEntry{Name: "c"})
 	sp.FetchMode = store.FetchLazy // its matrix: the server's two versions
-	u, err := en.up.Add(ctx, admin, "acme", sp)
+	u, err := en.add(sp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +48,11 @@ func lazySetup(t *testing.T, en *env) store.Upstream {
 func (en *env) runDue(t *testing.T, u store.Upstream) upstream.Result {
 	t.Helper()
 	must(t, func() error {
-		return en.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID) })
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID) })
 	})
 	en.run.Once(ctx)
-	cur, err := en.up.Get(ctx, admin, "acme", u.Name)
+	placePass(en) // a run places at once in the passthrough channels only (spec 0053 phase 5b-6, P22)
+	cur, err := en.up.Get(ctx, admin, u.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func (en *env) runDue(t *testing.T, u store.Upstream) upstream.Result {
 func (en *env) ask(t *testing.T, u store.Upstream, v, p, n string) {
 	t.Helper()
 	must(t, func() error {
-		return en.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error {
+		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 			_, err := tx.Ask(ctx, u.ID, v, p, n, store.AskRefresh)
 			return err
 		})
@@ -84,7 +86,7 @@ func (en *env) asks(t *testing.T, u store.Upstream) map[[3]string]time.Time {
 
 func (en *env) notAsked(t *testing.T) []string {
 	t.Helper()
-	cs, err := en.up.Cells(ctx, admin, "acme", "acme-repo", upstream.NotAsked, [3]string{}, 100)
+	cs, err := en.up.Cells(ctx, admin, "acme-repo", upstream.NotAsked, [3]string{}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,14 +136,14 @@ func TestLazyRun(t *testing.T) {
 			t.Fatalf("not asked: %v", got)
 		}
 		// asks go with their entry, platform or DuckDB version
-		must(t, func() error { return en.up.AddPlatform(ctx, admin, "acme", "acme-repo", "osx_arm64") })
+		must(t, func() error { return en.up.AddPlatform(ctx, admin, "acme-repo", "osx_arm64") })
 		en.ask(t, u, "v2.0.0", "osx_arm64", "b")
-		must(t, func() error { return en.up.RemovePlatform(ctx, admin, "acme", "acme-repo", "osx_arm64") })
+		must(t, func() error { return en.up.RemovePlatform(ctx, admin, "acme-repo", "osx_arm64") })
 		if _, ok := en.asks(t, u)[[3]string{"v2.0.0", "osx_arm64", "b"}]; ok {
 			t.Fatal("an ask outlived its platform")
 		}
 		en.ask(t, u, "v2.1.0", "linux_amd64", "c")
-		must(t, func() error { return en.up.RemoveEntry(ctx, admin, "acme", "acme-repo", "c") })
+		must(t, func() error { return en.up.RemoveEntry(ctx, admin, "acme-repo", "c") })
 		if _, ok := en.asks(t, u)[[3]string{"v2.1.0", "linux_amd64", "c"}]; ok {
 			t.Fatal("an ask outlived its entry")
 		}
@@ -194,7 +196,7 @@ func TestFetchModes(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "a", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "a_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "a"}, store.UpstreamEntry{Name: "b"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "a"}, store.UpstreamEntry{Name: "b"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,56 +211,68 @@ func TestFetchModes(t *testing.T) {
 		if r := en.sync(t, false); r.Counts[store.CellFailed] != 1 {
 			t.Fatalf("a failed fetch: %+v", r.Counts)
 		}
-		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")
-		if u, err = en.up.SetFetchMode(ctx, admin, "acme", "acme-repo", store.FetchLazy, u.Version); err != nil {
+		u, _ = en.up.Get(ctx, admin, "acme-repo")
+		if u, err = en.up.SetFetchMode(ctx, admin, "acme-repo", store.FetchLazy, u.Version); err != nil {
 			t.Fatal(err)
 		}
 		// b was missing: no release, no ask
 		if got := en.asks(t, u); len(got) != 1 || got[[3]string{"v2.0.0", "linux_amd64", "a"}].IsZero() {
 			t.Fatalf("asks after turning lazy: %v", got)
 		}
-		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "acme-repo", store.FetchEager, u.Version-1); !errors.Is(err, store.ErrConflict) {
+		if _, err := en.up.SetFetchMode(ctx, admin, "acme-repo", store.FetchEager, u.Version-1); !errors.Is(err, store.ErrConflict) {
 			t.Fatalf("a stale version: %v", err)
 		}
 		en.run.Once(ctx) // not due
-		u, _ = en.up.Get(ctx, admin, "acme", "acme-repo")
-		if u, err = en.up.SetFetchMode(ctx, admin, "acme", "acme-repo", store.FetchEager, 0); err != nil {
+		u, _ = en.up.Get(ctx, admin, "acme-repo")
+		if u, err = en.up.SetFetchMode(ctx, admin, "acme-repo", store.FetchEager, 0); err != nil {
 			t.Fatal(err)
 		}
 		if u.NextRunAt.After(time.Now()) {
 			t.Fatalf("turning eager did not make it due: %v", u.NextRunAt)
 		}
-		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "acme-repo", "sometimes", 0); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.up.SetFetchMode(ctx, admin, "acme-repo", "sometimes", 0); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("an unknown mode: %v", err)
 		}
 		// refusals
 		pt := en.spec(store.UpstreamEntry{Name: "x"})
 		pt.Name, pt.Mode, pt.FetchMode = "pt", store.ModePullThrough, store.FetchLazy
-		if _, err := en.up.Add(ctx, admin, "acme", pt); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.add(pt); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a lazy pull-through: %v", err)
 		}
 		pt.FetchMode, pt.Entries = "", []store.UpstreamEntry{{Name: "x", Eager: true}}
-		if _, err := en.up.Add(ctx, admin, "acme", pt); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.add(pt); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("an eager pull-through entry: %v", err)
 		}
 		pt.Entries = []store.UpstreamEntry{{Name: "x"}}
-		if _, err := en.up.Add(ctx, admin, "acme", pt); err != nil {
+		if _, err := en.add(pt); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "pt", store.FetchLazy, 0); !errors.Is(err, store.ErrInvalid) {
+		if _, err := en.up.SetFetchMode(ctx, admin, "pt", store.FetchLazy, 0); !errors.Is(err, store.ErrInvalid) {
 			t.Fatalf("a pull-through turning lazy: %v", err)
 		}
-		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public, Platforms: []string{"linux_amd64"},
+		core := upstream.Spec{Name: "core", Kind: store.UpstreamCore, Visibility: store.Public, Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "json"}}, FetchMode: store.FetchLazy}
-		if _, err := en.up.Add(ctx, admin, "acme", core); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("a lazy mirror in a passthrough channel: %v", err)
+		// spec 0053 phase 5b-6: a lazy duckdb-core upstream is the server's to add; a passthrough
+		// channel's follow of it is refused
+		if _, err := en.addIn(core, "mirror"); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("a passthrough channel following a lazy mirror: %v", err)
 		}
-		core.FetchMode = ""
-		if _, err := en.up.Add(ctx, admin, "acme", core); err != nil {
+		if fs, err := en.rel.Follows(ctx, admin, "acme", "mirror"); err != nil || len(fs) != 0 {
+			t.Fatalf("the refused follow: %+v %v", fs, err)
+		}
+		// eager, followed there; turning lazy then proceeds (P25: the channel serves nothing until it
+		// fits again), the follow kept
+		if _, err := en.up.SetFetchMode(ctx, admin, "core", store.FetchEager, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "core", store.FetchLazy, 0); !errors.Is(err, store.ErrInvalid) {
-			t.Fatalf("a passthrough mirror turning lazy: %v", err)
+		if _, err := en.rel.SetFollow(ctx, admin, "acme", "mirror", "upstream:core", ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := en.up.SetFetchMode(ctx, admin, "core", store.FetchLazy, 0); err != nil {
+			t.Fatalf("a passthrough channel's mirror turning lazy: %v", err)
+		}
+		if fs, err := en.rel.Follows(ctx, admin, "acme", "mirror"); err != nil || len(fs) != 1 {
+			t.Fatalf("the follow after turning lazy: %+v %v", fs, err)
 		}
 	})
 }
@@ -290,7 +304,7 @@ func TestFetchRetry(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := cellPath("v2.0.0", "linux_amd64", "a")
 		en.repo.put("v2.0.0", "linux_amd64", "a", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "a_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "a"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "a"})); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.mu.Lock()
@@ -349,7 +363,7 @@ func TestExportSyncLazy(t *testing.T) {
 			g.put(t, "acl", "1.0", 2)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})
 			sp.Credential, sp.FetchMode = "sub", store.FetchLazy
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.air(t, "tresor")
@@ -364,7 +378,7 @@ func TestExportSyncLazy(t *testing.T) {
 			if n, _ := g.repo.count(cellPath("v2.0.0", "linux_amd64", "acl")); n != 0 {
 				t.Fatal("a cell outside the plan was fetched")
 			}
-			u, _ := g.up.Get(ctx, admin, "acme", "acme-repo")
+			u, _ := g.up.Get(ctx, admin, "acme-repo")
 			if got := g.asks(t, u); len(got) != 0 {
 				t.Fatalf("an export recorded asks: %v", got)
 			}
@@ -380,7 +394,7 @@ func TestFetchRetryFreesHost(t *testing.T) {
 		for _, n := range []string{"a", "b"} {
 			en.repo.put("v2.0.0", "linux_amd64", n, signed(t, en.key, cpp("1.0", "v2.0.0"), 1, n+"_duckdb_cpp_init"))
 		}
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "a"}, store.UpstreamEntry{Name: "b"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "a"}, store.UpstreamEntry{Name: "b"})); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.mu.Lock()
@@ -399,7 +413,11 @@ func TestFetchRetryFreesHost(t *testing.T) {
 
 // Spec 0032: a first request asks for a lazy mirror's cell: its build is coming (503) while the cell
 // was never fetched or its lease is held, and every replica answers alike; the puller fetches it
-// (trigger ask), and the cell is then answered as any (404 when the upstream has none).
+// (trigger ask), and the cell is then answered as any (404 when the upstream has none). Spec 0053
+// phase 5b-6 (the coordinator's reviews): a cell recorded with a body is coming only where the asking
+// channel can still take its build by itself (store.TakesLanded), the request's offer placing it; a
+// channel holding a release of the build in any state (a yanked one at once), a manual rule of the
+// name, or a block, is answered as any.
 func TestLazyAsk(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
@@ -409,7 +427,7 @@ func TestLazyAsk(t *testing.T) {
 			t.Fatalf("the snapshot's lazy mirror: %+v", pt)
 		}
 		miss := func(name string) release.Miss {
-			return release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			return release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true}
 		}
 		a, b := en.puller(), en.puller()
@@ -446,7 +464,7 @@ func TestLazyAsk(t *testing.T) {
 		if rs := en.releases(t, "b"); len(rs) != 1 {
 			t.Fatalf("b's releases: %+v", rs)
 		}
-		evs, _ := en.st.ListEvents(ctx, u.TenantID, store.EventFilter{Kind: "catalogue.arrival"})
+		evs, _ := en.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "catalogue.arrival"})
 		found := false
 		for _, e := range evs {
 			found = found || strings.Contains(e.Data, `"name":"b"`) && strings.Contains(e.Data, `"trigger":"ask"`)
@@ -454,9 +472,56 @@ func TestLazyAsk(t *testing.T) {
 		if !found {
 			t.Fatalf("catalogue.arrival of an ask: %+v", evs)
 		}
+		// acme's channel holds the build: a miss of it there is answered as any (its release yanked:
+		// 404 at once, never 503 for a build the channel will not place again)
 		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || coming {
-			t.Fatalf("an ask of a fetched cell: %v %v", coming, err)
+			t.Fatalf("an ask of a fetched cell the channel holds: %v %v", coming, err)
 		}
+		if rs := en.releases(t, "b"); len(rs) != 1 {
+			t.Fatal(rs)
+		} else if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "b", rs[0].ID, release.Yank, 0); err != nil {
+			t.Fatal(err)
+		}
+		if en.snapshot(t, "prod").Flat("v2.0.0", "linux_amd64", "b", release.Everything) != nil {
+			t.Fatal("served once yanked")
+		}
+		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || coming {
+			t.Fatalf("an ask of a fetched cell the channel yanked: %v %v", coming, err)
+		}
+		// beta follows the upstream and holds no release of it: coming on the plain path, by its rule
+		beta := en.tenant(t, "beta")
+		if _, err := en.rel.SetFollow(ctx, admin, "beta", "prod", store.SourceUpstreamPrefix+u.Name, ""); err != nil {
+			t.Fatal(err)
+		}
+		bm := miss("b")
+		bm.TenantID, bm.ChannelID = beta.ID, en.chIDIn(t, "beta", "prod")
+		if coming, err := a.Ask(ctx, true, bm); err != nil || !coming {
+			t.Fatalf("beta's ask of a fetched cell its channel places: %v %v", coming, err)
+		}
+		if coming, err := a.Ask(ctx, false, bm); err != nil || coming {
+			t.Fatalf("beta's ask of a fetched cell, on the versioned path: %v %v", coming, err)
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "beta", "prod", "b", store.SourceUpstreamPrefix+u.Name, store.RuleManual); err != nil {
+			t.Fatal(err)
+		}
+		if coming, err := a.Ask(ctx, true, bm); err != nil || coming {
+			t.Fatalf("beta's ask under a manual rule: %v %v", coming, err)
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "beta", "prod", "b", store.SourceUpstreamPrefix+u.Name, store.RuleAuto); err != nil {
+			t.Fatal(err)
+		}
+		if coming, err := a.Ask(ctx, true, bm); err != nil || !coming {
+			t.Fatalf("beta's ask under an auto rule: %v %v", coming, err)
+		}
+		cell := en.cell(t, "b")
+		must(t, func() error {
+			return store.ExecRaw(ctx, en.st, "INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'x', ?, 'os:1:t')",
+				beta.ID, cell.BodyHash, store.TimeArg(en.st, time.Now()))
+		})
+		if coming, err := a.Ask(ctx, true, bm); err != nil || coming {
+			t.Fatalf("beta's ask of a body it blocked: %v %v", coming, err)
+		}
+		must(t, func() error { return store.ExecRaw(ctx, en.st, "DELETE FROM blocks") })
 		// a cell the upstream has none of: coming until fetched, then answered as any (404)
 		if coming, _ := a.Ask(ctx, true, miss("c")); !coming {
 			t.Fatal("an ask of a cell never fetched")
@@ -478,7 +543,7 @@ func TestLazyAsk(t *testing.T) {
 		}
 		// a cell nothing fetched is coming for two minutes after its ask; a plain request after them
 		// opens them again (it is offered again), a versioned one does not
-		b21 := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.1.0", Platform: "linux_amd64", Name: "b",
+		b21 := release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.1.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		if coming, _ := a.Ask(ctx, false, b21); coming {
 			t.Fatal("a versioned ask is never coming")
@@ -527,13 +592,13 @@ func TestCallerShare(t *testing.T) {
 		u := lazySetup(t, en)
 		p := en.puller()
 		for i := range 10 {
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+			p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 				Name: fmt.Sprintf("n%d", i), Principal: "client:downstream", Lazy: true})
 		}
 		if q := p.Queued(); q != 8 {
 			t.Fatalf("queued: %d", q)
 		}
-		p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true})
 		if q := p.Queued(); q != 9 {
 			t.Fatalf("another caller's miss: %d queued", q)
@@ -543,7 +608,7 @@ func TestCallerShare(t *testing.T) {
 		}
 		// pull-through misses take the share too (not counted as asks)
 		for i := range 9 {
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+			p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
 				Name: fmt.Sprintf("p%d", i), Principal: "client:other"})
 		}
 		if q := p.Queued(); q != 17 {

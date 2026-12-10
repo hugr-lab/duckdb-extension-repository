@@ -306,7 +306,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	go func() { defer wg.Done(); m.Run(bg) }()
 	ur := &upstream.Runner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), Log: log}
 	// bundles uploaded over the API, imported once complete (spec 0014 phase 2)
-	br := &upstream.UploadRunner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), BundleKeys: cfg.BundleKeysFor, Log: log}
+	br := &upstream.UploadRunner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), BundleKeys: cfg.BundleKeys, Log: log}
 	// licences (spec 0012): the relay from credentialed upstreams, and licences past their grace removed
 	svc.Licenses.Log = log
 	lr := &licenses.Runner{Service: svc.Licenses, Holder: host + "/" + store.NewID()}
@@ -316,6 +316,8 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Info("serve: licensing off (licenses.enabled: false)")
 	}
 	placer := placementPass(svc, host+"/"+store.NewID(), log)
+	placer.Workers = cfg.CatalogueSettings().PlacementWorkers
+	svc.Releases.SetKick(placer.Kick) // an arrival's other channels: looked at now (spec 0053 phase 5b-6)
 	wg.Add(1)
 	go func() { defer wg.Done(); placer.Run(bg) }()
 	// the retention pass (spec 0042): the channels' rules retire old versions and purge them after a grace

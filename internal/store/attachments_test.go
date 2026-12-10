@@ -22,7 +22,7 @@ func TestAttachments(t *testing.T) {
 		tn, _ := fixture(t, s)
 		own := store.TenantSource(tn.ID)
 		b := cppBuild(tn, "tresor", "1.0", "a")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		doc := func(kind, writer, supersedes string) store.Attachment {
 			return store.Attachment{Source: own, PackageType: pkgtype.DuckDBExtension, Name: "tresor", BodyHash: b.BodyHash, Kind: kind,
 				MediaType: "text/markdown", Title: "t", Size: 1, ContentHash: strings.Repeat("0", 64), Summary: `{}`, WrittenBy: writer,
@@ -148,10 +148,10 @@ func TestAttachments(t *testing.T) {
 		// of the same body is no matter (phase 5b-2: a document is its source's)
 		pb := cppBuild(tn, "tresor", "1.1", "c")
 		pb.Origin, pb.CreatedBy = store.OriginPublication, "publisher:acme"
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &pb) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(pb.Source), &pb) })
 		db := cppBuild(tn, "tresor", "1.1", "c")
 		db.Source = store.UpstreamSource(u.ID)
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &db) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(db.Source), &db) })
 		inTx(t, s, func(tx *store.Tx) error {
 			for _, c := range []struct {
 				source, body, actor string

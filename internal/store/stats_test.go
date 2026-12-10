@@ -152,7 +152,7 @@ func TestMetricsQueries(t *testing.T) {
 		if err != nil || m["a"] != 3 || m["b"] != 3 || m["c"] != 0 || m["d"] != 0 {
 			t.Fatalf("pending: %v %v", m, err)
 		}
-		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror,
+		u := store.Upstream{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror,
 			Visibility: "public", State: store.UpstreamActive}
 		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
 			if err := tx.InsertUpstream(ctx, &u); err != nil {

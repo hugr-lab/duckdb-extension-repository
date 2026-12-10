@@ -13,9 +13,9 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0040: Read and ReadAll take audit on the tenant (a tenant-wide admin implies it); Get and
-// List, which the closed routes (an upstream's sub-routes) and the writes use, and the writes keep
-// admin.
+// Spec 0053 phase 5b-6: the upstream service is the server's (spec 0040's Read and ReadAll, a tenant's
+// auditors reading its upstreams, go): a tenant's administrators and auditors read and write nothing
+// of it, a server administrator reads and writes.
 func TestUpstreamReaders(t *testing.T) {
 	osAdmin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
 	for _, e := range storetest.Engines(t) {
@@ -52,47 +52,34 @@ func TestUpstreamReaders(t *testing.T) {
 				a    authz.Actor
 				want error
 			}{
-				"auditor":      {principal("aud"), nil},
-				"tenant admin": {principal("tom"), nil},
-				"server":       {authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}, nil},
+				"auditor":      {principal("aud"), authz.ErrDenied},
+				"tenant admin": {principal("tom"), authz.ErrDenied},
 				"nobody":       {principal("nobody"), authz.ErrDenied},
+				"server":       {authz.Actor{Kind: authz.ActorServer, ID: "ops|root"}, nil},
 			} {
-				if _, err := svc.ReadAll(ctx, c.a, "acme"); !errors.Is(err, c.want) {
+				if _, err := svc.List(ctx, c.a); !errors.Is(err, c.want) {
 					t.Errorf("%s lists: %v", who, err)
 				}
 				want := c.want
 				if want == nil {
 					want = store.ErrNotFound // allowed: the upstream is missing
 				}
-				if _, err := svc.Read(ctx, c.a, "acme", "core"); !errors.Is(err, want) {
-					t.Errorf("%s reads one: %v", who, err)
+				got := map[string]error{}
+				_, got["get"] = svc.Get(ctx, c.a, "core")
+				_, got["cells"] = svc.Cells(ctx, c.a, "core", "", [3]string{}, 10)
+				got["remove"] = svc.Remove(ctx, c.a, "core", 0)
+				// PutEntry checks admin before it reads the upstream or asks its remote anything
+				_, got["put entry"] = svc.PutEntry(ctx, c.a, "core", store.UpstreamEntry{Name: "*"})
+				for what, err := range got {
+					if !errors.Is(err, want) {
+						t.Errorf("%s's %s: %v", who, what, err)
+					}
 				}
-			}
-			// the administrators' paths refuse an auditor: List, Get (an upstream's sub-routes: its
-			// entries, platforms, keys, names, usage), its cells
-			aud := principal("aud")
-			closed := map[string]error{}
-			_, closed["list"] = svc.List(ctx, aud, "acme")
-			_, closed["get"] = svc.Get(ctx, aud, "acme", "core")
-			_, closed["cells"] = svc.Cells(ctx, aud, "acme", "core", "", [3]string{}, 10)
-			for what, err := range closed {
-				if !errors.Is(err, authz.ErrDenied) {
-					t.Errorf("an auditor's %s: %v", what, err)
+				if c.want != nil {
+					if _, err := svc.Add(ctx, c.a, upstream.Spec{Name: "core", Kind: "duckdb-core"}); !errors.Is(err, c.want) {
+						t.Errorf("%s adds an upstream: %v", who, err)
+					}
 				}
-			}
-			if _, err := svc.Get(ctx, principal("tom"), "acme", "core"); !errors.Is(err, store.ErrNotFound) {
-				t.Errorf("an administrator's get: %v", err)
-			}
-			// an auditor writes nothing
-			if err := svc.Remove(ctx, principal("aud"), "acme", "core", 0); !errors.Is(err, authz.ErrDenied) {
-				t.Errorf("an auditor removes an upstream: %v", err)
-			}
-			if _, err := svc.Add(ctx, principal("aud"), "acme", upstream.Spec{Name: "core", Kind: "duckdb-core", FollowIn: "prod"}); !errors.Is(err, authz.ErrDenied) {
-				t.Errorf("an auditor adds an upstream: %v", err)
-			}
-			// PutEntry checks admin before it reads the upstream or asks its remote anything
-			if _, err := svc.PutEntry(ctx, principal("aud"), "acme", "core", store.UpstreamEntry{Name: "*"}); !errors.Is(err, authz.ErrDenied) {
-				t.Errorf("an auditor puts an entry: %v", err)
 			}
 		})
 	}

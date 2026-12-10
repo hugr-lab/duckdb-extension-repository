@@ -19,7 +19,7 @@ func TestChannelHold(t *testing.T) {
 		clock := time.Now().UTC().Truncate(time.Second)
 		s.Now = func() time.Time { return clock }
 		tn, ch := fixture(t, s)
-		lazy := store.Upstream{TenantID: tn.ID, Name: "lazy", Kind: store.UpstreamRepo, Prefix: "https://lazy.example",
+		lazy := store.Upstream{Name: "lazy", Kind: store.UpstreamRepo, Prefix: "https://lazy.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchLazy,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "lazyx"}}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &lazy) })
@@ -30,7 +30,7 @@ func TestChannelHold(t *testing.T) {
 		}
 		b := cppBuild(tn, "lazyx", "1.0", "a")
 		b.Source = store.UpstreamSource(lazy.ID)
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, lazy.TenantID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, "", &b) })
 		inTx(t, s, func(tx *store.Tx) error {
 			before, err := tx.SetChannelHold(ctx, ch.ID, 5*time.Hour)
 			if err == nil && before != 0 {
@@ -69,7 +69,8 @@ func TestDueRulesHolds(t *testing.T) {
 		clock := time.Now().UTC().Truncate(time.Second)
 		s.Now = func() time.Time { return clock }
 		tn, ch := fixture(t, s)
-		u := store.Upstream{TenantID: tn.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
+		serveVersion(t, s, ch.ID, "v2.0.0") // the builds' (spec 0053 phase 5b-6: a due look's servable builds)
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "geo"}}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
@@ -83,7 +84,7 @@ func TestDueRulesHolds(t *testing.T) {
 		}
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = src
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		inTx(t, s, func(tx *store.Tx) error { return tx.SetLanded(ctx, b.ID) })
 		if rs := due(); len(rs) != 0 {
 			t.Fatalf("no rule, an entry landed: %+v", rs)
@@ -168,7 +169,7 @@ func TestKeyVersions(t *testing.T) {
 			clock = at // its arrival
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Platform, b.PublisherKeyID = src, platform, key
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		}
 		build("0.9", "a", "linux_amd64", k1, since.Add(-time.Second)) // before the time
 		build("1.0", "b", "linux_amd64", k1, since)                   // at the time
@@ -209,7 +210,7 @@ func TestSourceGone(t *testing.T) {
 			t.Helper()
 			b := cppBuild(tn, "geo", "1.0", "a")
 			b.Source = source
-			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) }); !errors.Is(err, store.ErrSourceGone) {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) }); !errors.Is(err, store.ErrSourceGone) {
 				t.Fatalf("a build of %s: %v", source, err)
 			}
 			if err := s.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.SourceLive(ctx, source); return err }); !errors.Is(err, store.ErrSourceGone) {

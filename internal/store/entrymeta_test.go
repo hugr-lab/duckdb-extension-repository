@@ -110,7 +110,7 @@ func TestEntryMeta(t *testing.T) {
 		if got, _, _ := s.EntryMeta(ctx, typ, src, "geo"); got.Summary != m.Summary {
 			t.Fatalf("160 astral characters: %d", len([]rune(got.Summary)))
 		}
-		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096 {
+		if n, err := s.SourceUsage(ctx, src); err != nil || n != 4096 {
 			t.Fatalf("the icon counts without builds: %d %v", n, err)
 		}
 		// replaced: cleared, a token's write
@@ -131,7 +131,7 @@ func TestEntryMeta(t *testing.T) {
 		if got, ok, err := s.EntryMeta(ctx, typ, src, "geo"); err != nil || !ok || got != cleared {
 			t.Fatalf("cleared: %+v %v", got, err)
 		}
-		if n, _ := s.SourceUsage(ctx, tn.ID, src); n != 0 {
+		if n, _ := s.SourceUsage(ctx, src); n != 0 {
 			t.Fatalf("a cleared icon counts no more: %d", n)
 		}
 		// by type: another type's and another source's apart
@@ -147,7 +147,7 @@ func TestEntryMeta(t *testing.T) {
 			t.Fatalf("no build: %v %v", ok, err)
 		}
 		b := cppBuild(tn, "tresor", "1.0", "c")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		if ok, err := s.EntryExists(ctx, typ, store.TenantSource(tn.ID), "tresor"); err != nil || !ok {
 			t.Fatalf("a build: %v %v", ok, err)
 		}
@@ -160,7 +160,7 @@ func TestEntryMeta(t *testing.T) {
 			big.Name, big.IconBytes = n, 2_000_000_000
 			inTx(t, s, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, big) })
 		}
-		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 4096+4_000_000_000 {
+		if n, err := s.SourceUsage(ctx, src); err != nil || n != 4096+4_000_000_000 {
 			t.Fatalf("the source's usage past 2 GiB: %d %v", n, err)
 		}
 	})

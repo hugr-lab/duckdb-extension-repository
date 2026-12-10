@@ -214,16 +214,48 @@ WHERE b.package_type = ? AND b.name = ? AND b.source = ? AND k.source_kind = ? A
 	return out, nil
 }
 
-// SuppliedBy reports whether an upstream supplies a name of a type to its tenant (spec 0012: an
-// upstream hands out licences only for names it supplies; spec 0033 phase B: through the catalogue):
-// a build of the name the upstream brought in the catalogue (upstreamAvailable: whatever a channel's
-// delay or a yank), not taken back, its body not blocked in the tenant.
+// upstreamInCatalogue is the condition that upstream build b is in the catalogue, server-wide (spec
+// 0053 phase 5b-6: what a server licence row's keys are read from, no tenant's view): not taken back
+// (its mark) and not a purged build's tombstone.
+const upstreamInCatalogue = `b.source LIKE 'upstream:%' AND b.withdrawn_at IS NULL AND b.purged_at IS NULL`
+
+// SuppliedBy reports whether an upstream supplies a name of a type (spec 0012: an upstream hands out
+// licences only for names it supplies; spec 0033 phase B: through the catalogue; spec 0053 phase
+// 5b-6: server-wide): a build of the name the upstream brought in the catalogue (upstreamInCatalogue:
+// whatever a channel's delay, a yank or a tenant's block), not taken back.
 func (t *Tx) SuppliedBy(ctx context.Context, u Upstream, packageType, name string) (bool, error) {
 	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b`+readingTenant+
-		` WHERE b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamAvailable("rt.tid"),
-		u.TenantID, packageType, name, UpstreamSource(u.ID)).Scan(&n)
+	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.package_type = ? AND b.name = ? AND b.source = ? AND `+upstreamInCatalogue,
+		packageType, name, UpstreamSource(u.ID)).Scan(&n)
 	return n > 0, err
+}
+
+// ServerLicenseKeys are the live keys of an upstream's entry server-wide (spec 0053 phase 5b-6: what a
+// server licence row verifies against, the relay's, a bundle's and the dead-key check's, read in no
+// tenant): the keys the upstream recorded on its own builds of the name in the catalogue
+// (upstreamInCatalogue), while it exists. A tenant's own source has none here: its keys count only
+// where a tenant releases its build (LiveLicenseKeys).
+func (t *Tx) ServerLicenseKeys(ctx context.Context, packageType, name, source string) ([]LicenseKey, error) {
+	kind, id, ok := splitKeySource(source)
+	if !ok || kind != KeySourceUpstream {
+		return nil, nil
+	}
+	rows, err := t.query(ctx, `SELECT DISTINCT k.kid, k.pem FROM build_license_keys k JOIN builds b ON b.id = k.build_id
+WHERE b.package_type = ? AND b.name = ? AND b.source = ? AND k.source_kind = ? AND k.source_id = ? AND `+sourceExists+` AND `+
+		upstreamInCatalogue+` ORDER BY k.kid`, packageType, name, source, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LicenseKey
+	for rows.Next() {
+		var k LicenseKey
+		if err := rows.Scan(&k.Kid, &k.PEM); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
 }
 
 // NameKey is a live licence key of a tenant's package (LiveLicenseKeys' rule), with the entries for
@@ -265,7 +297,7 @@ func (t *Tx) tenantLicenseKeys(ctx context.Context, tenantID, packageType, name,
 		// of every source: its own sources, the entries its licences name, and the sources its channels
 		// take (a rule, a follow, a release). Read first, so the keys' read names its sources by value
 		// (PostgreSQL then plans it by the builds' index, below its JIT's cost: 2026-12-10, 162k builds).
-		rows, err := t.query(ctx, `SELECT so.kind `+t.s.d.concat+` ':' `+t.s.d.concat+` so.id FROM sources so WHERE so.tenant_id = ?
+		rows, err := t.query(ctx, `SELECT 'tenant:' `+t.s.d.concat+` ?
 UNION SELECT l.entry_source FROM licenses l WHERE l.tenant_id = ?
 UNION SELECT cs.source FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id WHERE c.tenant_id = ?
 UNION SELECT f.source FROM channel_follows f JOIN channels c ON c.id = f.channel_id WHERE c.tenant_id = ?

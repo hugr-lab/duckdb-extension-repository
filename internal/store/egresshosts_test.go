@@ -23,7 +23,7 @@ func TestEgressHostReads(t *testing.T) {
 			}
 			for _, u := range []store.Upstream{{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror},
 				{Name: "air", Kind: store.UpstreamRepo, Prefix: "https://air.example/x", Mode: store.ModeBundle}} {
-				u.TenantID, u.Visibility, u.State, u.CreatedBy = tn.ID, store.Private, store.UpstreamActive, "os:1:t"
+				u.Visibility, u.State, u.CreatedBy = store.Private, store.UpstreamActive, "os:1:t"
 				if err := tx.InsertUpstream(ctx, &u); err != nil {
 					return err
 				}
@@ -35,8 +35,8 @@ func TestEgressHostReads(t *testing.T) {
 			t.Fatalf("IssuerURLs: %v %v", is, err)
 		}
 		us, err := s.UpstreamPrefixes(ctx)
-		if err != nil || !slices.Equal(us, [][5]string{{tn.ID, "air", store.UpstreamRepo, store.ModeBundle, "https://air.example/x"},
-			{tn.ID, "core", store.UpstreamCore, store.ModeMirror, ""}}) {
+		if err != nil || !slices.Equal(us, [][4]string{{"air", store.UpstreamRepo, store.ModeBundle, "https://air.example/x"},
+			{"core", store.UpstreamCore, store.ModeMirror, ""}}) {
 			t.Fatalf("UpstreamPrefixes: %v %v", us, err)
 		}
 	})

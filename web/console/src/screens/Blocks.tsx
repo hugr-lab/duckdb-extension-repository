@@ -71,7 +71,7 @@ export function Blocks() {
             <Field label="Body hash" hint="a release's body hash, from its page"><input className="field font-mono" required pattern="[0-9a-f]{64}" title="64 lowercase hex characters" value={hash} onChange={(e) => setHash(e.target.value.trim())} /></Field>
             <Field label="Reason"><input className="field" required maxLength={400} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
           </div>
-          <Note>Blocking yanks every release with this body, in every channel, and refuses it from every source (the tenant's own publications, its upstreams) from then on.</Note>
+          <Note>Blocking yanks every release with this body, in every channel, and keeps it out of the tenant's channels from every source (the tenant's own publications, another tenant's, the server's upstreams) from then on.</Note>
           {failure != null && <ErrorBox error={failure} />}
           <div><Button type="submit" tone="danger" disabled={busy}>Block…</Button></div>
         </form>

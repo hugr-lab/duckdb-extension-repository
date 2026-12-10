@@ -66,9 +66,9 @@ func TestSDKLicenseBundle(t *testing.T) {
 	siteUp := &upstream.Service{Store: site.st, Releases: site.rel, Blob: site.blob, Fetch: none, Authz: authz.ServerAdmin{},
 		Licenses: site.licenses, MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	prefix := src.httpsURL()
-	if _, err := siteUp.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod",
+	if _, err := addUpstream(ctx, site, siteUp, upstream.Spec{Name: "air", Kind: store.UpstreamRepo, Prefix: prefix,
 		Mode: store.ModeBundle, Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
-		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}}); err != nil {
+		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	pemKey, bundleFP, err := bundle.GenerateKey()
@@ -81,22 +81,23 @@ func TestSDKLicenseBundle(t *testing.T) {
 	}
 
 	// the plan asks for acme's licences; the export agrees and carries the private build
-	plan, err := siteUp.Plan(ctx, serveAdmin, "acme", upstream.PlanTargets{Licenses: true, LicenseHolder: "acme"}, []string{bundleFP})
+	plan, err := siteUp.Plan(ctx, serveAdmin, upstream.PlanTargets{Licenses: true, LicenseHolder: "acme"}, []string{bundleFP})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pd, _ := json.Marshal(plan)
 	var buf bytes.Buffer
-	res, err := srcUp.Export(ctx, serveAdmin, "acme", &buf, upstream.ExportOptions{Plan: pd, Key: bundleKey, Private: []string{prefix},
+	res, err := srcUp.Export(ctx, serveAdmin, &buf, upstream.ExportOptions{Plan: pd, Key: bundleKey, Private: []string{prefix},
 		Licenses: true, Holder: "e2e", PublicURL: "https://" + src.addr, Version: "kista e2e"})
 	if err != nil || res.Failed() || len(res.Sources) != 1 || len(res.Sources[0].Licenses) != 1 {
 		t.Fatalf("export: %+v %v", res, err)
 	}
-	ir, err := siteUp.Import(ctx, serveAdmin, "acme", &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
+	ir, err := siteUp.Import(ctx, serveAdmin, &buf, upstream.ImportOptions{BundleKeys: []string{bundleFP}, Holder: "e2e"})
 	if err != nil || len(ir.Targets) != 1 || ir.Targets[0].Result.Counts[store.CellLanded] != 1 || ir.Licenses == nil ||
 		ir.Licenses.Counts["stored"] != 1 {
 		t.Fatalf("import: %+v %+v %v", ir, ir.Licenses, err)
 	}
+	site.place(ctx) // an import places in the passthrough channels only; prod by the pass (spec 0053 phase 5b-6, P22)
 	if vs, err := site.licenses.List(ctx, serveAdmin, "acme", "", ""); err != nil || len(vs) != 1 || vs[0].Level != store.LevelServer {
 		t.Fatalf("the site's licence, a server row it serves: %+v %v", vs, err)
 	}

@@ -54,7 +54,7 @@ function api(answers: Record<string, unknown>) {
 describe('server licence rows', () => {
   it("a tenant's view lists its own row and the server's of an entry, and offers no change of the server's", async () => {
     api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'tenant'), licence('upstream:enterest', 'server', 'enterest')] },
-      '/tenants/acme/license-keys': { names: [] }, '/tenants/acme/upstreams': { upstreams: [] } })
+      '/tenants/acme/license-keys': { names: [] } })
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
     render(
       <MemoryRouter>
@@ -109,7 +109,7 @@ describe('server licence rows', () => {
     expect(removedEntry('upstream-id:0190')).toBe(true)
     expect(removedEntry('upstream:enterest')).toBe(false)
     api({ '/tenants/acme/licenses': { licenses: [licence('upstream-id:0190', 'server', 'enterest')] },
-      '/tenants/acme/license-keys': { names: [] }, '/tenants/acme/upstreams': { upstreams: [] } })
+      '/tenants/acme/license-keys': { names: [] } })
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
     render(
       <MemoryRouter>

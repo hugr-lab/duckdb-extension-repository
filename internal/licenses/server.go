@@ -16,14 +16,14 @@ import (
 // entry winning there while it counts. Only the relay and a bundle write them; a server administrator
 // lists them, removes one and makes one public or private (GET, DELETE /api/v1/licenses/{name}, POST
 // …/{name}/public|private). Their changes take the entry's server licence lock, and are told at the
-// server and in the tenant whose sources hold the entry (tellServerRow). A removed source's rows stay,
+// server and in every tenant whose channels serve the entry (tellServerRow). A removed source's rows stay,
 // bound to its id: served nowhere (its keys count for nothing), ended by the expiry pass, removable by
 // a server administrator.
 
 // tellServerRow writes a server row's event (spec 0053 phase 5b-3, the coordinator's review: a tenant
-// gets one event per effect in its channels): at the server and in the tenant whose sources hold the
-// entry while it is writable (until 5b-6 the upstream's tenant), its entry as both name it (spec 0053
-// phase 5b-5: upstream:<name>, or a removed upstream's upstream-id:<id>).
+// gets one event per effect in its channels): at the server and in every tenant whose channels serve
+// the entry (phase 5b-6: store.Tx.TenantsServing, a deleting tenant left out), its entry as both name
+// it (spec 0053 phase 5b-5: upstream:<name>, or a removed upstream's upstream-id:<id>).
 func tellServerRow(ctx context.Context, tx *store.Tx, actor string, kind audit.Kind, l store.License, f map[string]any) error {
 	label, err := tx.ServerLabel(ctx, l.Entry)
 	if err != nil {
@@ -34,13 +34,16 @@ func tellServerRow(ctx context.Context, tx *store.Tx, actor string, kind audit.K
 	if err := tx.Event(ctx, "", actor, kind, "license:"+l.Name, at); err != nil {
 		return err
 	}
-	tid, writable, err := tx.SourceTenantOf(ctx, l.Entry)
-	if err != nil || !writable {
+	tenants, err := tx.TenantsServing(ctx, l.PackageType, l.Entry, l.Name)
+	if err != nil {
 		return err
 	}
-	in := typed(maps.Clone(f), l.PackageType)
-	in["source"] = label
-	return tx.Event(ctx, tid, actor, kind, "license:"+l.Name, in)
+	for _, tid := range tenants {
+		if err := tx.Event(ctx, tid, actor, kind, "license:"+l.Name, at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // serverEntry authorizes a server administrator and reads the entry the caller names (spec 0053
@@ -69,8 +72,8 @@ func (s *Service) serverEntry(ctx context.Context, a authz.Actor, packageType, l
 }
 
 // serverViews are server rows as the server's routes show them: the entry as they name it (spec 0053
-// phase 5b-5: upstream:<name>, a removed upstream's upstream-id:<id>), the upstream's name and its
-// tenant's, read at once.
+// phase 5b-5: upstream:<name>, a removed upstream's upstream-id:<id>) and the upstream's name, read at
+// once.
 func (s *Service) serverViews(ctx context.Context, ls []store.License) ([]View, error) {
 	ids := make([]string, 0, len(ls))
 	for _, l := range ls {
@@ -87,9 +90,7 @@ func (s *Service) serverViews(ctx context.Context, ls []store.License) ([]View, 
 		if un.Removed || un.Name == "" {
 			entry = idLabel(l.Entry)
 		}
-		v := s.view(l, entry, un.Name)
-		v.UpstreamTenant = un.Tenant
-		out = append(out, v)
+		out = append(out, s.view(l, entry, un.Name))
 	}
 	return out, nil
 }

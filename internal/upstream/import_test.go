@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -134,7 +136,7 @@ func (bu *bundler) make(cells []bcell, edit func(*bundle.Manifest)) ([]byte, str
 }
 
 func (en *env) bundleSpec(name string, entries ...string) upstream.Spec {
-	sp := upstream.Spec{Name: name, Kind: store.UpstreamRepo, Prefix: bundlePrefix, FollowIn: "prod", Mode: store.ModeBundle,
+	sp := upstream.Spec{Name: name, Kind: store.UpstreamRepo, Prefix: bundlePrefix, Mode: store.ModeBundle,
 		Visibility: store.Public, Keys: []string{en.fp}, Platforms: []string{"linux_amd64"},
 		DuckDBVersions: []string{"v2.0.0"}} // spec 0053 phase 4b: its own matrix (the server registers v2.1.0 too)
 	for _, e := range entries {
@@ -145,7 +147,7 @@ func (en *env) bundleSpec(name string, entries ...string) upstream.Spec {
 
 func (en *env) bundleUpstream(t *testing.T, name string, entries ...string) store.Upstream {
 	t.Helper()
-	u, err := en.up.Add(ctx, admin, "acme", en.bundleSpec(name, entries...))
+	u, err := en.add(en.bundleSpec(name, entries...)) // followed in prod
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,10 +162,11 @@ func (en *env) importB(t *testing.T, bu *bundler, data []byte, o upstream.Import
 	if o.Holder == "" {
 		o.Holder = "test"
 	}
-	res, err := en.up.Import(ctx, admin, "acme", bytes.NewReader(data), o)
+	res, err := en.up.Import(ctx, admin, bytes.NewReader(data), o)
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
+	placePass(en) // an import places at once in the passthrough channels only (spec 0053 phase 5b-6, P22)
 	return res
 }
 
@@ -180,7 +183,7 @@ func target(t *testing.T, res upstream.ImportResult, name string) upstream.Targe
 
 func (en *env) cellOf(t *testing.T, upstreamName, name, v string) store.UpstreamCell {
 	t.Helper()
-	cs, err := en.up.Cells(ctx, admin, "acme", upstreamName, "", [3]string{}, 100)
+	cs, err := en.up.Cells(ctx, admin, upstreamName, "", [3]string{}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +195,18 @@ func (en *env) cellOf(t *testing.T, upstreamName, name, v string) store.Upstream
 	return store.UpstreamCell{}
 }
 
+// events are the server's events of a kind (spec 0053 phase 5b-6: an upstream's, a bundle's and a
+// relay's are the server's); tenantEvents acme's.
 func (en *env) events(t *testing.T, kind string) []store.Event {
+	t.Helper()
+	evs, err := en.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: kind, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs
+}
+
+func (en *env) tenantEvents(t *testing.T, kind string) []store.Event {
 	t.Helper()
 	tn, err := en.st.GetTenant(ctx, "acme")
 	if err != nil {
@@ -221,15 +235,12 @@ func TestImport(t *testing.T) {
 		data, id := bu.make(cells, nil)
 		at := bu.created
 
-		// refusals before anything: an unpinned key, another tenant (an unsigned bundle: internal/bundle)
-		if _, err := en.up.Import(ctx, admin, "acme", bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{"sha256:" + strings.Repeat("0", 64)}, Holder: "t"}); err == nil || !strings.Contains(err.Error(), "not pinned") {
+		// a refusal before anything: an unpinned key (an unsigned bundle: internal/bundle); a plan's
+		// tenant informs only (spec 0053 phase 5b-6, P26: an import is the server's)
+		if _, err := en.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{"sha256:" + strings.Repeat("0", 64)}, Holder: "t"}); err == nil || !strings.Contains(err.Error(), "not pinned") {
 			t.Errorf("an unpinned bundle key: %v", err)
 		}
-		other, _ := bu.make(cells, func(m *bundle.Manifest) { m.Plan.Tenant = "beta" })
-		if _, err := en.up.Import(ctx, admin, "acme", bytes.NewReader(other), upstream.ImportOptions{BundleKeys: []string{bu.fp}, Holder: "t"}); !errors.Is(err, upstream.ErrBundleTenant) {
-			t.Errorf("another tenant's bundle: %v", err)
-		}
-		if is, _ := en.up.Imports(ctx, admin, "acme", 10); len(is) != 0 {
+		if is, _ := en.up.Imports(ctx, admin, 10); len(is) != 0 {
 			t.Errorf("a refused bundle left a record: %+v", is)
 		}
 
@@ -241,7 +252,7 @@ func TestImport(t *testing.T) {
 		if len(en.releases(t, "x")) != 0 || en.cellOf(t, "air", "x", "v2.0.0").Outcome != "" {
 			t.Error("a dry run released or recorded")
 		}
-		if u, _ := en.up.Get(ctx, admin, "acme", "air"); u.BundleID != "" || u.LastRunAt.IsZero() {
+		if u, _ := en.up.Get(ctx, admin, "air"); u.BundleID != "" || u.LastRunAt.IsZero() {
 			t.Errorf("a dry run's mark and run: %q %v", u.BundleID, u.LastRunAt)
 		}
 
@@ -274,7 +285,7 @@ func TestImport(t *testing.T) {
 		if c := en.cellOf(t, "air", "w", "v2.0.0"); c.Outcome != store.CellMissing || !strings.Contains(c.Detail, "not held") {
 			t.Errorf("an unchanged cell the site does not hold: %+v", c)
 		}
-		if u, _ := en.up.Get(ctx, admin, "acme", "air"); u.BundleID != id {
+		if u, _ := en.up.Get(ctx, admin, "air"); u.BundleID != id {
 			t.Errorf("the mark: %q", u.BundleID)
 		}
 		for kind, want := range map[string]int{"bundle.import": 2, "upstream.run": 2, "catalogue.arrival": 1, "upstream.rejected": 1} {
@@ -291,11 +302,11 @@ func TestImport(t *testing.T) {
 			!strings.Contains(ev.Data, `"air":{`) {
 			t.Errorf("bundle.import: %s", ev.Data)
 		}
-		is, err := en.up.Imports(ctx, admin, "acme", 10)
+		is, err := en.up.Imports(ctx, admin, 10)
 		if err != nil || len(is) != 2 || is[0].ManifestID != id || is[0].BundleKey != bu.fp || is[0].DryRun || !is[1].DryRun {
 			t.Fatalf("imports: %+v %v", is, err)
 		}
-		if got, err := en.up.GetImport(ctx, admin, "acme", is[0].ID); err != nil || got.State != store.ImportDone || !strings.Contains(got.Counts, `"landed":1`) {
+		if got, err := en.up.GetImport(ctx, admin, is[0].ID); err != nil || got.State != store.ImportDone || !strings.Contains(got.Counts, `"landed":1`) {
 			t.Errorf("show: %+v %v", got, err)
 		}
 
@@ -348,10 +359,10 @@ func TestImport(t *testing.T) {
 		}
 
 		// reset clears the mark: an older bundle is taken again
-		if _, err := en.up.ResetBundle(ctx, admin, "acme", "air"); err != nil {
+		if _, err := en.up.ResetBundle(ctx, admin, "air"); err != nil {
 			t.Fatal(err)
 		}
-		if u, _ := en.up.Get(ctx, admin, "acme", "air"); u.BundleID != "" {
+		if u, _ := en.up.Get(ctx, admin, "air"); u.BundleID != "" {
 			t.Errorf("reset left %q", u.BundleID)
 		}
 		if tr := target(t, en.importB(t, bu, older, upstream.ImportOptions{}), "air"); tr.Status != upstream.TargetImported {
@@ -387,7 +398,7 @@ func TestImportTargets(t *testing.T) {
 			t.Errorf("no pinned key: %+v", tr)
 		}
 		// busy: another holder has the lease
-		u, _ := en.up.Get(ctx, admin, "acme", "air")
+		u, _ := en.up.Get(ctx, admin, "air")
 		if ok, err := en.st.AcquireLease(ctx, "kista/upstream/"+u.ID, "other", time.Minute); !ok || err != nil {
 			t.Fatal(ok, err)
 		}
@@ -409,8 +420,8 @@ func TestImportTargets(t *testing.T) {
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "", rs[0].ID, "public", 0); err == nil {
 			t.Error("made public without bundle_sources")
 		}
-		en.rel.MayPublish = func(_ context.Context, _ *store.Tx, tenant, cred string, _ time.Time) bool {
-			return tenant == "acme" && cred == "bundle:"+bundlePrefix
+		en.rel.MayPublish = func(_ context.Context, _ *store.Tx, cred string, _ time.Time) bool {
+			return cred == "bundle:"+bundlePrefix
 		}
 		if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "", rs[0].ID, "public", 0); err != nil {
 			t.Errorf("bundle_sources allows it: %v", err)
@@ -446,13 +457,13 @@ func TestImportTruncatedAndStalled(t *testing.T) {
 		pr, pw := io.Pipe()
 		go func() { _, _ = pw.Write(next[:len(next)-1024]) }() // then nothing: no end-of-archive blocks, never closed
 		start := time.Now()
-		got, err := en.up.Import(ctx, admin, "acme", pr, upstream.ImportOptions{BundleKeys: []string{bu.fp}, Holder: "t",
+		got, err := en.up.Import(ctx, admin, pr, upstream.ImportOptions{BundleKeys: []string{bu.fp}, Holder: "t",
 			Idle: 200 * time.Millisecond, Floor: time.Hour})
 		if err != nil || !strings.Contains(got.Problem, "stalled") || got.Import.State != store.ImportFailed || time.Since(start) > 30*time.Second ||
 			target(t, got, "air").Result.Counts[store.CellUnchanged] != 1 {
 			t.Errorf("stalled: %+v %v", got, err)
 		}
-		u, _ := en.up.Get(ctx, admin, "acme", "air")
+		u, _ := en.up.Get(ctx, admin, "air")
 		if ok, _ := en.st.AcquireLease(ctx, "kista/upstream/"+u.ID, "other", time.Minute); !ok {
 			t.Error("a stalled import kept its lease")
 		}
@@ -509,7 +520,7 @@ func TestImportSelection(t *testing.T) {
 		x1 := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "x_duckdb_cpp_init")
 		data, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x1}}, nil)
 		imp := func(names ...string) error {
-			_, err := en.up.Import(ctx, admin, "acme", bytes.NewReader(data), upstream.ImportOptions{Upstreams: names,
+			_, err := en.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{Upstreams: names,
 				BundleKeys: []string{bu.fp}, Holder: "t"})
 			return err
 		}
@@ -518,22 +529,20 @@ func TestImportSelection(t *testing.T) {
 		}
 		en.bundleUpstream(t, "air", "x")
 		sp := en.bundleSpec("air2", "x")
-		sp.FollowIn = "other"
-		must(t, func() error { _, err := en.up.Add(ctx, admin, "acme", sp); return err })
+		must(t, func() error { _, err := en.addIn(sp, "other"); return err })
 		paused := en.bundleSpec("air3", "y")
-		paused.FollowIn = "other"
-		u, err := en.up.Add(ctx, admin, "acme", paused)
+		u, err := en.addIn(paused, "other")
 		if err != nil {
 			t.Fatal(err)
 		}
 		must(t, func() error {
-			_, err := en.up.Set(ctx, admin, "acme", "air3", "", store.UpstreamPaused, u.Version)
+			_, err := en.up.Set(ctx, admin, "air3", "", store.UpstreamPaused, u.Version)
 			return err
 		})
 		elsewhere := en.bundleSpec("far", "z")
 		elsewhere.Prefix = "https://elsewhere.example.org/acme/prod"
-		must(t, func() error { _, err := en.up.Add(ctx, admin, "acme", elsewhere); return err })
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "w"})); err != nil {
+		must(t, func() error { _, err := en.add(elsewhere); return err })
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "w"})); err != nil {
 			t.Fatal(err)
 		}
 		for name, want := range map[string]error{"nope": store.ErrNotFound, "air3": store.ErrInvalid, "far": store.ErrInvalid,
@@ -542,7 +551,7 @@ func TestImportSelection(t *testing.T) {
 				t.Errorf("-upstream %s: %v", name, err)
 			}
 		}
-		if is, _ := en.up.Imports(ctx, admin, "acme", 10); len(is) != 0 {
+		if is, _ := en.up.Imports(ctx, admin, 10); len(is) != 0 {
 			t.Errorf("refusals left records: %+v", is)
 		}
 		res := en.importB(t, bu, data, upstream.ImportOptions{})
@@ -561,8 +570,8 @@ func TestImportSelection(t *testing.T) {
 			return err
 		})
 		must(t, func() error {
-			_, err := en.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "mirror", Visibility: store.Public,
-				Mode: store.ModeBundle, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}})
+			_, err := en.addIn(upstream.Spec{Name: "core", Kind: store.UpstreamCore, Visibility: store.Public,
+				Mode: store.ModeBundle, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "json"}}}, "mirror")
 			return err
 		})
 		bu.kind = store.UpstreamCore
@@ -583,24 +592,23 @@ func TestImportSelection(t *testing.T) {
 }
 
 // Spec 0014: a running record whose lease expired shows failed (interrupted), and the next import
-// of the tenant rewrites it; an input under the rate floor ends the import.
+// rewrites it (spec 0053 phase 5b-6: the server's); an input under the rate floor ends the import.
 func TestImportInterruptedAndSlow(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		bu := en.bundler(t)
 		en.bundleUpstream(t, "air", "x")
-		tn, _ := en.st.GetTenant(ctx, "acme")
-		rec := store.BundleImport{TenantID: tn.ID, ManifestID: "m", ManifestCreatedAt: time.Now(), ManifestSHA256: strings.Repeat("a", 64),
+		rec := store.BundleImport{ManifestID: "m", ManifestCreatedAt: time.Now(), ManifestSHA256: strings.Repeat("a", 64),
 			Exporter: "{}", BundleKey: bu.fp, Actor: "os:1:t"}
 		must(t, func() error {
-			return en.st.InTenantTx(ctx, tn.ID, nil, func(tx *store.Tx) error { return tx.InsertBundleImport(ctx, &rec) })
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertBundleImport(ctx, &rec) })
 		})
-		if got, err := en.up.GetImport(ctx, admin, "acme", rec.ID); err != nil || got.State != store.ImportFailed || !got.Interrupted {
+		if got, err := en.up.GetImport(ctx, admin, rec.ID); err != nil || got.State != store.ImportFailed || !got.Interrupted {
 			t.Errorf("an interrupted record: %+v %v", got, err)
 		}
 		x1 := signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "x_duckdb_cpp_init")
 		data, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x1}}, nil)
 		en.importB(t, bu, data, upstream.ImportOptions{})
-		if got, _ := en.st.GetBundleImport(ctx, tn.ID, rec.ID); got.State != store.ImportFailed || got.FinishedAt.IsZero() {
+		if got, _ := en.st.GetBundleImport(ctx, rec.ID); got.State != store.ImportFailed || got.FinishedAt.IsZero() {
 			t.Errorf("not rewritten: %+v", got)
 		}
 		// a trickle: under the rate floor once the floor's wait has passed
@@ -614,10 +622,33 @@ func TestImportInterruptedAndSlow(t *testing.T) {
 			}
 		}()
 		defer pw.Close()
-		_, err := en.up.Import(ctx, admin, "acme", pr, upstream.ImportOptions{BundleKeys: []string{bu.fp}, Holder: "t",
+		_, err := en.up.Import(ctx, admin, pr, upstream.ImportOptions{BundleKeys: []string{bu.fp}, Holder: "t",
 			Idle: time.Minute, Floor: 300 * time.Millisecond})
 		if err == nil || !strings.Contains(err.Error(), "bytes per second") {
 			t.Errorf("a trickle: %v", err)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-6 (P26, the coordinator's review): an import is the server's, and a bundle's
+// plan's tenant informs only: a bundle whose plan names another tenant of this server, a tenant it
+// does not know, or none, imports alike into the server's bundle-mode upstreams, and its build is
+// placed by the channels that take it.
+func TestImportPlanTenantInforms(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		bu := en.bundler(t)
+		en.tenant(t, "beta")
+		en.bundleUpstream(t, "air", "x")
+		for i, planTenant := range []string{"beta", "nosuch", ""} {
+			x := signed(t, en.key, cpp(fmt.Sprintf("1.%d", i), "v2.0.0"), 10+i, "x_duckdb_cpp_init")
+			data, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x}}, func(m *bundle.Manifest) { m.Plan.Tenant = planTenant })
+			res := en.importB(t, bu, data, upstream.ImportOptions{})
+			if tr := target(t, res, "air"); tr.Status != upstream.TargetImported || tr.Result.Counts[store.CellLanded] != 1 {
+				t.Fatalf("a plan naming tenant %q: %+v (%s)", planTenant, tr, res.Problem)
+			}
+			if rs := en.releases(t, "x"); len(rs) != i+1 {
+				t.Fatalf("a plan naming tenant %q: acme's releases %+v", planTenant, rs)
+			}
 		}
 	})
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/api"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -44,7 +45,8 @@ func hostsClient(t *testing.T, entries ...string) *egress.Client {
 
 // Spec 0044: an upstream or issuer on a host egress.hosts leaves out is answered 400 egress-host,
 // naming the host, before the generic answers (the fetch's own refusal, wrapped in ErrInvalid or
-// ErrIssuerFetch, too); each answer is an audited refusal with the host. A bundle-mode upstream
+// ErrIssuerFetch, too); each answer is an audited refusal with the host, an issuer's in its tenant,
+// an upstream's at the server (spec 0053 phase 5b-6: the server's routes). A bundle-mode upstream
 // contacts nothing and is added.
 func TestEgressHostsAPI(t *testing.T) {
 	listed := hostsClient(t, "idp.example", "accounts.example", "wrapped.example", "repo-listed.example")
@@ -56,7 +58,8 @@ func TestEgressHostsAPI(t *testing.T) {
 		o.Upstreams.Fetch = hostsClient(t)
 	})
 	const T = "/api/v1/tenants/acme"
-	tom := m.toks["tenant admin"]
+	const U = "/api/v1/upstreams"
+	tom, sa := m.toks["tenant admin"], m.toks["server admin"]
 	key := `"keys":["sha256:` + strings.Repeat("1", 64) + `"]`
 	upstream := func(name, kind, prefix, mode string) string {
 		b := `{"name":"` + name + `","kind":"` + kind + `","platforms":["linux_amd64"],"extensions":[{"name":"x"}]`
@@ -69,16 +72,20 @@ func TestEgressHostsAPI(t *testing.T) {
 		return b + "}"
 	}
 	for name, c := range map[string]struct{ path, body, host string }{
-		"a repository prefix":   {"/upstreams", upstream("r", "repository", "https://repo.example/acme/prod", ""), "repo.example"},
-		"a core upstream":       {"/upstreams", upstream("c", store.UpstreamCore, "", ""), "extensions.duckdb.org"},
-		"a community upstream":  {"/upstreams", upstream("cc", store.UpstreamCommunity, "", ""), "community-extensions.duckdb.org"},
-		"the fetch's refusal":   {"/upstreams", upstream("w", "repository", "https://repo-listed.example/a", ""), "repo-listed.example"},
-		"an issuer URL":         {"/issuers", `{"name":"x","url":"https://unlisted-idp.example"}`, "unlisted-idp.example"},
-		"an explicit jwks_uri":  {"/issuers", `{"name":"y","url":"https://idp.example","jwks_uri":"https://keys.example/jwks"}`, "keys.example"},
-		"a discovered jwks_uri": {"/issuers", `{"name":"g","url":"https://accounts.example"}`, "keys.example"},
-		"discovery refused":     {"/issuers", `{"name":"z","url":"https://wrapped.example"}`, "wrapped.example"},
+		"a repository prefix":   {U, upstream("r", "repository", "https://repo.example/acme/prod", ""), "repo.example"},
+		"a core upstream":       {U, upstream("c", store.UpstreamCore, "", ""), "extensions.duckdb.org"},
+		"a community upstream":  {U, upstream("cc", store.UpstreamCommunity, "", ""), "community-extensions.duckdb.org"},
+		"the fetch's refusal":   {U, upstream("w", "repository", "https://repo-listed.example/a", ""), "repo-listed.example"},
+		"an issuer URL":         {T + "/issuers", `{"name":"x","url":"https://unlisted-idp.example"}`, "unlisted-idp.example"},
+		"an explicit jwks_uri":  {T + "/issuers", `{"name":"y","url":"https://idp.example","jwks_uri":"https://keys.example/jwks"}`, "keys.example"},
+		"a discovered jwks_uri": {T + "/issuers", `{"name":"g","url":"https://accounts.example"}`, "keys.example"},
+		"discovery refused":     {T + "/issuers", `{"name":"z","url":"https://wrapped.example"}`, "wrapped.example"},
 	} {
-		r := m.call(t, "POST", T+c.path, tom, c.body)
+		tok := tom
+		if c.path == U {
+			tok = sa
+		}
+		r := m.call(t, "POST", c.path, tok, c.body)
 		j := r.json(t)
 		if r.status != 400 || j["type"] != "urn:kista:problem:egress-host" || j["host"] != c.host || j["title"] != "Host Not Allowed" ||
 			j["detail"] != c.host+" is not among the hosts this server may reach (egress.hosts); the server's operator adds it" {
@@ -86,7 +93,7 @@ func TestEgressHostsAPI(t *testing.T) {
 		}
 	}
 	// bundle mode contacts nothing: added whatever its host
-	if r := m.call(t, "POST", T+"/upstreams", tom, upstream("air", "repository", "https://air.example.org/a/b", store.ModeBundle)); r.status != 201 {
+	if r := m.call(t, "POST", U, sa, upstream("air", "repository", "https://air.example.org/a/b", store.ModeBundle)); r.status != 201 {
 		t.Errorf("a bundle-mode upstream: %d %s", r.status, r.body)
 	}
 	// each refusal is recorded with its host (refusals of one caller and reason are counted together,
@@ -96,27 +103,29 @@ func TestEgressHostsAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evs, err := m.st.ListEvents(ctx, acme.ID, store.EventFilter{Kind: "authz.refused", Limit: 200})
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := 0
-	var hosts []string
-	for _, e := range evs {
-		var d struct {
-			Reason, Host string
-			Count        int
-		}
-		if err := json.Unmarshal([]byte(e.Data), &d); err != nil {
+	for tenant, want := range map[string]int{acme.ID: 4, audit.ServerTenant: 4} {
+		evs, err := m.st.ListEvents(ctx, tenant, store.EventFilter{Kind: "authz.refused", Limit: 200})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if d.Reason == "egress-host" {
-			n += d.Count
-			hosts = append(hosts, d.Host)
+		n := 0
+		var hosts []string
+		for _, e := range evs {
+			var d struct {
+				Reason, Host string
+				Count        int
+			}
+			if err := json.Unmarshal([]byte(e.Data), &d); err != nil {
+				t.Fatal(err)
+			}
+			if d.Reason == "egress-host" {
+				n += d.Count
+				hosts = append(hosts, d.Host)
+			}
 		}
-	}
-	if n != 8 || len(hosts) == 0 || slices.Contains(hosts, "") {
-		t.Errorf("egress-host refusals: %d with hosts %v, want 8: %+v", n, hosts, evs)
+		if n != want || len(hosts) == 0 || slices.Contains(hosts, "") {
+			t.Errorf("egress-host refusals in %s: %d with hosts %v, want %d: %+v", tenant, n, hosts, want, evs)
+		}
 	}
 }
 

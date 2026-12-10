@@ -116,16 +116,15 @@ func (t *Tx) GetLicense(ctx context.Context, tenantID, packageType, name, entry 
 }
 
 // candidates reads the licences a tenant may serve of a package type (spec 0053 phase 5b-3): its own
-// rows, and the server rows of its sources' entries (until 5b-6 its upstreams', the only sources a
-// server row names), two reads joined by UNION ALL, each by its level's index; filter (with its
+// rows, and the server rows (phase 5b-6: every one, an upstream being the server's, which any tenant's
+// channel may serve), two reads joined by UNION ALL, each by its level's index; filter (with its
 // args) narrows both. They come by name and entry, the tenant's row of an entry before the server
 // row: which of them a tenant serves is the first that counts, the caller's to decide.
-func candidates(ctx context.Context, query queryFn, d *Dialect, tenantID, packageType, filter string, args ...any) ([]License, error) {
+func candidates(ctx context.Context, query queryFn, tenantID, packageType, filter string, args ...any) ([]License, error) {
 	all := append([]any{tenantID, packageType}, args...)
 	all = append(append(all, packageType), args...)
-	all = append(all, tenantID)
 	rows, err := query(ctx, "SELECT "+licenseCols+" FROM licenses WHERE tenant_id = ? AND package_type = ?"+filter+
-		" UNION ALL SELECT "+licenseCols+" FROM licenses WHERE tenant_id IS NULL AND package_type = ?"+filter+" AND entry_source IN "+d.sourcesOf("?"), all...)
+		" UNION ALL SELECT "+licenseCols+" FROM licenses WHERE tenant_id IS NULL AND package_type = ?"+filter, all...)
 	if err != nil {
 		return nil, err
 	}
@@ -143,13 +142,13 @@ func candidates(ctx context.Context, query queryFn, d *Dialect, tenantID, packag
 // name) in an entry (the DuckDB routes: a channel serves its type's licences, of the entry it serves
 // the name from): its own row first, then the entry's server row (spec 0053 phase 5b-3).
 func (s *Store) EntryLicenses(ctx context.Context, tenantID, packageType, name, entry string) ([]License, error) {
-	return candidates(ctx, s.query, s.d, tenantID, packageType, " AND name = ? AND entry_source = ?", name, entry)
+	return candidates(ctx, s.query, tenantID, packageType, " AND name = ? AND entry_source = ?", name, entry)
 }
 
 // NameLicenses lists the licences of a package (type, name) a tenant may serve, by entry: its
-// candidates (its rows, and the server rows of its sources' entries, its own first).
+// candidates (its rows, and the server rows, its own first).
 func (t *Tx) NameLicenses(ctx context.Context, tenantID, packageType, name string) ([]License, error) {
-	return candidates(ctx, t.query, t.s.d, tenantID, packageType, " AND name = ?", name)
+	return candidates(ctx, t.query, tenantID, packageType, " AND name = ?", name)
 }
 
 // LaterLicenses lists a level's licences (a tenant's rows, or the server rows for "") of a package
@@ -198,7 +197,7 @@ func scanLicenses(rows *sql.Rows) ([]License, error) {
 // (spec 0053 phase 5b-3: its rows and the server rows of its sources' entries, its own first in an
 // entry). The server rows alone are ServerLicenses.
 func (s *Store) ListLicenses(ctx context.Context, tenantID, packageType string) ([]License, error) {
-	return candidates(ctx, s.query, s.d, tenantID, packageType, "")
+	return candidates(ctx, s.query, tenantID, packageType, "")
 }
 
 // ServerLicenses lists the server rows of a package type (spec 0053 phase 5b-3), of one entry
@@ -297,33 +296,38 @@ func (s *Store) ExpiredLicenses(ctx context.Context, now int64) ([]License, erro
 	return out, err
 }
 
-// SourceTenantOf is the tenant whose sources hold a source (sources.tenant_id until 5b-6), removed or
-// not, and whether it is writable (not being deleted); "" for a source of no tenant. A server row's
-// events are told there too (spec 0053 phase 5b-3), the tenant's row read with a shared lock as a
-// write in it would.
+// SourceTenantOf is the tenant a source is (SourceTenant: a tenant's own source's, spec 0053 phase
+// 5b-6; "" for an upstream's, the server's), deleted or not, and whether it is writable (not being
+// deleted), the tenant's row read with a shared lock as a write in it would.
 func (t *Tx) SourceTenantOf(ctx context.Context, source string) (tenantID string, writable bool, err error) {
-	kind, id, ok := splitKeySource(source)
-	if !ok || id == "" {
+	tid := SourceTenant(source)
+	if tid == "" {
 		return "", false, nil
 	}
-	var tid sql.NullString
-	if err := t.queryRow(ctx, "SELECT tenant_id FROM sources WHERE kind = ? AND id = ?", kind, id).Scan(&tid); errors.Is(err, sql.ErrNoRows) || !tid.Valid {
-		return "", false, nil
-	} else if err != nil {
-		return "", false, err
-	}
-	switch err := t.WritableTenant(ctx, tid.String, false); {
+	switch err := t.WritableTenant(ctx, tid, false); {
 	case errors.Is(err, ErrDeleting), errors.Is(err, ErrNotFound):
-		return tid.String, false, nil
+		return tid, false, nil
 	case err != nil:
 		return "", false, err
 	}
-	return tid.String, true, nil
+	return tid, true, nil
+}
+
+// TenantsServing lists, by id, the tenants whose channels take an entry's name (spec 0053 phase 5b-6:
+// where a server licence row's changes are told): a channel of the type that follows the source, has
+// a rule of the name naming it, or holds a release of it; a tenant whose deletion started left out.
+func (t *Tx) TenantsServing(ctx context.Context, packageType, source, name string) ([]string, error) {
+	return t.strings(ctx, `SELECT DISTINCT c.tenant_id FROM channels c JOIN tenants tn ON tn.id = c.tenant_id
+WHERE tn.deleting_at IS NULL AND c.package_type = ? AND (
+ EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?)
+ OR EXISTS (SELECT 1 FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.source = ? AND cs.name = ?)
+ OR EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = c.id AND r.source = ? AND r.name = ?)) ORDER BY c.tenant_id`,
+		packageType, source, source, name, source, name)
 }
 
 // LicenseSync is an upstream's licence relay state.
 type LicenseSync struct {
-	UpstreamID, TenantID   string
+	UpstreamID             string
 	RequestedAt, LastRunAt time.Time
 	LastResult             string // JSON
 }
@@ -332,8 +336,8 @@ type LicenseSync struct {
 func (s *Store) GetLicenseSync(ctx context.Context, upstreamID string) (LicenseSync, error) {
 	ls := LicenseSync{UpstreamID: upstreamID}
 	var res sql.NullString
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT tenant_id, requested_at, last_run_at, last_result FROM license_syncs WHERE upstream_id = ?"),
-		upstreamID).Scan(&ls.TenantID, scanTime{&ls.RequestedAt}, scanTime{&ls.LastRunAt}, &res)
+	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT requested_at, last_run_at, last_result FROM license_syncs WHERE upstream_id = ?"),
+		upstreamID).Scan(scanTime{&ls.RequestedAt}, scanTime{&ls.LastRunAt}, &res)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ls, nil
 	}
@@ -342,7 +346,7 @@ func (s *Store) GetLicenseSync(ctx context.Context, upstreamID string) (LicenseS
 }
 
 // RequestLicenseSync asks for a relay run of an upstream now.
-func (t *Tx) RequestLicenseSync(ctx context.Context, tenantID, upstreamID string) error {
+func (t *Tx) RequestLicenseSync(ctx context.Context, upstreamID string) error {
 	now := t.s.d.timeArg(t.Now())
 	res, err := t.exec(ctx, "UPDATE license_syncs SET requested_at = ? WHERE upstream_id = ?", now, upstreamID)
 	if err != nil {
@@ -351,19 +355,17 @@ func (t *Tx) RequestLicenseSync(ctx context.Context, tenantID, upstreamID string
 	if n, err := res.RowsAffected(); err != nil || n == 1 {
 		return err
 	}
-	_, err = t.exec(ctx, "INSERT INTO license_syncs (upstream_id, tenant_id, requested_at) VALUES (?, ?, ?)", upstreamID, tenantID, now)
+	_, err = t.exec(ctx, "INSERT INTO license_syncs (upstream_id, requested_at) VALUES (?, ?)", upstreamID, now)
 	return t.s.mapErr(err, "licence sync")
 }
 
-const dueLicenseSyncs = `SELECT u.id FROM upstreams u JOIN tenants t ON t.id = u.tenant_id
-LEFT JOIN license_syncs l ON l.upstream_id = u.id
+const dueLicenseSyncs = `SELECT u.id FROM upstreams u LEFT JOIN license_syncs l ON l.upstream_id = u.id
 WHERE u.kind = 'repository' AND u.mode <> 'bundle' AND u.state = 'active' AND u.credential IS NOT NULL
-AND t.state = 'active' AND t.deleting_at IS NULL
 AND (l.requested_at IS NOT NULL OR l.last_run_at IS NULL OR l.last_run_at <= ?)`
 
 // DueLicenseSyncs lists the upstreams whose relay is due: a repository upstream with a credential,
-// active, of an active tenant, whose run was requested or whose last run is older than interval
-// (or never ran).
+// active (spec 0053 phase 5b-6: the server's, of no tenant), whose run was requested or whose last
+// run is older than interval (or never ran).
 func (s *Store) DueLicenseSyncs(ctx context.Context, now time.Time, interval time.Duration) ([]string, error) {
 	rows, err := s.query(ctx, dueLicenseSyncs+" ORDER BY u.id", s.d.timeArg(now.Add(-interval)))
 	if err != nil {
@@ -394,7 +396,7 @@ func (s *Store) LicenseSyncDue(ctx context.Context, upstreamID string, now time.
 
 // FinishLicenseSync records a relay run's end: its result, and a request made before it started
 // cleared.
-func (t *Tx) FinishLicenseSync(ctx context.Context, tenantID, upstreamID, result string, started time.Time) error {
+func (t *Tx) FinishLicenseSync(ctx context.Context, upstreamID, result string, started time.Time) error {
 	now := t.s.d.timeArg(t.Now())
 	res, err := t.exec(ctx, `UPDATE license_syncs SET last_run_at = ?, last_result = ?,
 requested_at = CASE WHEN requested_at <= ? THEN NULL ELSE requested_at END WHERE upstream_id = ?`,
@@ -405,17 +407,16 @@ requested_at = CASE WHEN requested_at <= ? THEN NULL ELSE requested_at END WHERE
 	if n, err := res.RowsAffected(); err != nil || n == 1 {
 		return err
 	}
-	_, err = t.exec(ctx, "INSERT INTO license_syncs (upstream_id, tenant_id, last_run_at, last_result) VALUES (?, ?, ?, ?)",
-		upstreamID, tenantID, now, result)
+	_, err = t.exec(ctx, "INSERT INTO license_syncs (upstream_id, last_run_at, last_result) VALUES (?, ?, ?)",
+		upstreamID, now, result)
 	return t.s.mapErr(err, "licence sync")
 }
 
-// UpstreamName is an upstream source's name and the name of the tenant it is attributed to (until
-// 5b-6), as a server row's answers name its upstream (spec 0053 phase 5b-3), and whether it is
-// removed (phase 5b-5: its name may be another upstream's now).
+// UpstreamName is an upstream source's name, as a server row's answers name its upstream (spec 0053
+// phase 5b-3), and whether it is removed (phase 5b-5: its name may be another upstream's now).
 type UpstreamName struct {
-	Name, Tenant string
-	Removed      bool
+	Name    string
+	Removed bool
 }
 
 // UpstreamNames reads the names of upstream sources by id, removed ones included (their rows stay),
@@ -429,8 +430,8 @@ func (s *Store) UpstreamNames(ctx context.Context, ids []string) (map[string]Ups
 		for i, id := range ids[:n] {
 			args[i] = id
 		}
-		rows, err := s.query(ctx, "SELECT so.id, so.name, COALESCE(t.name, ''), CASE WHEN so.removed_at IS NULL THEN 0 ELSE 1 END "+
-			"FROM sources so LEFT JOIN tenants t ON t.id = so.tenant_id WHERE so.kind = 'upstream' AND so.id IN ("+marks(n)+")", args...)
+		rows, err := s.query(ctx, "SELECT so.id, so.name, CASE WHEN so.removed_at IS NULL THEN 0 ELSE 1 END "+
+			"FROM sources so WHERE so.kind = 'upstream' AND so.id IN ("+marks(n)+")", args...)
 		if err != nil {
 			return nil, err
 		}
@@ -438,7 +439,7 @@ func (s *Store) UpstreamNames(ctx context.Context, ids []string) (map[string]Ups
 			var id string
 			var un UpstreamName
 			var removed int
-			if err := rows.Scan(&id, &un.Name, &un.Tenant, &removed); err != nil {
+			if err := rows.Scan(&id, &un.Name, &removed); err != nil {
 				rows.Close()
 				return nil, err
 			}

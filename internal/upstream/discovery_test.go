@@ -33,7 +33,7 @@ func TestDiscoveryRoom(t *testing.T) {
 			sp.Platforms = append(sp.Platforms, fmt.Sprintf("p%02d", i))
 		}
 		en.up.Config.Interval = time.Hour // a run made due runs (lazy: nothing asked, nothing fetched)
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.add(sp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,17 +46,18 @@ func TestDiscoveryRoom(t *testing.T) {
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 				var err error
-				cells, err = tx.TenantCells(ctx, en.tenantID(t), "")
+				cells, err = tx.UpstreamCells(ctx, u.ID)
 				return err
 			})
 		})
 		if cells != store.MaxUpstreamCells {
-			t.Fatalf("tenant cells: %d", cells)
+			t.Fatalf("the upstream's cells: %d", cells)
 		}
-		// the tenant's other upstreams are not refused for what "*" left out
+		// another upstream is not refused for what "*" left out (spec 0053 phase 5b-6, P23: the cap
+		// is per upstream)
 		other := en.specOne(store.UpstreamEntry{Name: "geo"})
-		other.Name, other.FollowIn = "second", "other"
-		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
+		other.Name = "second"
+		if _, err := en.addIn(other, "other"); err != nil {
 			t.Fatal(err)
 		}
 		// a name that sorts first takes no kept name's room
@@ -68,7 +69,7 @@ func TestDiscoveryRoom(t *testing.T) {
 			t.Fatalf("after a000: %d names, first %s", len(got), got[0])
 		}
 		// the explicit entry removed frees a name's room: the next new name by name takes it
-		must(t, func() error { return en.up.RemoveEntry(ctx, admin, "acme", "acme-repo", "aaa") })
+		must(t, func() error { return en.up.RemoveEntry(ctx, admin, "acme-repo", "aaa") })
 		en.runDue(t, u)
 		if got := en.discovered(t); len(got) != 500 || got[0] != "a000" {
 			t.Fatalf("after aaa removed: %d names, first %s", len(got), got[0])
@@ -83,7 +84,6 @@ func TestDiscoveryRefused(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.kista()
 		en.up.Config.Interval = time.Hour // a run made due runs
-		tid := en.tenantID(t)
 		// the tenant's own release of "dist" (spec 0053 phase 5a-3: what its keys publish)
 		if _, _, err := placeOwn(en.rel, "prod", signed(t, nil, cpp("1.0", "v2.0.0"), 9, "dist_duckdb_cpp_init"), "dist"); err != nil {
 			t.Fatal(err)
@@ -93,7 +93,7 @@ func TestDiscoveryRefused(t *testing.T) {
 		en.repo.mu.Unlock()
 		sp := en.specOne(store.UpstreamEntry{Name: "*"}, store.UpstreamEntry{Name: "own"})
 		sp.FetchMode = store.FetchLazy
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.add(sp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,17 +104,17 @@ func TestDiscoveryRefused(t *testing.T) {
 		// another mirror's "*" in the channel: no collision (spec 0053 phase 4d: a channel's rule decides)
 		other := en.specOne(store.UpstreamEntry{Name: "*"})
 		other.Name = "second"
-		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
+		if _, err := en.add(other); err != nil {
 			t.Fatalf("a second *: %v", err)
 		}
-		if err := en.up.Remove(ctx, admin, "acme", "second", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "second", 0); err != nil {
 			t.Fatal(err)
 		}
 		// "geo" listed explicitly: its discovered row goes, the name counts once
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
 			t.Fatal(err)
 		}
-		u, err = en.up.Get(ctx, admin, "acme", "acme-repo")
+		u, err = en.up.Get(ctx, admin, "acme-repo")
 		if err != nil || !slices.Equal(u.Discovered, []string{"dist", "zzz"}) || len(u.Names()) != 4 {
 			t.Fatalf("after geo listed: %v %v", u.Names(), err)
 		}
@@ -122,12 +122,12 @@ func TestDiscoveryRefused(t *testing.T) {
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 				var err error
-				cells, err = tx.TenantCells(ctx, tid, "")
+				cells, err = tx.UpstreamCells(ctx, u.ID)
 				return err
 			})
 		})
 		if cells != 4 {
-			t.Fatalf("tenant cells: %d", cells)
+			t.Fatalf("the upstream's cells: %d", cells)
 		}
 	})
 }
@@ -142,7 +142,7 @@ func TestDiscoveryCut(t *testing.T) {
 		en.repo.mu.Unlock()
 		sp := en.spec(store.UpstreamEntry{Name: "*"})
 		sp.FetchMode = store.FetchLazy
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
@@ -184,18 +184,18 @@ func TestDiscoveryCut(t *testing.T) {
 // (the upstream marked a kista's) once it is.
 func TestDiscoveryPutProbes(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "geo"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "geo"})); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "*"}); !errors.Is(err, store.ErrInvalid) ||
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "*"}); !errors.Is(err, store.ErrInvalid) ||
 			!strings.Contains(err.Error(), "not a kista") {
 			t.Fatalf("no kista: %v", err)
 		}
 		en.kista()
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "*"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "*"}); err != nil {
 			t.Fatal(err)
 		}
-		u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+		u, err := en.up.Get(ctx, admin, "acme-repo")
 		if err != nil || !u.RemoteKista || !u.AnyMirror() {
 			t.Fatalf("after *: %+v %v", u, err)
 		}
@@ -217,7 +217,7 @@ func TestDiscoveredIntake(t *testing.T) {
 		en.repo.mu.Unlock()
 		sp := en.spec(store.UpstreamEntry{Name: "*"})
 		sp.FetchMode = store.FetchLazy
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.add(sp)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -226,7 +226,7 @@ func TestDiscoveredIntake(t *testing.T) {
 		}
 		offer := func(name string) {
 			p := en.puller()
-			p.Offer(release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
+			p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: name,
 				Principal: "user:alice", Lazy: true})
 			p.Drain(ctx)
 		}

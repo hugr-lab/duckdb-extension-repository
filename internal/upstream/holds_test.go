@@ -31,7 +31,7 @@ func TestUpstreamHold(t *testing.T) {
 			return strings.Join(vs, " ")
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
@@ -59,7 +59,7 @@ func TestUpstreamHold(t *testing.T) {
 			t.Fatalf("placed within the channel's delay: %q", got)
 		}
 		// a new name's first arrival is held too, and writes its rule
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "geo"}); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("0.1", "v2.0.0"), 3, "geo_duckdb_cpp_init"))
@@ -107,7 +107,7 @@ func TestUpstreamHoldHome(t *testing.T) {
 			}
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
@@ -195,7 +195,7 @@ func TestUpstreamHoldCatalogue(t *testing.T) {
 			}
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestUpstreamHoldCatalogue(t *testing.T) {
 		put("2.0", 2)
 		clock = clock.Add(30 * time.Minute)
 		put("3.0", 3)
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamPaused, 0); err != nil {
+		if _, err := en.up.Set(ctx, admin, "acme-repo", "", store.UpstreamPaused, 0); err != nil {
 			t.Fatal(err)
 		}
 		pass(true)
@@ -230,13 +230,13 @@ func TestUpstreamHoldCatalogue(t *testing.T) {
 			t.Fatalf("after 2.0's delay, the upstream paused: %q", got)
 		}
 		// 3.0's delay ends with the allowlist narrowed away from it and the mirror made lazy: placed
-		if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", "", store.UpstreamActive, 0); err != nil {
+		if _, err := en.up.Set(ctx, admin, "acme-repo", "", store.UpstreamActive, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "acme-repo", store.UpstreamEntry{Name: "acl", Versions: []string{"9.0"}}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "acme-repo", store.UpstreamEntry{Name: "acl", Versions: []string{"9.0"}}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := en.up.SetFetchMode(ctx, admin, "acme", "acme-repo", store.FetchLazy, 0); err != nil {
+		if _, err := en.up.SetFetchMode(ctx, admin, "acme-repo", store.FetchLazy, 0); err != nil {
 			t.Fatal(err)
 		}
 		clock = clock.Add(30 * time.Minute)
@@ -260,7 +260,7 @@ func TestUpstreamManualFollow(t *testing.T) {
 			return strings.Join(vs, " ")
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"})); err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)

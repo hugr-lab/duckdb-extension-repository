@@ -29,16 +29,21 @@ type DueRule struct {
 // looked), or whose channel's delay the pass waits for has ended (spec 0033 phase A2); the tenant's
 // own source's too (spec 0053 phase 5a-3: it follows and takes automatic rules as any source), and
 // any other source's (phase 5b-5: every tenant reads every source).
-func (s *Store) DueRules(ctx context.Context, sweep bool) ([]DueRule, error) {
+func (s *Store) DueRules(ctx context.Context, sweep bool, sources ...string) ([]DueRule, error) {
 	q := `SELECT c.tenant_id, cs.channel_id, cs.name, cs.source, cs.mode, c.package_type, cs.told_version FROM channel_sources cs
 JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
 WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
+		// a build since the last look the channel serves and has no release of (as DueFollows)
 		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
-	AND b.source = cs.source AND b.name = cs.name AND b.purged_at IS NULL AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)))`
+	AND b.source = cs.source AND b.name = cs.name AND b.purged_at IS NULL AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)
+	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = cs.channel_id)
+	AND ` + servable("cs.channel_id") + `))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
+	of, args := namesIn("cs.source", sources, args) // a kicked pass: the arriving sources' rules only
+	q += of
 	var rules []DueRule
 	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, cs.channel_id, cs.name", args, func(sc func(...any) error) error {
 		var r DueRule
@@ -522,15 +527,15 @@ var ErrCatalogueSlot = errors.New("store: the source's slot holds another body; 
 // catalogue.max_bytes).
 var ErrCatalogueFull = errors.New("store: the source's catalogue is full")
 
-// SourceUsage is the bytes of one of a tenant's sources' backlog in the catalogue (spec 0053 phase
-// 5b-1, catalogue.max_bytes): the stored bodies of its builds no release holds, landed or not
-// collected yet (a released build counts nothing, nor a purged build's tombstone); and its entries'
-// icons (spec 0036: icon_bytes), whether or not the entries still have builds.
-func (s *Store) SourceUsage(ctx context.Context, tenantID, source string) (int64, error) {
+// SourceUsage is the bytes of a source's backlog in the catalogue (spec 0053 phase 5b-1,
+// catalogue.max_bytes): the stored bodies of its builds no release holds, landed or not collected yet
+// (a released build counts nothing, nor a purged build's tombstone); and its entries' icons (spec
+// 0036: icon_bytes), whether or not the entries still have builds.
+func (s *Store) SourceUsage(ctx context.Context, source string) (int64, error) {
 	var n, icons sql.NullInt64
 	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT SUM(bl.body_len) FROM builds b
-JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash WHERE b.source IN `+s.d.ofTenant()+` AND b.source = ?
-AND b.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)`), DefaultDomain, tenantID, source).Scan(&n)
+JOIN blobs bl ON bl.domain = ? AND bl.body_hash = b.body_hash WHERE b.source = ?
+AND b.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id)`), DefaultDomain, source).Scan(&n)
 	if err != nil {
 		return 0, err
 	}
@@ -538,8 +543,7 @@ AND b.purged_at IS NULL AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_i
 	if s.d.Name == "sqlserver" {
 		sum = "SUM(CAST(icon_bytes AS bigint))" // spec 0038: an int sum overflows at 2 GiB
 	}
-	err = s.db.QueryRowContext(ctx, s.d.rebind(`SELECT `+sum+` FROM entry_meta WHERE source IN `+s.d.ofTenant()+` AND source = ?`), tenantID,
-		source).Scan(&icons)
+	err = s.db.QueryRowContext(ctx, s.d.rebind(`SELECT `+sum+` FROM entry_meta WHERE source = ?`), source).Scan(&icons)
 	return n.Int64 + icons.Int64, err
 }
 
@@ -814,15 +818,15 @@ var ErrReleased = errors.New("store: a release holds the build")
 // body of the version is refused, in every tenant) and the same body arriving again revives it; its
 // licence-key records go, the decisions of its (source, name) when no other build is left, and its
 // body is the collector's once nothing else holds it. A once-released build and a taken-back one are
-// purged too. A tenant (tenantID set) purges the builds of its sources only; the server (tenantID "")
-// any. ErrNotFound for none (a tombstone is none); ErrReleased while a release holds it. The row is
+// purged too. A tenant (tenantID set) purges its own source's builds only (spec 0053 phase 5b-6);
+// the server (tenantID "") any. ErrNotFound for none (a tombstone is none); ErrReleased while a release holds it. The row is
 // updated before the releases are read: a release's insert reads its build with a row lock
 // (InsertRelease) that this update waits for, so it either sees the tombstone or committed its
 // release before this read.
 func (t *Tx) PurgeBuild(ctx context.Context, tenantID, id string) (Build, error) {
 	q, args := "SELECT "+buildCols+" FROM builds WHERE id = ? AND purged_at IS NULL", []any{id}
 	if tenantID != "" {
-		q, args = q+" AND source IN "+t.s.d.ofTenant(), append(args, tenantID)
+		q, args = q+" AND source = ?", append(args, TenantSource(tenantID))
 	}
 	b, err := scanBuild(t.queryRow(ctx, q, args...))
 	if err != nil {
@@ -954,10 +958,10 @@ func (s *Store) BuildOf(ctx context.Context, packageType, source, name, bodyHash
 }
 
 // SlotTaken refuses a build when its source's slot holds another body, among its builds or its purged
-// slots in the channels of the tenant it arrives in (spec 0033: a version is immutable within its
-// source, even once its build is gone; spec 0053 phase 5a-3: the tenant's own source too; phase 5a-4:
-// the source's tenant, sources.tenant_id). A slot purged before slots had a source ('*') stays a
-// matter of its own channel.
+// slots in the channels of the source's tenant (spec 0033: a version is immutable within its source,
+// even once its build is gone; spec 0053 phase 5a-3: the tenant's own source too; phase 5b-6: an
+// upstream's source is no tenant's, tenantID ""; a tombstone keeps its slot server-wide). A slot
+// purged before slots had a source ('*') stays a matter of its own channel.
 func (t *Tx) SlotTaken(ctx context.Context, tenantID string, b Build) error {
 	typ := b.PackageType
 	if typ == "" {

@@ -140,7 +140,7 @@ func (r *Reaper) reap(ctx context.Context, id string, force bool) error {
 	if err != nil {
 		return err
 	}
-	runs, err := st.RunLeases(ctx, id, d.ChannelIDs)
+	runs, err := st.RunLeases(ctx, d.ChannelIDs)
 	if err != nil {
 		return err
 	}

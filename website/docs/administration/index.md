@@ -20,7 +20,7 @@ the order of the first day's setup. The pages below go into each task:
 | Role | Who | Acts through | May do |
 | --- | --- | --- | --- |
 | **Server administrator** | whoever runs `kista admin` as the service's OS user; or a principal listed in `auth.server_admins`, with a token from a server issuer (`auth.server_issuers`) carrying a server audience | the CLI; the API and the console with a server token | everything, in every tenant |
-| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publisher keys (while `publishers.tenant_keys` is on), upstreams, channels and releases; its own source's builds: an upload by hand, a purge, a take-back |
+| **Tenant administrator** | a principal of one of the tenant's issuers holding a tenant-wide `admin` grant | the API and the console with a tenant token | the tenant's issuers, grants, extension groups, publisher keys (while `publishers.tenant_keys` is on), channels and releases; its own source's builds: an upload by hand, a purge, a take-back |
 | **Channel administrator** | `admin` granted on one channel | the API and the console | that channel's DuckDB versions, key activation and retirement, releases |
 | **Extension administrator** | `admin` granted on one extension or extension group (in a channel or all) | the API and the console | that extension's releases; its attachments with a grant in every channel |
 | **Auditor** | the `audit` verb on the tenant | the API and the console | reading the tenant's events, statistics and attachments |
@@ -71,7 +71,8 @@ its own.
 | Blocks | `block` | tenant admin | yes |
 | Issuers, console clients, grants, extension groups | `issuer`, `grant`, `extension-group` | tenant admin | yes |
 | The tenant's publisher keys | `tenant publisher-key` | tenant admin (server while `publishers.tenant_keys` is off) | yes |
-| Upstreams | `upstream` | tenant admin | yes |
+| Upstreams (the server's: a tenant's channel follows one) | `upstream` | server | yes (the server area) |
+| Bundles: plan, export, import, upload | `bundle` | server | uploads (the server area's **Bundle uploads**) |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
 | Attachments: the tenant's own source's (spec 0053 phase 5b-2: a tenant's principal never writes a report; the CLI writes as the server) | `attachment` | extension admin, the tenant's publisher keys (SBOM and provenance); `readers`: tenant admin; a server admin as the server | yes |

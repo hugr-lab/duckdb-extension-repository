@@ -37,19 +37,16 @@ func TestStarMirror(t *testing.T) {
 	}
 	up := &upstream.Service{Store: bk.st, Releases: bk.rel, Blob: bk.blob, Fetch: eg, Authz: authz.ServerAdmin{}, MaxBody: 256 << 20,
 		MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	u, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-		FollowIn: "prod", Visibility: store.Public, Keys: []string{a.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
-		Entries: []store.UpstreamEntry{{Name: "*"}}})
+	u, err := addUpstream(ctx, bk, up, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
+		Visibility: store.Public, Keys: []string{a.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		Entries: []store.UpstreamEntry{{Name: "*"}}}, "prod")
 	if err != nil || !u.RemoteKista {
 		t.Fatalf("B's mirror of A with *: %+v %v", u, err)
 	}
 	run := func() store.Upstream {
 		t.Helper()
-		if _, err := up.Sync(ctx, serveAdmin, "acme", "src", false); err != nil {
-			t.Fatal(err)
-		}
-		(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-		u, err := up.Get(ctx, serveAdmin, "acme", "src")
+		syncUpstream(ctx, t, bk, up, "src")
+		u, err := up.Get(ctx, serveAdmin, "src")
 		if err != nil {
 			t.Fatal(err)
 		}

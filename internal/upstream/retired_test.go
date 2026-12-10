@@ -34,7 +34,7 @@ func (en *env) retire(t *testing.T, id string) {
 func TestMirrorRetired(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		if _, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+		if _, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
@@ -81,11 +81,12 @@ func TestImportRetired(t *testing.T) {
 }
 
 // Spec 0042: a lazy mirror's fetch of an asked cell whose release is retired leaves it, as a run does
-// (the cell unchanged: spec 0053 phase 4b).
+// (spec 0053 phase 5b-6, the coordinator's review: the cell holds its body, so the fetch places from
+// the catalogue, which a retired release keeps out, and asks the source nothing).
 func TestLazyFetchRetired(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		p.Offer(miss)
@@ -96,11 +97,15 @@ func TestLazyFetchRetired(t *testing.T) {
 		}
 		en.retire(t, rs[0].ID)
 		en.repo.touch("v2.0.0", "linux_amd64", "b")
+		before, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "b"))
 		p = en.puller()
 		p.Offer(miss)
 		p.Drain(ctx)
-		if c := en.cellOf(t, "acme-repo", "b", "v2.0.0"); c.Outcome != store.CellUnchanged {
+		if c := en.cellOf(t, "acme-repo", "b", "v2.0.0"); c.Outcome != store.CellLanded {
 			t.Fatalf("the cell: %+v", c)
+		}
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "b")); g != before {
+			t.Fatalf("the source asked %d times", g-before)
 		}
 		if rs := en.releases(t, "b"); len(rs) != 1 || rs[0].State != store.ReleaseRetired {
 			t.Fatalf("the fetch changed the retired release: %+v", rs)

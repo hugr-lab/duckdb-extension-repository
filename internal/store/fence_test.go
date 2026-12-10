@@ -110,7 +110,7 @@ func TestDeletionFence(t *testing.T) {
 				close(read)
 				<-release
 				b := cppBuild(tn, "geo", "1.0", "a")
-				return tx.FindOrInsertBuild(ctx, tn.ID, &b)
+				return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b)
 			})
 		}()
 		<-read
@@ -148,7 +148,7 @@ func TestDeletionFence(t *testing.T) {
 		go func() {
 			built2 <- s2.InTx(ctx, "", func(tx *store.Tx) error {
 				b := cppBuild(tn2, "geo", "1.0", "b")
-				return tx.FindOrInsertBuild(ctx, tn2.ID, &b)
+				return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b)
 			})
 		}()
 		var buildErr error
@@ -171,7 +171,7 @@ func TestDeletionFence(t *testing.T) {
 		s3 := e.Open(t)
 		tn3, _ := fixture(t, s3)
 		b := cppBuild(tn3, "geo", "1.0", "c")
-		inTx(t, s3, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn3.ID, &b) })
+		inTx(t, s3, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		suspended(t, s3, tn3.Name)
 		read3, release3 := make(chan struct{}), make(chan struct{})
 		attempts := 0
@@ -231,7 +231,7 @@ func TestTrimPerSource(t *testing.T) {
 			t.Helper()
 			bd := cppBuild(tn, "geo", ver, body)
 			inTx(t, s, func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, tn.ID, &bd); err != nil {
+				if err := tx.FindOrInsertBuild(ctx, store.SourceTenant(bd.Source), &bd); err != nil {
 					return err
 				}
 				return tx.SetLanded(ctx, bd.ID)

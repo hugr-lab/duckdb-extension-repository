@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
@@ -26,7 +27,7 @@ import (
 )
 
 // privateEnv is an env whose repository is served over TLS and takes a Bearer token, with a
-// token_file credential "sub" for acme at its prefix.
+// token_file credential "sub" at its prefix (spec 0053 phase 5b-6: a credential names no tenants).
 func privateEnv(t *testing.T, e storetest.Engine) (*env, string) {
 	t.Helper()
 	en := newEnv(t, e)
@@ -47,10 +48,9 @@ func privateEnv(t *testing.T, e storetest.Engine) (*env, string) {
 	en.up.Fetch = eg
 	tokenFile := filepath.Join(dir, "token")
 	creds, err := credential.New([]config.Credential{
-		{Name: "sub", Tenants: []string{"acme"}, Prefixes: []string{repo.srv.URL + "/"}, Kind: "token_file", TokenFile: tokenFile},
-		{Name: "beta-only", Tenants: []string{"beta"}, Prefixes: []string{repo.srv.URL + "/"}, Kind: "token_file", TokenFile: tokenFile},
-		{Name: "elsewhere", Tenants: []string{"acme"}, Prefixes: []string{"https://elsewhere.example/"}, Kind: "token_file", TokenFile: tokenFile},
-		{Name: "open", Tenants: []string{"acme"}, Prefixes: []string{repo.srv.URL + "/"}, Kind: "token_file", TokenFile: tokenFile, AllowPublic: true},
+		{Name: "sub", Prefixes: []string{repo.srv.URL + "/"}, Kind: "token_file", TokenFile: tokenFile},
+		{Name: "elsewhere", Prefixes: []string{"https://elsewhere.example/"}, Kind: "token_file", TokenFile: tokenFile},
+		{Name: "open", Prefixes: []string{repo.srv.URL + "/"}, Kind: "token_file", TokenFile: tokenFile, AllowPublic: true},
 	}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
@@ -71,9 +71,8 @@ func TestPrivateUpstream(t *testing.T) {
 			}
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 			sp := en.specOne(store.UpstreamEntry{Name: "tresor"})
-			// who may use a credential: refused alike, unknown or another's
+			// who may use a credential: refused alike, unknown or another prefix's
 			for name, mutate := range map[string]func(s *struct{ cred, kind, vis string }){
-				"another tenant's":  func(s *struct{ cred, kind, vis string }) { s.cred = "beta-only" },
 				"another prefix's":  func(s *struct{ cred, kind, vis string }) { s.cred = "elsewhere" },
 				"unknown":           func(s *struct{ cred, kind, vis string }) { s.cred = "nope" },
 				"public, not open":  func(s *struct{ cred, kind, vis string }) { s.cred, s.vis = "sub", store.Public },
@@ -86,21 +85,21 @@ func TestPrivateUpstream(t *testing.T) {
 				if c.kind != store.UpstreamRepo {
 					bad.Prefix, bad.Keys = "", nil
 				}
-				if _, err := en.up.Add(ctx, admin, "acme", bad); err == nil {
+				if _, err := en.add(bad); err == nil {
 					t.Errorf("%s: added", name)
 				} else if c.cred != "sub" && !strings.Contains(err.Error(), "is not one this upstream may use") {
 					t.Errorf("%s: %v", name, err)
 				}
 			}
 			sp.Credential = "sub"
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if u.Credential != "sub" || u.Visibility != store.Private {
 				t.Fatalf("a credentialed upstream is private: %+v", u)
 			}
-			if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", store.Public, "", 0); err == nil {
+			if _, err := en.up.Set(ctx, admin, "acme-repo", store.Public, "", 0); err == nil {
 				t.Fatal("made public without allow_public")
 			}
 			// the token goes with the files, and the release is private
@@ -130,7 +129,7 @@ func TestPrivateUpstream(t *testing.T) {
 				}
 			}
 			// the credential cleared: no token sent, the upstream answers 401
-			if _, err := en.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
+			if _, err := en.up.SetCredential(ctx, admin, "acme-repo", "", 0); err != nil {
 				t.Fatal(err)
 			}
 			before := len(en.repo.authorizations())
@@ -139,16 +138,16 @@ func TestPrivateUpstream(t *testing.T) {
 				t.Fatalf("a cleared credential sent %q", a)
 			}
 			// allow_public: a credential that allows public releases lets the upstream be public
-			if _, err := en.up.SetCredential(ctx, admin, "acme", "acme-repo", "open", 0); err != nil {
+			if _, err := en.up.SetCredential(ctx, admin, "acme-repo", "open", 0); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := en.up.Set(ctx, admin, "acme", "acme-repo", store.Public, "", 0); err != nil {
+			if _, err := en.up.Set(ctx, admin, "acme-repo", store.Public, "", 0); err != nil {
 				t.Fatalf("public with allow_public: %v", err)
 			}
-			if _, err := en.up.SetCredential(ctx, admin, "acme", "acme-repo", "sub", 0); err == nil {
+			if _, err := en.up.SetCredential(ctx, admin, "acme-repo", "sub", 0); err == nil {
 				t.Fatal("a public upstream took a credential that does not allow public releases")
 			}
-			evs, _ := en.st.ListEvents(ctx, u.TenantID, store.EventFilter{Kind: "upstream.change", Limit: 100})
+			evs, _ := en.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "upstream.change", Limit: 100})
 			n := 0
 			for _, e := range evs {
 				if strings.Contains(e.Data, `"change":"credential"`) {
@@ -209,13 +208,13 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential, sp.Visibility = "open", store.Public
-			if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := en.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			// the operator withdraws allow_public: intake brings private releases, whatever the
 			// upstream's visibility says
 			reg := en.up.Credentials
-			restricted, _ := credential.New([]config.Credential{{Name: "open", Tenants: []string{"acme"}, Prefixes: []string{en.repo.srv.URL + "/"},
+			restricted, _ := credential.New([]config.Credential{{Name: "open", Prefixes: []string{en.repo.srv.URL + "/"},
 				Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
 			en.up.Credentials = credential.Configured(restricted)
 			if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
@@ -229,7 +228,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPublic, 0); err == nil {
 				t.Fatal("a subscription's release made public")
 			}
-			en.rel.MayPublish = func(_ context.Context, _ *store.Tx, _, c string, _ time.Time) bool { return c == "open" }
+			en.rel.MayPublish = func(_ context.Context, _ *store.Tx, c string, _ time.Time) bool { return c == "open" }
 			if _, err := en.rel.Apply(ctx, admin, "acme", "prod", "tresor", rel.ID, release.SetPrivate, 0); err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +258,7 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			idp := &tokens{list: []string{"stale-a", "T-sub"}}
 			clock := time.Now()
 			var cmu sync.Mutex
-			cc, err := credential.New([]config.Credential{{Name: "open", Tenants: []string{"acme"}, Prefixes: []string{en.repo.srv.URL + "/"},
+			cc, err := credential.New([]config.Credential{{Name: "open", Prefixes: []string{en.repo.srv.URL + "/"},
 				Kind: "client_credentials", TokenURL: "https://idp.example/token", ClientID: "cid", ClientAuth: "secret", ClientSecretEnv: "KISTA_TEST_SECRET"}},
 				credential.Deps{Poster: func(config.Credential) (credential.Poster, error) { return idp, nil },
 					Now: func() time.Time { cmu.Lock(); defer cmu.Unlock(); return clock }})
@@ -291,11 +290,11 @@ func TestPrivateUpstreamRules(t *testing.T) {
 			cc["open"].Invalidate("T-sub")
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.2", "v2.0.0"), 3, "tresor_duckdb_cpp_init"))
 			before := en.cell(t, "tresor")
-			if _, err := en.up.Sync(ctx, admin, "acme", "acme-repo", false); err != nil {
+			if _, err := en.up.Sync(ctx, admin, "acme-repo", false); err != nil {
 				t.Fatal(err)
 			}
 			en.run.Once(ctx)
-			u, _ := en.up.Get(ctx, admin, "acme", "acme-repo")
+			u, _ := en.up.Get(ctx, admin, "acme-repo")
 			if !strings.Contains(u.LastRun, "the identity provider refuses kista's own client") {
 				t.Fatalf("the run: %s", u.LastRun)
 			}

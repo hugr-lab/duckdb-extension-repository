@@ -101,11 +101,9 @@ func TestMigrationServerLicences(t *testing.T) {
 	})
 }
 
-// Spec 0053 phase 5b-3 with two tenants on one licensed entry, an upstream's of the first (until
-// 5b-6 an upstream is a tenant's): the store's candidates of the entry are the tenant's own row first,
-// then the server row of its sources' entries (which of them is served is the service's: the first
-// that counts); the second tenant's candidates are its own row only, the server row of another
-// tenant's upstream none of its; the list (two reads by UNION ALL) and a name's read agree; the levels
+// Spec 0053 phase 5b-3 with two tenants on one licensed entry, an upstream's (phase 5b-6: the
+// server's): each tenant's candidates of the entry are its own row first, then the server row (which
+// of them is served is the service's: the first that counts); the list (two reads by UNION ALL) and a name's read agree; the levels
 // hold their writes apart (a second row per level, older per level); the reader of an upstream's
 // rows is by its entry; expiry lists both levels.
 func TestServerLicences(t *testing.T) {
@@ -118,7 +116,7 @@ func TestServerLicences(t *testing.T) {
 			}
 			return tx.CreateTenant(ctx, &beta)
 		})
-		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example", Mode: store.ModeMirror,
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example", Mode: store.ModeMirror,
 			Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", Platforms: []string{"linux_amd64"},
 			Entries: []store.UpstreamEntry{{Name: "tresor"}}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
@@ -181,8 +179,9 @@ func TestServerLicences(t *testing.T) {
 		if got := cands(acme.ID); !slices.Equal(got, []string{"server:relayed"}) || !slices.Equal(listed(acme.ID), got) {
 			t.Fatalf("acme's candidates: %v %v", got, listed(acme.ID))
 		}
-		if len(cands(beta.ID)) != 0 || len(listed(beta.ID)) != 0 {
-			t.Fatalf("beta's candidates hold another tenant's upstream's server row: %v %v", cands(beta.ID), listed(beta.ID))
+		// spec 0053 phase 5b-6: every server row is every tenant's candidate (an upstream is the server's)
+		if got := cands(beta.ID); !slices.Equal(got, []string{"server:relayed"}) || !slices.Equal(listed(beta.ID), got) {
+			t.Fatalf("beta's candidates: %v %v", got, listed(beta.ID))
 		}
 		// each tenant's own row of the entry, first among its candidates
 		_, err = put(row(acme.ID, "acme-own", 5), 0)
@@ -192,7 +191,7 @@ func TestServerLicences(t *testing.T) {
 		if got := cands(acme.ID); !slices.Equal(got, []string{"tenant:acme-own", "server:relayed"}) || !slices.Equal(listed(acme.ID), got) {
 			t.Fatalf("acme's candidates: %v %v", got, listed(acme.ID))
 		}
-		if got := cands(beta.ID); !slices.Equal(got, []string{"tenant:beta-own"}) || !slices.Equal(listed(beta.ID), got) {
+		if got := cands(beta.ID); !slices.Equal(got, []string{"tenant:beta-own", "server:relayed"}) || !slices.Equal(listed(beta.ID), got) {
 			t.Fatalf("beta's candidates: %v %v", got, listed(beta.ID))
 		}
 		// the levels apart: a second server row of the entry is a conflict, the server's replacement

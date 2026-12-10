@@ -117,7 +117,7 @@ func (p placing) removeTakingBack(t *testing.T, keyID string, since time.Time) [
 		t.Fatal(err)
 	}
 	must(t, func() error {
-		return p.st.InTenantTx(ctx, p.tenantID, []string{store.TenantUpstreamLock(p.tenantID), store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
+		return p.st.InTenantTx(ctx, p.tenantID, []string{store.PublisherAuthLock(p.tenantID)}, func(tx *store.Tx) error {
 			if _, err := tx.DeletePublisherKey(ctx, p.tenantID, keyID); err != nil {
 				return err
 			}

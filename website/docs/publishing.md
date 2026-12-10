@@ -106,9 +106,8 @@ What holds a name in a channel is the channel's **rule** for it
 ([A name's source in a channel](upstreams.md#a-names-source-in-a-channel)):
 
 - a channel serves each name from one source. The first rule written for a name names its source
-  (the tenant itself, `tenant:<tenant>`, another tenant's own source, or one of the tenant's
-  upstreams; another tenant's upstream once upstreams are the server's): a follow's, a placement by
-  hand's (`manual`), or an administrator's;
+  (the tenant itself, `tenant:<tenant>`, another tenant's own source, or an upstream, the
+  server's): a follow's, a placement by hand's (`manual`), or an administrator's;
 - a placement under a name whose rule names another source is refused (`409`, problem type
   `…/source`), whatever the caller's grants. An administrator of the channel switches the source to
   let it in;
@@ -327,8 +326,7 @@ DuckDB extensions only: another type is refused (`409`).
 Every build that arrives is a build of its source in the server's one
 [catalogue](upstreams.md#the-catalogue-and-a-channels-rules), which every tenant reads (spec 0053
 phase 5b-5). Placing releases a version of a name from a source in a channel: any tenant's own
-source, or one of the channel's tenant's upstreams (another tenant's upstream is `400` until
-upstreams are the server's); every build of the version the channel serves, all or none, signed
+source, or any upstream; every build of the version the channel serves, all or none, signed
 with the channel's key.
 
 ```text
@@ -368,8 +366,7 @@ curl --fail-with-body -sS -X POST \
   `…/source`). A build whose body a purge took is never placed again (until the same body brings it
   back), and a taken-back version is placed by no one (`409`, problem type `…/withdrawn`).
 - A removed source brings no new release: a placement of its build is `400` ("… was removed: it
-  brings no new release"), but for the channel's tenant's own removed upstream, whose leftovers its
-  administrators still place.
+  brings no new release"), in every channel; its releases already placed stay.
 - A placement by hand never waits for the channel's delay.
 - The version's builds that arrive later for another DuckDB version or platform the channel serves
   are placed by the placement pass: the channel holds the version, not its builds.

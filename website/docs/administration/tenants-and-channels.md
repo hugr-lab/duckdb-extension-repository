@@ -68,8 +68,9 @@ A server administrator limits how many channels a tenant's administrators can ma
 limit `channels`, a number up to its ceiling (1000), `0` (none at all) or `unlimited` (the ceiling).
 It is a tenant's one limit. Nothing bounds the bytes of a tenant's placed builds:
 [`catalogue.max_bytes`](../configuration.md#catalogue) bounds each source's backlog only (the
-stored bodies of its builds no release holds, and its entries' icons; spec 0053 phase 5b-1). A tenant's upstreams and publisher keys are bounded
-by their [ceilings](../configuration.md#limitsceilings) alone, the same for every tenant.
+stored bodies of its builds no release holds, and its entries' icons; spec 0053 phase 5b-1). A tenant's publisher keys are bounded
+by their [ceiling](../configuration.md#limitsceilings) alone, the same for every tenant; upstreams
+are the server's, bounded by `limits.ceilings.upstreams` on the server.
 
 ```bash
 ka tenant limits acme                  # what is set, in force and used
@@ -111,7 +112,7 @@ the first step of deleting a tenant.
 
 ### Deleting a tenant
 
-Deleting a tenant removes its channels, keys, releases, grants, issuers, publisher keys, upstreams,
+Deleting a tenant removes its channels, keys, releases, grants, issuers, publisher keys, licences,
 its visibility of other sources' documents and download statistics, and cannot be undone. The catalogue is the server's: what the
 tenant published that the catalogue keeps stays (below). It takes two steps:
 
@@ -139,9 +140,9 @@ ka tenant delete acme -confirm acme    # the name twice, so a pasted command can
   since the tenant's bodies then stay in storage until `ka blob gc -apply` runs.
 
 From the moment of the delete the tenant is **closed**: DuckDB routes and every API route answer
-`404` exactly as for a tenant that never existed, every change is refused, and its upstreams and
-re-signing stop. Its **sources** (the tenant's own, `tenant:<tenant>`, and each of its upstreams')
-are removed at that moment: nothing arrives from them any more; a publication or a fetch in flight
+`404` exactly as for a tenant that never existed, every change is refused, and its re-signing
+stops. Its **source** (the tenant's own, `tenant:<tenant>`) is removed at that moment: nothing
+arrives from it any more; the upstreams are the server's and keep running for the other tenants; a publication or a fetch in flight
 gets the closed tenant's answer. Other tenants' follows of its own source, and their decisions of
 it, go then too (spec 0053 phase 5b-5), each follower told with a `follow.clear` event ("its tenant
 was deleted") and the channels that followed it or whose rules name it read again; the versions
@@ -152,11 +153,11 @@ one keeps working, and is renewed where that tenant still releases a build of it
 (`GET /api/v1/tenants/{t}`, `ka tenant show`) and its events (`ka events list acme`). Its state
 shows as `deleting`.
 
-**The reaper.** Two hours after the delete (the settle period, so uploads and upstream fetches that
+**The reaper.** Two hours after the delete (the settle period, so publications and fetches that
 started before it are done), `kista serve` removes the tenant's rows in small batches in the
 background, one replica at a time. The catalogue is the server's, not the tenant's: the reaper
 removes the tenant's channels and their releases, never a build, its licence keys, an entry's
-metadata or a source's row. A pass that fails or is interrupted is resumed later (after 1
+metadata, a source's row, an upstream or a bundle's upload or import. A pass that fails or is interrupted is resumed later (after 1
 minute, doubling up to 1 hour). When nothing is left it writes the **tombstone**: the tenant's row
 stays with its id, name and dates, its display name is cleared, and its state shows
 as `deleted`. A replica reaps only while the database's schema is exactly its own version.
@@ -181,11 +182,9 @@ for maintenance.
 | Assigned audiences | `tenant_audiences` | forever: another tenant cannot take them and accept tokens minted for this one |
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |
 | The tenant's events (actor names, reduced client addresses) | `events`, and every configured sink | `events.retention` in the database (sinks keep them as long as they keep anything) |
-| The tenant's sources: its own and its upstreams' | `sources` | forever, marked removed since the delete |
+| The tenant's own source | `sources` | forever, marked removed since the delete |
 | What its own source published: every build of it, taken back or not, released or not, with their bodies and licence keys; its take-backs; its entries' metadata and icons; the documents about its builds (spec 0053 phase 5b-2), the server's too; the identifiers they record (`created_by`, `provenance`, `set_by`, a document's `attached_by`, a take-back's `taken_by` and reason) | `builds`, `build_license_keys`, `taken_back`, `entry_meta`, `attachments`, blob storage | kept: they are the catalogue's, not the tenant's; another tenant's channel that took one keeps its release (spec 0053 phase 5b-5), its licence keys counting there as before, and nothing more arrives from the source (other tenants' follows of it go when the deletion starts). A server administrator purges a build (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`: its body goes, its row stays a tombstone) and takes back its versions; the server's other catalogue routes come with spec 0053's phase 5c |
-| Its upstreams' builds | `builds`, `build_license_keys` | its upstreams are removed with it, so the catalogue keeps none of their builds once no release holds them (the tenant's own releases are reaped): the collector takes each a `gc.grace` after the trim |
 | Bodies | blob storage | a kept build's body stays; another is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
-| Documents of its upstreams' builds | `attachments`, blob storage, `attachments/` | they go with the last build of their body (the collector) |
 | Objects in versioned or object-locked buckets | the bucket | as the bucket's own policy says |
 | Key material | the key sources (Vault, Key Vault, a key file) | until the operator retires it; kista only signs with it |
 | Backups | the operator's database and blob backups | their own retention |
@@ -275,9 +274,12 @@ is at most one follow, of a `duckdb-core` upstream (spec 0053): the public upstr
 mirror or a bundle-mode upstream, named at its creation (`channel create <tenant>/<channel> -kind
 passthrough -upstream <name>`, or `"upstream"` in `POST …/channels`; spec 0053 phase 4c), or by
 the bootstrap's `upstreams[].channel`, is its follow, and it has no delay. Another follow,
-removing its follow, or a rule naming another source are refused. Removing the upstream proceeds,
-and the channel then follows nothing and serves nothing (the event `follow.clear` in the tenant
-says so). A passthrough channel with no follow (none chosen at its creation, or its upstream
+removing its follow, or a rule naming another source are refused. The upstream is the server's: a
+server administrator's change that leaves it unfit (private, lazy) proceeds, the channel keeps its
+follow and serves and takes nothing until the upstream fits again, when the placement pass places
+what arrived meanwhile with the upstream's visibility then (the events `follow.unfit` and
+`follow.fit` in the tenant say so); removing the upstream proceeds, and the channel then follows
+nothing and serves nothing (`follow.clear`). A passthrough channel with no follow (none chosen at its creation, or its upstream
 removed) follows a fit `duckdb-core` upstream (`channel follow <tenant>/<channel> upstream:<name>`,
 `PUT …/follows/{source}` or its Sources tab; a tenant administrator's: spec 0053 phase 4c). A rule
 naming the removed upstream counts as none: the follow takes each name once its new upstream brings
@@ -414,7 +416,7 @@ ka grant list acme
 | `admin` on the tenant | issuers, grants, channels, and everything inside the tenant: its publisher keys and an upload by hand (while `publishers.tenant_keys` is on), taking back its own source's versions (a server administrator lifts a take-back), purging its builds |
 | `admin` with `-channel prod` | that channel's DuckDB versions, keys (activate, retire) and releases |
 | `admin` with `-extension x` (optionally `-channel`) | that extension's releases |
-| `audit` on the tenant | nothing: it reads the tenant's events and statistics, and its issuers, audiences, grants, extension groups, publisher keys, and upstreams, with the administrators' answers (spec 0040) |
+| `audit` on the tenant | nothing: it reads the tenant's events and statistics, and its issuers, audiences, grants, extension groups and publisher keys, with the administrators' answers (spec 0040) |
 
 Rules:
 
@@ -442,4 +444,4 @@ ka grant add acme -principal 'group:corp|kista-admins' -verb admin
 
 Then DuckDB clients use `https://<host>/acme/prod` as described in
 [Using kista from DuckDB](../duckdb.md), and the passthrough channel is fed by a `duckdb-core`
-upstream ([Upstreams](../upstreams.md)).
+upstream of the server's that it follows ([Upstreams](../upstreams.md)).

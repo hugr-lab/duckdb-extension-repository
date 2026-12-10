@@ -49,12 +49,13 @@ type Ingested struct {
 // Ingest takes a spooled upstream file into the catalogue as the upstream's build (spec
 // 0053 phase 4b: an upstream fills the catalogue; channels take its builds by their rules and
 // follows, PlaceArrivals): the signature with the upstream's keys, the footer against the cell, the
-// version filter, spec 0008's file checks, the tenant's block and the upstream's, the source's
-// take-backs (store.ErrWithdrawn), then the source's slot (another body of the version is a
-// conflict: a version is immutable within its source) and room, and the build lands, kept in the
-// catalogue, with its arrival event (catalogue.arrival, with the upstream's facts). The same body
-// again is the build as it is (Existed), kept again. The caller has authorized the run.
-func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp *blob.Spool, in Ingest) (Ingested, error) {
+// version filter, spec 0008's file checks, the source's take-backs (store.ErrWithdrawn), then the
+// source's slot (another body of the version is a conflict: a version is immutable within its
+// source) and room, and the build lands, kept in the catalogue, with its arrival event
+// (catalogue.arrival, with the upstream's facts) at the server (spec 0053 phase 5b-6: the intake
+// names no tenant and consults no tenant's block; a block acts at placement and serving). The same
+// body again is the build as it is (Existed), kept again. The caller has authorized the run.
+func (s *Service) Ingest(ctx context.Context, a authz.Actor, sp *blob.Spool, in Ingest) (Ingested, error) {
 	f := sp.File()
 	key, ok := extfile.Verify(f.Hash, f.Signature, in.Keys)
 	if !ok {
@@ -80,13 +81,7 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 		return res, err
 	}
 	b.Checked = true
-	if blocked, err := s.Store.Blocked(ctx, t.ID, b.BodyHash); err != nil || blocked {
-		if err == nil {
-			err = ErrBlocked
-		}
-		return res, err
-	}
-	it := item{b: b, tenant: t.ID, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID)}
+	it := item{b: b, visibility: in.Visibility, origin: store.OriginUpstream, originSignature: f.Signature, source: store.UpstreamSource(in.UpstreamID)}
 	it.b.Source = it.source
 	// spec 0053 phase 5b-1: no build of a version taken back from the source arrives again, refused
 	// before its slot, its room (an eviction) or its body is stored, a dry run's too, as
@@ -103,7 +98,7 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 		it.keys, it.keyKind, it.keySources = licenseKeys(f), store.KeySourceUpstream, []string{in.KeySource}
 	}
 	existed, err := s.intake(ctx, sp, &it, f.BodySize, false, in.DryRun, func(tx *store.Tx, bb store.Build) error {
-		return upstreamArrival(ctx, tx, a, t.ID, in, key, bb)
+		return upstreamArrival(ctx, tx, a, in, key, bb)
 	})
 	if err != nil {
 		return res, err
@@ -118,8 +113,8 @@ func (s *Service) Ingest(ctx context.Context, a authz.Actor, t store.Tenant, sp 
 // upstreamArrival writes catalogue.arrival for an upstream's build that landed in the catalogue
 // (spec 0053 phase 4b), with the upstream's facts: its name, the file's url, the key that verified
 // (upstream_key: an event's key is a publisher key's id, spec 0053 phase 5a-3), what made the fetch,
-// and a bundle import's manifest id.
-func upstreamArrival(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID string, in Ingest, key string, bb store.Build) error {
+// and a bundle import's manifest id. It is the server's (spec 0053 phase 5b-6).
+func upstreamArrival(ctx context.Context, tx *store.Tx, a authz.Actor, in Ingest, key string, bb store.Build) error {
 	f := map[string]any{"build": bb.ID, "name": bb.Name, "version": bb.PackageVersion, "platform": bb.Platform,
 		"slot": bb.Slot(), "body_hash": bb.BodyHash, "source": store.SourceUpstreamPrefix + in.Upstream, "visibility": bb.Visibility,
 		"upstream": in.Upstream, "url": in.URL, "upstream_key": key}
@@ -130,5 +125,5 @@ func upstreamArrival(ctx context.Context, tx *store.Tx, a authz.Actor, tenantID 
 		f["trigger"] = in.Trigger
 	}
 	typedEvent(f, bb.PackageType)
-	return tx.Event(ctx, tenantID, a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
+	return tx.Event(ctx, "", a.String(), "catalogue.arrival", "ext:"+bb.Name, f)
 }

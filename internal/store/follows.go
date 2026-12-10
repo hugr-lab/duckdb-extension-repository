@@ -84,9 +84,15 @@ func (t *Tx) RecheckFollows(ctx context.Context, channelID string) error {
 	return err
 }
 
-// Followers lists the channels that follow a source.
-func (t *Tx) Followers(ctx context.Context, source string) ([]Channel, error) {
-	rows, err := t.query(ctx, "SELECT channel_id FROM channel_follows WHERE source = ? ORDER BY channel_id", source)
+// Followers lists the channels that follow a source, of any tenant; live, of the tenants whose
+// deletion has not started only (spec 0053 phase 5b-6: what an upstream's change tells).
+func (t *Tx) Followers(ctx context.Context, source string, live ...bool) ([]Channel, error) {
+	q := "SELECT channel_id FROM channel_follows WHERE source = ? ORDER BY channel_id"
+	if len(live) > 0 && live[0] {
+		q = `SELECT f.channel_id FROM channel_follows f JOIN channels c ON c.id = f.channel_id JOIN tenants tn ON tn.id = c.tenant_id
+WHERE f.source = ? AND tn.deleting_at IS NULL ORDER BY f.channel_id`
+	}
+	rows, err := t.query(ctx, q, source)
 	if err != nil {
 		return nil, err
 	}
@@ -114,21 +120,30 @@ func (t *Tx) Followers(ctx context.Context, source string) ([]Channel, error) {
 	return out, nil
 }
 
-// SourceChannels lists, by id, the channels of an active tenant that take a source's names (spec 0053
-// phase 4b: what arrives from it is placed at once): those that follow the source, and those with a
-// rule of one of names that names it.
-func (t *Tx) SourceChannels(ctx context.Context, tenantID, source string, names []string) ([]string, error) {
+// SourceChannels lists, by id, the channels of active tenants that place a source's names at once
+// when they arrive (spec 0053 phase 4b; phase 5b-6, P22): those that follow the source, and those
+// with a rule of one of names that names it, narrowed to the arrival's: a tenant's own source's, its
+// tenant's channels (a publication; another tenant's are the placement pass's); an upstream's, the
+// passthrough channels that follow it and, for a lazy fetch, the asking channel (only; "" for none),
+// every other channel being the placement pass's, which skips suspended and deleting tenants.
+func (t *Tx) SourceChannels(ctx context.Context, source string, names []string, only string) ([]string, error) {
 	want := map[string]bool{}
 	for _, n := range names {
 		want[n] = true
 	}
 	seen := map[string]bool{}
 	var out []string
-	of, args := namesIn("cs.name", names, []any{tenantID, source, tenantID, source}) // past MaxNamesIn: filtered below
+	// which channels: the source's tenant's, or (an upstream) the asking one and, for a follow, a
+	// passthrough one
+	follow, rule, by := "c.tenant_id = ?", "c.tenant_id = ?", []any{SourceTenant(source)}
+	if by[0] == "" {
+		follow, rule, by = "(c.kind = 'passthrough' OR c.id = ?)", "c.id = ?", []any{only}
+	}
+	of, args := namesIn("cs.name", names, append(append(append([]any{source}, by...), source), by...)) // past MaxNamesIn: filtered below
 	rows, err := t.query(ctx, `SELECT f.channel_id, '' FROM channel_follows f JOIN channels c ON c.id = f.channel_id
-JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND f.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL
+JOIN tenants tn ON tn.id = c.tenant_id WHERE f.source = ? AND `+follow+` AND tn.state = 'active' AND tn.deleting_at IS NULL
 UNION ALL SELECT cs.channel_id, cs.name FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
-JOIN tenants tn ON tn.id = c.tenant_id WHERE c.tenant_id = ? AND cs.source = ? AND tn.state = 'active' AND tn.deleting_at IS NULL`+of,
+JOIN tenants tn ON tn.id = c.tenant_id WHERE cs.source = ? AND `+rule+` AND tn.state = 'active' AND tn.deleting_at IS NULL`+of,
 		args...)
 	if err != nil {
 		return nil, err
@@ -218,15 +233,24 @@ type DueFollow struct {
 // pass should look at: every one (sweep), or those whose source has a build made since the pass last looked, or made
 // due (spec 0053: due_at, a DuckDB version or a C API maximum added to the channel, the mode
 // changed).
-func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error) {
+func (s *Store) DueFollows(ctx context.Context, sweep bool, sources ...string) ([]DueFollow, error) {
 	q := `SELECT c.tenant_id, f.channel_id, f.source, c.package_type, f.checked_at FROM channel_follows f JOIN channels c ON c.id = f.channel_id
 JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
+		// a build since the last look (which records its start less the skew a late commit needs) the
+		// channel serves and has no release of: once placed, or one the channel cannot serve, a follow
+		// is not looked at again for it, so a pass with nothing new looks at nothing (spec 0053 phase
+		// 5b-6, the coordinator's reviews)
 		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
-	AND b.source = f.source AND b.purged_at IS NULL AND (f.checked_at IS NULL OR b.created_at > f.checked_at)))`
+	AND b.source = f.source AND b.purged_at IS NULL AND (f.checked_at IS NULL OR b.created_at > f.checked_at)
+	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = f.channel_id)
+	AND ` + servable("f.channel_id") + `))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
+	// a kicked pass: the arriving sources' follows only (spec 0053 phase 5b-6, the coordinator's review)
+	of, args := namesIn("f.source", sources, args)
+	q += of
 	var out []DueFollow
 	// a channel's follows in the order they were set: the first set takes a free name (spec 0053's
 	// precedence), so the pass looks at them in that order
@@ -241,6 +265,28 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') A
 		return nil
 	})
 	return out, err
+}
+
+// LookAgain makes a channel's follow of a source and its rules naming the source looked at afresh by
+// the next pass, every build of the source (spec 0053 phase 5b-6, P25, the coordinator's review: a
+// passthrough channel's upstream fits it again, and what arrived while it did not is placed then).
+func (t *Tx) LookAgain(ctx context.Context, channelID, source string) error {
+	if _, err := t.exec(ctx, "UPDATE channel_follows SET checked_at = NULL WHERE channel_id = ? AND source = ?", channelID, source); err != nil {
+		return err
+	}
+	_, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL WHERE channel_id = ? AND source = ?", channelID, source)
+	return err
+}
+
+// servable holds for a build (b) a channel (an expression naming its id) can serve: an exact build
+// of a DuckDB version the channel serves, or a C API build some version it serves accepts (a version
+// whose C API rows are not recorded, its legacy column only, is taken as accepting: the look decides).
+func servable(channel string) string {
+	return `(b.abi <> 'c_struct' AND EXISTS (SELECT 1 FROM channel_duckdb_versions cv JOIN duckdb_versions v ON v.id = cv.duckdb_version_id
+	WHERE cv.channel_id = ` + channel + ` AND v.name = b.duckdb_version)
+OR b.abi = 'c_struct' AND EXISTS (SELECT 1 FROM channel_duckdb_versions cv LEFT JOIN duckdb_version_c_apis a ON a.duckdb_version_id = cv.duckdb_version_id
+	WHERE cv.channel_id = ` + channel + ` AND (a.major IS NULL OR a.major = b.c_api_major
+	AND (b.c_api_minor < a.max_minor OR b.c_api_minor = a.max_minor AND b.c_api_patch <= a.max_patch))))`
 }
 
 // FollowLook records the placement pass's look at a follow, begun at start: when (builds made after

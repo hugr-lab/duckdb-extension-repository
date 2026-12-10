@@ -23,10 +23,10 @@ import (
 // credential: the row allows nothing of it.
 func TestNoAdoption(t *testing.T) {
 	rows(t, func(t *testing.T, en *tenv) {
-		en.upstream(t, en.other.ID, "theirs", "enterest")
-		en.upstream(t, en.acme.ID, "ours", "enterest")
+		en.upstream(t, "theirs", "enterest")
+		en.upstream(t, "ours", "enterest")
 		_, err := en.svc.Add(ctx, osAdmin, spec("enterest"))
-		if !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "acme/ours, other/theirs name enterest already") {
+		if !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "ours, theirs name enterest already") {
 			t.Fatalf("a row an upstream would adopt: %v", err)
 		}
 		if _, err := en.st.GetCredential(ctx, "enterest"); !errors.Is(err, store.ErrNotFound) {
@@ -40,10 +40,10 @@ func TestNoAdoption(t *testing.T) {
 		sp := spec("enterest")
 		sp.AllowPublic = true
 		en.add(t, sp)
-		if en.res.MayPublish(ctx, nil, "acme", "enterest", before) {
+		if en.res.MayPublish(ctx, nil, "enterest", before) {
 			t.Fatal("a build that arrived before the row is publishable through it")
 		}
-		if !en.res.MayPublish(ctx, nil, "acme", "enterest", en.now()) || !en.res.MayPublish(ctx, nil, "acme", "enterest", time.Time{}) {
+		if !en.res.MayPublish(ctx, nil, "enterest", en.now()) || !en.res.MayPublish(ctx, nil, "enterest", time.Time{}) {
 			t.Fatal("the row's own builds")
 		}
 	})

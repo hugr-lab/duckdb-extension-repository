@@ -110,7 +110,7 @@ func TestLicenseRelay(t *testing.T) {
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signedWith(t, en.key, cpp("1.0", "v2.0.0"), lic.block, "tresor_duckdb_cpp_init"))
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "sub"
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -165,7 +165,7 @@ func TestLicenseRelay(t *testing.T) {
 			if a := en.repo.authorizations(); a[len(a)-1] != "Bearer T-sub" {
 				t.Fatalf("the relay's Authorization: %q", a[len(a)-1])
 			}
-			// spec 0053 phase 5b-3: a server row, which the upstream's tenant serves
+			// spec 0053 phase 5b-3: a server row, which every tenant whose channel follows the upstream serves
 			l, ok := stored()
 			if !ok || l.Source() != store.LicenseUpstream || l.Upstream() != u.ID || l.Visibility != store.Private || l.Plan != "pro" ||
 				l.TenantID != "" || l.Level() != store.LevelServer {
@@ -298,8 +298,25 @@ func TestLicenseRelay(t *testing.T) {
 			}
 			en.answer(t, longer)
 
+			// the relay is the server's (spec 0053 phase 5b-6, the coordinator's review): a tenant's
+			// administrator or principal neither requests a run nor reads the last one, nothing requested
+			for _, who := range []authz.Actor{{Kind: authz.ActorPrincipal, ID: "acme-admin", Tenant: "acme"},
+				{Kind: authz.ActorPrincipal, ID: "acme/dev", Tenant: "acme"}} {
+				if err := svc.Sync(ctx, who, u.Name); !errors.Is(err, authz.ErrDenied) {
+					t.Fatalf("%s requests the relay: %v", who.ID, err)
+				}
+				if _, _, err := svc.LastSync(ctx, who, u.Name); !errors.Is(err, authz.ErrDenied) {
+					t.Fatalf("%s reads the relay's last run: %v", who.ID, err)
+				}
+			}
+			if due() {
+				t.Fatal("a refused request made the relay due")
+			}
+			if at, _, err := svc.LastSync(ctx, admin, u.Name); err != nil || at.IsZero() {
+				t.Fatalf("the server reads the relay's last run: %v %v", at, err)
+			}
 			// a requested run is due again; a paused upstream is not
-			if err := svc.Sync(ctx, admin, "acme", u.Name); err != nil {
+			if err := svc.Sync(ctx, admin, u.Name); err != nil {
 				t.Fatal(err)
 			}
 			if !due() {
@@ -323,33 +340,34 @@ func TestLicenseRelay(t *testing.T) {
 				t.Fatalf("after the mirror's copy was yanked, the promoted one supplies it: %+v", res)
 			}
 
-			// a suspended tenant's relay is not due
+			// the relay is the server's (spec 0053 phase 5b-6): a follower suspended does not stop it
 			if _, err := en.ten.SetTenantState(ctx, admin, "acme", store.TenantSuspended, 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := svc.Sync(ctx, admin, "acme", u.Name); err != nil {
+			if err := svc.Sync(ctx, admin, u.Name); err != nil {
 				t.Fatal(err)
 			}
-			if due() {
-				t.Fatal("a suspended tenant's relay is due")
+			if !due() {
+				t.Fatal("the relay is not due, its follower's tenant suspended")
 			}
+			run()
 			if _, err := en.ten.SetTenantState(ctx, admin, "acme", store.TenantActive, 0); err != nil {
 				t.Fatal(err)
 			}
 			// a paused upstream takes no request
-			if _, err := en.up.Set(ctx, admin, "acme", u.Name, "", store.UpstreamPaused, 0); err != nil {
+			if _, err := en.up.Set(ctx, admin, u.Name, "", store.UpstreamPaused, 0); err != nil {
 				t.Fatal(err)
 			}
-			if err := svc.Sync(ctx, admin, "acme", u.Name); !errors.Is(err, licenses.ErrPaused) {
+			if err := svc.Sync(ctx, admin, u.Name); !errors.Is(err, licenses.ErrPaused) {
 				t.Fatalf("a paused upstream's sync: %v", err)
 			}
-			if _, err := en.up.Set(ctx, admin, "acme", u.Name, "", store.UpstreamActive, 0); err != nil {
+			if _, err := en.up.Set(ctx, admin, u.Name, "", store.UpstreamActive, 0); err != nil {
 				t.Fatal(err)
 			}
 
 			// removing the upstream keeps what it relayed (spec 0053 phase 5b-3: removing a source keeps
 			// its licences): a server row bound to its id, served nowhere, removable by the server
-			if err := en.up.Remove(ctx, admin, "acme", u.Name, 0); err != nil {
+			if err := en.up.Remove(ctx, admin, u.Name, 0); err != nil {
 				t.Fatal(err)
 			}
 			if l, ok := stored(); !ok || l.Level() != store.LevelServer || l.Entry != store.UpstreamSource(u.ID) {
@@ -387,7 +405,7 @@ func TestLicenseRelay(t *testing.T) {
 			}
 
 			// an upstream added again under the same name supplies nothing it did not bring
-			if u, err = en.up.Add(ctx, admin, "acme", sp); err != nil {
+			if u, err = en.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			en.answer(t, lic.sign("tresor", "pro", now, now+30*day))
@@ -479,7 +497,7 @@ func TestServerRowExpiry(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			en := newEnv(t, e)
-			u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+			u, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -573,7 +591,7 @@ func TestServedChoice(t *testing.T) {
 			t.Fatal(err)
 		}
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signedWith(t, en.key, cpp("1.0", "v2.0.0"), block, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}

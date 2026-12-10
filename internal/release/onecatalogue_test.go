@@ -36,24 +36,20 @@ func (p placing) buildVisibility(t *testing.T, source, name, version string) str
 func TestPublicRule(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
-		prod, err := en.st.GetChannel(ctx, "acme", "prod")
-		if err != nil {
-			t.Fatal(err)
-		}
 		// an upstream's private build (a private mirror's), placed into prod: private, as its build
-		u := store.Upstream{TenantID: prod.TenantID, Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
+		u := store.Upstream{Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
 			Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Private, State: store.UpstreamActive,
 			CreatedBy: "os:1:t"}
 		b := store.Build{Source: store.UpstreamSource(u.ID), Name: "json", PackageVersion: "1.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("c", 64), Origin: store.OriginUpstream, Visibility: store.Private,
-			Checked: true, CreatedBy: "system:upstream:acme/theirs", Provenance: `{"credential":"open"}`}
+			Checked: true, CreatedBy: "system:upstream:theirs", Provenance: `{"credential":"open"}`}
 		must(t, func() error {
 			return en.st.InTx(ctx, "", func(tx *store.Tx) error {
 				if err := tx.InsertUpstream(ctx, &u); err != nil {
 					return err
 				}
 				b.Source = store.UpstreamSource(u.ID)
-				return tx.FindOrInsertBuild(ctx, u.TenantID, &b)
+				return tx.FindOrInsertBuild(ctx, "", &b) // an upstream's intake names no tenant
 			})
 		})
 		rs, _, err := p.rel.Place(ctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "upstream:theirs", Version: "1.0"})
@@ -61,7 +57,7 @@ func TestPublicRule(t *testing.T) {
 			t.Fatalf("an upstream's private build placed: %+v %v", rs, err)
 		}
 		// its credential allows public releases: a ceiling only, the upstream is private
-		p.rel.MayPublish = func(_ context.Context, _ *store.Tx, _, c string, _ time.Time) bool { return c == "open" }
+		p.rel.MayPublish = func(_ context.Context, _ *store.Tx, c string, _ time.Time) bool { return c == "open" }
 		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) ||
 			!strings.Contains(err.Error(), "private") {
 			t.Fatalf("a private upstream's build released public: %v", err)
@@ -74,7 +70,7 @@ func TestPublicRule(t *testing.T) {
 		if _, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); !errors.Is(err, release.ErrState) {
 			t.Fatalf("a public upstream's release past its credential: %v", err)
 		}
-		p.rel.MayPublish = func(_ context.Context, _ *store.Tx, _, c string, _ time.Time) bool { return c == "open" }
+		p.rel.MayPublish = func(_ context.Context, _ *store.Tx, c string, _ time.Time) bool { return c == "open" }
 		if r, err := p.rel.Apply(ctx, admin, "acme", "prod", "json", rs[0].ID, release.SetPublic, 0); err != nil || r.Visibility != store.Public {
 			t.Fatalf("the upstream made public later: %+v %v", r, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -16,7 +17,7 @@ func (en *env) fillCatalogue(t *testing.T, u store.Upstream, n int64) {
 	t.Helper()
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			return tx.PutEntryMeta(ctx, u.TenantID, store.EntryMeta{PackageType: "duckdb_extension", Source: store.UpstreamSource(u.ID),
+			return tx.PutEntryMeta(ctx, "", store.EntryMeta{PackageType: "duckdb_extension", Source: store.UpstreamSource(u.ID),
 				Name: "filler", IconSHA256: strings.Repeat("e", 64), IconWidth: 64, IconHeight: 64, IconBytes: n, SetBy: "os:1:t", SetAt: time.Now()})
 		})
 	})
@@ -58,7 +59,7 @@ func TestRunAtFullCatalogueStart(t *testing.T) {
 		en.repo.put("v2.0.0", "linux_amd64", "pg", signed(t, en.key, cpp("1.0", "v2.0.0"), 4, "pg_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "bad", signed(t, nil, cpp("1.0", "v2.0.0"), 6, "bad_duckdb_cpp_init")) // unsigned: rejected
 		en.repo.put("v2.0.0", "linux_amd64", "cf", signed(t, en.key, cpp("1.0", "v2.0.0"), 7, "cf_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"},
+		u, err := en.add(en.specOne(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"},
 			store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"}, store.UpstreamEntry{Name: "bad"}, store.UpstreamEntry{Name: "cf"}))
 		if err != nil {
 			t.Fatal(err)
@@ -108,7 +109,7 @@ func TestRunAtFullCatalogueStart(t *testing.T) {
 		if rs := en.releases(t, "tresor"); len(rs) != 1 || rs[0].State != store.ReleaseYanked {
 			t.Fatalf("the yank: %+v", rs)
 		}
-		if rejected, failed := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 2 || failed != 0 { // bad's and cf's, before it was full
+		if rejected, failed := en.runEvents(t, audit.ServerTenant, "upstream.rejected", "failed"); rejected != 2 || failed != 0 { // bad's and cf's, before it was full
 			t.Fatalf("events: %d rejected, %d failed runs", rejected, failed)
 		}
 		en.rel.MaxBytes = 1 << 40
@@ -129,14 +130,13 @@ func TestRunMeetsFullCatalogue(t *testing.T) {
 		en.up.Config.Interval = time.Hour
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		sp := en.specOne(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "geo"}, store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "pg"})
-		sp.FollowIn = ""
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
 		tresor := en.cell(t, "tresor")
-		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID)) // tresor 1.0's body
+		used, err := en.st.SourceUsage(ctx, store.UpstreamSource(u.ID)) // tresor 1.0's body
 		if err != nil || used == 0 || tresor.BodyHash == "" {
 			t.Fatalf("the backlog: %d %v, tresor %+v", used, err, tresor)
 		}
@@ -167,10 +167,10 @@ func TestRunMeetsFullCatalogue(t *testing.T) {
 		if c := en.cell(t, "tresor"); c.Outcome != store.CellFailed || c.BodyHash != tresor.BodyHash || c.ETag != tresor.ETag {
 			t.Fatalf("tresor's record: %+v, held %+v", c, tresor)
 		}
-		if rejected, failed := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 0 || failed != 1 {
+		if rejected, failed := en.runEvents(t, audit.ServerTenant, "upstream.rejected", "failed"); rejected != 0 || failed != 1 {
 			t.Fatalf("events: %d rejected, %d failed runs", rejected, failed)
 		}
-		cur, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+		cur, err := en.up.Get(ctx, admin, "acme-repo")
 		if err != nil || cur.NextRunAt.Before(start.Add(50*time.Minute)) {
 			t.Fatalf("the next run (not an interrupted one's): %v %v", cur.NextRunAt, err)
 		}
@@ -185,7 +185,7 @@ func TestRunAtLimitKeepsBodies(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		path := cellPath("v2.0.0", "linux_amd64", "acl")
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "acl"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "acl"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,7 +206,7 @@ func TestRunAtLimitKeepsBodies(t *testing.T) {
 		if landed.BodyHash == "" || landed.ETag != "" {
 			t.Fatalf("a landed cell without an ETag: %+v", landed)
 		}
-		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID))
+		used, err := en.st.SourceUsage(ctx, store.UpstreamSource(u.ID))
 		if err != nil || used == 0 {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}
@@ -242,18 +242,17 @@ func TestRunAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "acl"})
-		sp.FollowIn = "" // placed nowhere
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "") // placed nowhere
 		if err != nil {
 			t.Fatal(err)
 		}
-		en.sync(t, false)
+		en.syncAlone(t, false)
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 {
+		if r := en.syncAlone(t, false); r.Counts[store.CellLanded] != 1 {
 			t.Fatalf("2.0 landed: %+v", r)
 		}
 		landed := en.cell(t, "acl")
-		used, err := en.st.SourceUsage(ctx, u.TenantID, store.UpstreamSource(u.ID))
+		used, err := en.st.SourceUsage(ctx, store.UpstreamSource(u.ID))
 		if err != nil || used == 0 {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}
@@ -261,7 +260,7 @@ func TestRunAtFullCatalogue(t *testing.T) {
 		// is not left
 		en.rel.MaxBytes = used*3/2 - 1
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("3.0", "v2.0.0"), 3, "acl_duckdb_cpp_init"))
-		r := en.sync(t, false)
+		r := en.syncAlone(t, false)
 		if r.Counts[store.CellFailed] != 1 || !strings.Contains(r.Error, "the run failed") {
 			t.Fatalf("the run: %+v", r)
 		}
@@ -270,7 +269,7 @@ func TestRunAtFullCatalogue(t *testing.T) {
 			strings.Contains(c.Detail, "yank") {
 			t.Fatalf("the cell: %+v", c)
 		}
-		if rejected, _ := en.runEvents(t, u.TenantID, "upstream.rejected", "failed"); rejected != 0 {
+		if rejected, _ := en.runEvents(t, audit.ServerTenant, "upstream.rejected", "failed"); rejected != 0 {
 			t.Fatalf("%d upstream.rejected events", rejected)
 		}
 		// the trim lets 1.0 go (keep 1: 2.0, its cell's, is the newest); the intake evicts it and 3.0
@@ -280,7 +279,7 @@ func TestRunAtFullCatalogue(t *testing.T) {
 			t.Fatalf("trimmed: %d %v", n, err)
 		}
 		evicted := release.Evictions()
-		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" {
+		if r := en.syncAlone(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" {
 			t.Fatalf("with room: %+v", r)
 		}
 		if n, err := store.CountRaw(ctx, en.st, "builds", "source = ? AND package_version = '1.0'", store.UpstreamSource(u.ID)); err != nil || n != 0 {
@@ -291,13 +290,13 @@ func TestRunAtFullCatalogue(t *testing.T) {
 		}
 		// 2.0 and 3.0 fill it again: 4.0 is refused, until 2.0's release takes it out of the backlog
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("4.0", "v2.0.0"), 4, "acl_duckdb_cpp_init"))
-		if r := en.sync(t, false); r.Counts[store.CellFailed] != 1 {
+		if r := en.syncAlone(t, false); r.Counts[store.CellFailed] != 1 {
 			t.Fatalf("4.0 at the bound: %+v", r)
 		}
 		if _, _, err := en.rel.Place(ctx, admin, "acme", "prod", "acl", release.PlaceOptions{Source: "upstream:" + u.Name, Version: "2.0"}); err != nil {
 			t.Fatal(err)
 		}
-		if r := en.sync(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" || release.Evictions() != evicted+1 {
+		if r := en.syncAlone(t, false); r.Counts[store.CellLanded] != 1 || r.Error != "" || release.Evictions() != evicted+1 {
 			t.Fatalf("4.0 after 2.0's release: %+v", r)
 		}
 	})
@@ -309,10 +308,9 @@ func TestRunAtFullCatalogue(t *testing.T) {
 func TestDryRunEvictsNothing(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		sp := en.spec(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "tile"})
-		sp.FollowIn = ""
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
 		en.repo.put("v2.0.0", "linux_amd64", "tile", signed(t, en.key, cpp("1.0", "v2.0.0"), 5, "tile_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -324,14 +322,14 @@ func TestDryRunEvictsNothing(t *testing.T) {
 			Name: "tile", Version: "1.0"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := en.up.RemoveEntry(ctx, admin, "acme", u.Name, "tile"); err != nil {
+		if err := en.up.RemoveEntry(ctx, admin, u.Name, "tile"); err != nil {
 			t.Fatal(err)
 		}
 		en.rel.KeepLanded = 1
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 2 { // acl 1.0, and tile's (its entry removed)
 			t.Fatalf("trim: %d %v", n, err)
 		}
-		used, err := en.st.SourceUsage(ctx, u.TenantID, src)
+		used, err := en.st.SourceUsage(ctx, src)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,7 +360,7 @@ func TestLazyAskAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
 		en.fillCatalogue(t, u, 1000)
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
+		miss := release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "b",
 			Principal: "user:alice", Lazy: true}
 		p := en.puller()
 		if coming, err := p.Ask(ctx, true, miss); err != nil || !coming {
@@ -380,7 +378,7 @@ func TestLazyAskAtFullCatalogue(t *testing.T) {
 		if coming, err := p.Ask(ctx, true, miss); err != nil || coming {
 			t.Fatalf("an ask past the window at the limit: %v %v", coming, err)
 		}
-		cs, err := en.up.Cells(ctx, admin, "acme", u.Name, "", [3]string{}, 100)
+		cs, err := en.up.Cells(ctx, admin, u.Name, "", [3]string{}, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -402,20 +400,20 @@ func TestLazyAskAtFullCatalogue(t *testing.T) {
 func TestPullAtFullCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.pullSpec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		en.fillCatalogue(t, u, 1000)
 		p := en.puller()
 		p.NegativeTTL = time.Nanosecond
-		miss := release.Miss{TenantID: u.TenantID, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
+		miss := release.Miss{TenantID: en.tenantID(t), UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor"}
 		p.Offer(miss)
 		p.Drain(ctx)
 		if g := en.gets("tresor"); g != 0 || len(en.releases(t, "tresor")) != 0 {
 			t.Fatalf("fetched past the limit: %d", g)
 		}
-		if cs, err := en.up.Cells(ctx, admin, "acme", "pull", "", [3]string{}, 10); err != nil || len(cs) != 0 {
+		if cs, err := en.up.Cells(ctx, admin, "pull", "", [3]string{}, 10); err != nil || len(cs) != 0 {
 			t.Fatalf("recorded: %+v %v", cs, err)
 		}
 		en.rel.MaxBytes = 1000 + 1<<20 // room for one body

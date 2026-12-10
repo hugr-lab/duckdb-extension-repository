@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/license"
@@ -90,6 +91,31 @@ func (g *gateway) resign(t *testing.T, data []byte, edit func(*bundle.Manifest))
 	return out.Bytes()
 }
 
+// serverLicense stores a licence as the server row of an upstream's entry, as the relay does: an
+// export carries an upstream source's server rows, no tenant's (spec 0053 phase 5b-6, P26).
+func serverLicense(t *testing.T, st *store.Store, u store.Upstream, token string) {
+	t.Helper()
+	tok, err := license.Parse(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := store.UpstreamSource(u.ID)
+	l := store.License{PackageType: pkgtype.DuckDBExtension, Name: tok.Extension, Entry: entry, LicenseID: tok.ID, Issuer: tok.Issuer,
+		HolderID: tok.HolderID, Holder: tok.Holder, Plan: tok.Plan, Token: token, Key: tok.Key, IssuedAt: tok.IssuedAt,
+		ExpiresAt: tok.ExpiresAt, GraceUntil: tok.GraceUntil(), Visibility: store.Private, Actor: "system:licenses"}
+	must(t, func() error {
+		return st.InTxLocks(ctx, []string{store.ServerLicenseLock(entry)}, func(tx *store.Tx) error {
+			old, err := tx.GetLicense(ctx, "", l.PackageType, l.Name, entry)
+			if errors.Is(err, store.ErrNotFound) {
+				return tx.PutLicense(ctx, &l, 0)
+			} else if err != nil {
+				return err
+			}
+			return tx.PutLicense(ctx, &l, old.Version)
+		})
+	})
+}
+
 // Spec 0021: a bundle carries the licences a site's plan asks for, when the exporter agrees, for
 // the names whose files come; the site takes each into the entry of every bundle-mode upstream of
 // the source that supplies the name (spec 0035), verified with that entry's keys, counted per
@@ -109,7 +135,8 @@ func TestBundleLicenses(t *testing.T) {
 			g.put(t, "plain", "1.0", 2)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "extra"}, store.UpstreamEntry{Name: "plain"})
 			sp.Credential = "sub"
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			src, err := g.add(sp)
+			if err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -117,9 +144,7 @@ func TestBundleLicenses(t *testing.T) {
 			g.up.Licenses = svc
 			now := g.st.Now().Unix()
 			for _, n := range []string{"tresor", "extra"} {
-				if _, err := svc.Import(ctx, admin, "acme", "", "upstream:acme-repo", lic.sign(n, "pro", now-60, now+30*86400), licenses.Create); err != nil {
-					t.Fatal(err)
-				}
+				serverLicense(t, g.st, src, lic.sign(n, "pro", now-60, now+30*86400))
 			}
 			// the site: two bundle-mode upstreams of the source, in prod and in staging
 			g.air(t, "tresor", "plain")
@@ -136,12 +161,12 @@ func TestBundleLicenses(t *testing.T) {
 			}
 			must(t, func() error { _, err := g.ks.Add(ctx, admin, "site", "staging", "file:site2.pem", true); return err })
 			sp2 := g.bundleSpec("air2", "tresor")
-			sp2.Prefix, sp2.FollowIn = g.repo.srv.URL, "staging"
-			air2, err := g.up.Add(ctx, admin, "site", sp2)
+			sp2.Prefix = g.repo.srv.URL
+			air2, err := g.addTo(sp2, "site", "staging")
 			if err != nil {
 				t.Fatal(err)
 			}
-			air, err := g.up.Get(ctx, admin, "site", "air")
+			air, err := g.up.Get(ctx, admin, "air")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,7 +226,7 @@ func TestBundleLicenses(t *testing.T) {
 			}
 			plan := func(holder string) bundle.Plan {
 				t.Helper()
-				p, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{Licenses: true, LicenseHolder: holder}, []string{g.fp})
+				p, err := g.up.Plan(ctx, admin, upstream.PlanTargets{Licenses: true, LicenseHolder: holder}, []string{g.fp})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -209,7 +234,7 @@ func TestBundleLicenses(t *testing.T) {
 			}
 			importSite := func(data []byte, dryRun bool) upstream.ImportResult {
 				t.Helper()
-				res, err := g.up.Import(ctx, admin, "site", bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test", DryRun: dryRun})
+				res, err := g.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test", DryRun: dryRun})
 				if err != nil {
 					t.Fatalf("import: %v", err)
 				}
@@ -240,8 +265,8 @@ func TestBundleLicenses(t *testing.T) {
 			if l := importSite(data, true).Licenses; l.Counts["refused"] != 1 || l.Refused[0].Rule != "not_supplied" {
 				t.Fatalf("a dry run before the first import: %+v", l)
 			}
-			if _, err := nameLicense(ctx, g.st, site.ID, pkgtype.DuckDBExtension, "tresor"); !errors.Is(err, store.ErrNotFound) {
-				t.Fatalf("a dry run stored a licence: %v", err)
+			if in(air).Token != "" || in(air2).Token != "" {
+				t.Fatal("a dry run stored a licence")
 			}
 			// private releases leave only with -private, and their names' licences with them
 			if res, data := g.export(t, plan(""), upstream.ExportOptions{Licenses: true}); len(res.Sources[0].Licenses) != 0 {
@@ -269,11 +294,11 @@ func TestBundleLicenses(t *testing.T) {
 			if l := in(air2); l.Source() != store.LicenseUpstream || l.Upstream() != air2.ID || l.Token != stored().Token {
 				t.Fatalf("air2's licence: %+v", l)
 			}
-			rec, err := g.up.GetImport(ctx, admin, "site", ir.Import.ID)
+			rec, err := g.up.GetImport(ctx, admin, ir.Import.ID)
 			if err != nil || !strings.Contains(rec.Counts, `"licenses":{"counts":{`) {
 				t.Fatalf("the record: %s %v", rec.Counts, err)
 			}
-			if evs, err := g.st.ListEvents(ctx, site.ID, store.EventFilter{Kind: "bundle.import", Limit: 1}); err != nil || len(evs) == 0 ||
+			if evs, err := g.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "bundle.import", Limit: 1}); err != nil || len(evs) == 0 ||
 				!strings.Contains(evs[0].Data, `"licenses":{"counts":{`) {
 				t.Fatalf("the event: %+v", evs)
 			}
@@ -285,9 +310,7 @@ func TestBundleLicenses(t *testing.T) {
 
 			// a later licence: a dry run counts it and stores nothing; the import replaces
 			later := lic.sign("tresor", "max", now, now+60*86400)
-			if _, err := svc.Import(ctx, admin, "acme", "", "upstream:acme-repo", later, 0); err != nil {
-				t.Fatal(err)
-			}
+			serverLicense(t, g.st, src, later)
 			_, data = g.export(t, plan(""), upstream.ExportOptions{Private: private, Licenses: true})
 			if l := importSite(data, true).Licenses; l.Counts["replaced"] != 2 || stored().Token == later {
 				t.Fatalf("a dry run: %+v", l)
@@ -335,9 +358,7 @@ func TestBundleLicenses(t *testing.T) {
 				t.Fatalf("the site's import: %+v %v", v, err)
 			}
 			newer := lic.sign("tresor", "max", now, now+120*86400)
-			if _, err := svc.Import(ctx, admin, "acme", "", "upstream:acme-repo", newer, 0); err != nil {
-				t.Fatal(err)
-			}
+			serverLicense(t, g.st, src, newer)
 			_, data = g.export(t, plan(""), upstream.ExportOptions{Private: private, Licenses: true})
 			if l := importSite(data, false).Licenses; l.Counts["refused"] != 0 || l.Counts["replaced"] != 2 ||
 				stored().Token != own || in(air2).Token != newer || serverRow(air).Token != newer {
@@ -345,7 +366,7 @@ func TestBundleLicenses(t *testing.T) {
 			}
 			// spec 0037: an older licence (a bundle imported again), though it lasts longer, is refused
 			// by each target with the rule older, within the server rows; the stored ones stay
-			if r := svc.ApplyBundle(ctx, site, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: lic.sign("tresor", "max", now-5, now+365*86400),
+			if r := svc.ApplyBundle(ctx, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: lic.sign("tresor", "max", now-5, now+365*86400),
 				Upstreams: []store.Upstream{air, air2}}}, false); r.Error != "" || r.Counts["refused"] != 2 || r.Refused[0].Rule != licenses.RuleOlder ||
 				r.Refused[1].Rule != licenses.RuleOlder || r.Targets["air"]["refused"] != 1 || stored().Token != own || in(air2).Token != newer ||
 				serverRow(air).Token != newer {
@@ -354,7 +375,7 @@ func TestBundleLicenses(t *testing.T) {
 			// the replacement's wiring (the coordinator's review of 5b-3): the same iat with an earlier end
 			// is refused superseded by each target, the server rows unchanged; a stored row whose key no
 			// live build declares any more holds the entry for nobody, so a shorter licence replaces it
-			if r := svc.ApplyBundle(ctx, site, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: lic.sign("tresor", "max", now, now+100*86400),
+			if r := svc.ApplyBundle(ctx, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: lic.sign("tresor", "max", now, now+100*86400),
 				Upstreams: []store.Upstream{air, air2}}}, false); r.Error != "" || r.Counts["refused"] != 2 || r.Refused[0].Rule != "superseded" ||
 				r.Refused[1].Rule != "superseded" || serverRow(air).Token != newer || in(air2).Token != newer ||
 				strings.Contains(r.Refused[0].Reason, "(upstream)") {
@@ -371,7 +392,7 @@ func TestBundleLicenses(t *testing.T) {
 				})
 			})
 			shorter := lic.sign("tresor", "max", now, now+10*86400)
-			if r := svc.ApplyBundle(ctx, site, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: shorter, Upstreams: []store.Upstream{air}}},
+			if r := svc.ApplyBundle(ctx, "test", "", []licenses.BundleLicense{{Name: "tresor", Token: shorter, Upstreams: []store.Upstream{air}}},
 				false); r.Error != "" || r.Counts["replaced"] != 1 || serverRow(air).Token != shorter || stored().Token != own {
 				t.Fatalf("a shorter licence over a dead key's: %+v", r)
 			}
@@ -382,7 +403,7 @@ func TestBundleLicenses(t *testing.T) {
 				!strings.Contains(res.LicenseNote, `of holder "someone-else"`) {
 				t.Fatalf("another holder: %v", carriedNames(m))
 			}
-			if _, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{LicenseHolder: "x"}, []string{g.fp}); !errors.Is(err, bundle.ErrInvalid) {
+			if _, err := g.up.Plan(ctx, admin, upstream.PlanTargets{LicenseHolder: "x"}, []string{g.fp}); !errors.Is(err, bundle.ErrInvalid) {
 				t.Fatalf("a holder without licences: %v", err)
 			}
 
@@ -391,7 +412,7 @@ func TestBundleLicenses(t *testing.T) {
 			tok := lic.sign("tresor", "pro", now, now+86400)
 			apply := func(holder string, ls ...licenses.BundleLicense) licenses.Result {
 				t.Helper()
-				r := svc.ApplyBundle(ctx, site, "test", holder, ls, false)
+				r := svc.ApplyBundle(ctx, "test", holder, ls, false)
 				if r.Error != "" {
 					t.Fatal(r.Error)
 				}

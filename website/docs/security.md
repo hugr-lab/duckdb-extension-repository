@@ -45,9 +45,8 @@ channel's `.well-known/duckdb-extension-repo.json`, and checks the signature on 
   administrator lifts it; only a server administrator lifts one. Who took it back is told to the
   source's tenant and the server only; the reason goes with the mark, to every reader. A take-back
   binds its source only: the same bytes from another source are kept out of a tenant's channels by
-  a [block](publishing.md#blocking-a-body). Until a later phase of spec 0053 makes upstreams the
-  server's, a tenant can add a second upstream of a repository whose version the server took back
-  from the first. A remote's revocations are never read or applied: a mirror decides for itself
+  a [block](publishing.md#blocking-a-body), and a second upstream of the same repository, which only
+  a server administrator adds, is another source. A remote's revocations are never read or applied: a mirror decides for itself
   ([Upstreams](upstreams.md#revocations-from-a-kista)).
 
 ## Intake verification
@@ -69,14 +68,19 @@ spooled locally, verified, and the same spool is committed, with no second fetch
 - **Blocks** ban a body hash tenant-wide; every release insert re-checks them.
 - **Fetches on a miss** ([pull-through](upstreams.md#pull-through), [lazy
   mirrors](upstreams.md#the-first-request)) are caused only by a caller holding `install` on the
-  name, for a name the upstream lists (or `*` for pull-through), bounded per tenant and per caller;
+  name, for a name the upstream lists (or `*` for pull-through), bounded per asking tenant (the
+  tenant of the channel asked, whatever upstream it asks) and per caller;
   a caller without the grant gets the answer it would get without them, so it learns nothing of what
   is mirrored. The channel decides whom it asks (spec 0053 phase 4b): a channel whose rule names a
   lazy or pull-through upstream, or that follows one, lets its own `install` holders drive that
   upstream's fetches (an upstream is made in no channel, spec 0053 phase 4d). Following such an upstream is a
   channel administrator's act, as giving `install` is: the fetches fill the catalogue with the
   upstream's builds (its backlog bounded by `catalogue.max_bytes`), and what they bring lands there for
-  every channel taking the upstream.
+  every channel taking the upstream, of any tenant: one tenant's callers may fetch what another
+  tenant's channels then place. A `manual` rule of a name on a lazy upstream asks too: the request
+  fetches the cell into the catalogue though the channel places nothing, and the builds it lands
+  count toward the upstream's backlog, which every tenant taking the upstream shares; the operator
+  bounds it with `catalogue.max_bytes`.
 
 A build that fails any check is rejected: a publication gets an error answer, and an upstream run
 records the rejection as an `upstream.rejected` event.
@@ -120,7 +124,7 @@ is held.
   `*` never takes a name another upstream the channel follows lists.
 - **What to do.** A channel that must take a name from one source gets a rule for it beforehand: a
   channel administrator writes a rule for any name and any source it may take (any tenant's own,
-  an upstream of the tenant's) before a build exists. An administrator who finds a name taken switches the rule back, which lets the other
+  any upstream) before a build exists. An administrator who finds a name taken switches the rule back, which lets the other
   source in again.
 - **Autoload installs DuckDB's builds only.** DuckDB autoloads core extensions from its own
   repository or a passthrough channel, and accepts DuckDB's key only: pointed at a signed channel it
@@ -283,10 +287,9 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   never by a source's removal. A tenant cannot change or remove a server row (a write naming it, or
   carrying its `"s<N>"` tag, is `403`); it can import its own licence of the entry, which wins in
   that tenant only, while it counts (a dead or refused key, or a grace ended, gives the entry back to
-  the server row). Until upstreams are the server's, an upstream is a tenant's and its server rows
-  reach that tenant alone: no other tenant lists or serves them (a tenant lists the server rows of
-  its own sources' entries only), and another tenant's write naming the entry answers as for an
-  entry without a server row (`404`).
+  the server row). Every server row is every tenant's candidate, its key read server-wide (the
+  upstream's builds in the catalogue, not taken back): a tenant's block does not keep a licence
+  out, it keeps the build out of its channels.
 - **Publisher keys**: CI signs each request with one of the tenant's SSH keys (spec 0023; spec
   0053: the tenant's keys, which hold no grant and publish any name of the tenant). kista stores
   only public keys, so a copy of its database cannot publish. A signature binds the method, the path
@@ -339,9 +342,9 @@ Details: [Access](access.md).
 - **Blobs are never reachable by hash.** A body is resolved only through a release the caller may
   see, and whether another tenant stores the same body is not observable: every commit uploads.
 - **Every tenant reads every source** (spec 0053 phase 5b-5). A tenant's administrators read the
-  whole catalogue: every source's name (`GET …/catalogue/sources` lists those with a build and the
-  reader's own, removed ones of its own included: in a hosted kista, the organisations' names;
-  another is named by typing it, so a tenant's name is readable by typing it, accepted as following
+  whole catalogue: every source's name (`GET …/catalogue/sources` lists the sources with a build,
+  removed ones included, the reader's own source, and every live upstream, the server's: in a hosted
+  kista, the organisations' names; another is named by typing it, so a tenant's name is readable by typing it, accepted as following
   a tenant not listed by name is; a deleted tenant's name answers as an unknown one, so deletion
   history is not, but to a tenant that releases its build or holds a licence of it), every entry's
   names, summary, icon, links and versions,
@@ -353,19 +356,23 @@ Details: [Access](access.md).
   events; who posted another source's build or metadata (its `created_by`, its provenance: a
   release of another tenant's or an upstream's build shows only `placed_by` and `placed`; the
   metadata's `set_by`); who took a build back (`by`); an upstream's prefix, credential, keys,
-  platforms, entries, cells and runs. A tenant writes its own sources only: another tenant's
-  metadata is `403`, its build's purge `404`, and only its tenant (or a server administrator)
-  takes back its versions.
+  platforms, entries, cells and runs. A tenant writes its own source only: another source's
+  metadata (another tenant's, an upstream's) is `403`, its build's purge `404`, and only its tenant
+  (or a server administrator) takes back its versions.
 - **`private` is not a wall between tenants.** Any tenant may take another tenant's private build
   into its channel and serve it to its `install` holders; only the build's own tenant may release it
-  as public. A paid build is protected by its [licence](licensing.md). Until upstreams are the
-  server's, another tenant's upstream is taken by no channel (`400`): its credential, privacy,
-  licence relay and delays stay its tenant's.
+  as public. A paid build is protected by its [licence](licensing.md).
+- **An upstream is the server's.** Only a server administrator adds, changes or removes one, sets
+  its credential and privacy, and asks for its relay; any tenant's channel takes its builds, under the
+  channel's own rules and hold. A tenant administrator learns of an upstream's change through its
+  effect on its channels (a passthrough channel's `follow.unfit`) and reads a live upstream's kind,
+  mode, fetch mode and visibility in the sources list; never its prefix, credential, pinned keys,
+  platforms, allowlist, cells or runs.
 
 ## Outbound requests
 
-Every request kista makes on a tenant's behalf (issuer discovery, JWKS, upstream fetches, private
-upstream token endpoints, event sinks) goes through one egress client:
+Every request kista makes for its upstreams and tenants (issuer discovery, JWKS, upstream fetches,
+private upstream token endpoints, event sinks) goes through one egress client:
 
 - `https` only; plain `http` only to loopback with `egress.allow_loopback_http`, which needs
   `profile: dev`;
@@ -423,9 +430,8 @@ are the server's: a tenant writes none.
   reaches a record, a list or a log.
 - **Where the token goes**: only to an upstream whose prefix is under the row's one prefix, on a
   host egress allows, never on a redirect.
-- **Who names a row.** Until upstreams are the server's (spec 0053 phase 5b-6), an upstream that
-  names a row is set so only on a server administrator's request; to a tenant's administrator a row's
-  name answers as an unknown one, so no tenant learns the rows' names.
+- **Who names a row.** An upstream is a server administrator's, so only a server administrator
+  names a row (or a file entry); no tenant learns the credentials' names.
 - **Public.** A row's `allow_public` decides, as a file entry's does: without it, content fetched
   with the row is not served to anonymous callers. That guards against an accident and is not a
   boundary: an administrator who can fetch a private file can publish it as an own build.
@@ -538,9 +544,9 @@ An air-gapped site takes extensions from **bundles** a connected kista exports
 ([Exporting a bundle](upstreams.md#exporting-a-bundle), [Importing a bundle](upstreams.md#importing-a-bundle)).
 The trust comes from the site:
 
-- **Bundle keys.** Every bundle is signed with an Ed25519 key, and is imported into a tenant only
-  when that key's fingerprint is pinned for the tenant in the configuration (`upstreams.bundle_keys`):
-  one tenant's key holder cannot sign for another tenant. Sign offline (`kista bundle sign`) rather
+- **Bundle keys.** Every bundle is signed with an Ed25519 key, and is imported only when that key's
+  fingerprint is pinned in the configuration (`upstreams.bundle_keys`). An import fills the server's
+  bundle-mode upstreams, a server administrator's act; a bundle names no tenant. Sign offline (`kista bundle sign`) rather
   than on an internet-facing gateway.
 - **Source keys.** Every file must still verify with the source's keys as the site pinned them:
   DuckDB's compiled-in keys, or a repository's pinned fingerprints, looked up in the bundle's copy
@@ -552,13 +558,14 @@ The trust comes from the site:
   bring back an older authentic build by signing it with a new time. Pin exact versions in the
   allowlist where that matters.
 - **Visibility.** A cell the exporting side needed a credential for stays private unless
-  `upstreams.bundle_sources` allows that source for the tenant. The flag is the exporter's word: an
+  `upstreams.bundle_sources` allows that source. The flag is the exporter's word: an
   honest-user control, not DRM.
 - **Input.** The manifest, the tar and its order are checked, entries outside the manifest are read
   through and capped, sizes are bounded by `blob.max_body`, and one file at a time is spooled.
 - **The gateway.** The export ships each mirrored file with the signature its source made, never a
-  key of the gateway's: a gateway without the bundle key can only withhold. An own channel exported
-  as a source is the exception, signed by the channel's key the site pinned. Apart from `-sync`,
+  key of the gateway's: a gateway without the bundle key can only withhold. A gateway's signed
+  channel exported as a source (a plan prefix `<public_url>/<tenant>/<channel>` names it) is the
+  exception, signed by the channel's key the site pinned. Apart from `-sync`,
   which runs the mirrors, the export contacts nothing but the sources' `.well-known` files, through
   egress, and no credential reaches a bundle.
   A plan discloses the site's sources, allowlists, platforms, DuckDB versions and held bodies to
@@ -573,7 +580,7 @@ The trust comes from the site:
   typed again in the CLI and the console. A tenant administrator cannot delete its own tenant.
 - **Fail closed.** From the delete, the tenant answers `404` on every DuckDB and API route exactly
   as a name that never existed, no write for it commits, its sources are removed (a publication or
-  a fetch in flight is refused), its upstreams and re-signing stop, and nothing is served or signed
+  a fetch in flight is refused), its re-signing stops, and nothing is served or signed
   from a half-deleted tenant.
 - **What the catalogue keeps.** The catalogue is the server's: what the tenant's own source
   published that it keeps (its builds, taken back or not, their bodies and licence keys, its entries'

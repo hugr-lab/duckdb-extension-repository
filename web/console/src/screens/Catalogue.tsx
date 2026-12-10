@@ -131,24 +131,11 @@ export function linkOf(value: string | undefined): { href: string; host: string 
 }
 
 /** Whether a live source is not the reading tenant's own (spec 0053 phase 5b-5: every tenant reads
- * every source, and writes its own only): another tenant's source, or an upstream not among its own
- * (the owner's, 2026-12-10). own: its own sources' labels (the home's reads.own). */
+ * every source, and writes its own only): another tenant's source, or an upstream (phase 5b-6: the
+ * server's, written by a server administrator). own: its own sources' labels (the home's
+ * reads.own). Any source is taken: followed, ruled, placed and licensed. */
 export function anotherTenant(source: string, own: string[]) {
   return !removedSource(source) && !own.includes(source)
-}
-
-/** Whether a source is an upstream not the tenant's own: until upstreams are the server's (spec 0053
- * phase 5b-6) no channel of the tenant takes it, by a rule or by hand, and no licence of it is imported
- * (the API refuses them: 400). Another tenant's own source is taken. */
-export function foreignUpstream(source: string, own: string[]) {
-  return source.startsWith('upstream:') && anotherTenant(source, own)
-}
-
-/** Whether the console offers to take a source into a channel (a rule, a placement) and its licence:
- * not another tenant's upstream (foreignUpstream), the own sources known; hidden while they are read
- * or could not be (undefined); for a caller who reads no list (null), offered (the API decides). */
-export function mayTake(source: string, owns: Owns) {
-  return owns === null || (owns !== undefined && !foreignUpstream(source, owns))
 }
 
 /** Whether the console offers to edit an entry's metadata: the tenant's administrators, on a live
@@ -638,7 +625,7 @@ function Matrix({ rows, reads, onRule }: { rows: (CatalogueEntry & { key: string
               {reads.channels.map((c) => (
                 <td key={c.name} className="td">
                   <CellView cell={cellOf(e, c, reads.decisions)} name={e.name} channel={c.name}
-                    onRule={!removedSource(e.source) && mayTake(e.source, reads.own) && perms.channelAdmin(c.name) ? () => onRule(e, c.name) : undefined} />
+                    onRule={!removedSource(e.source) && perms.channelAdmin(c.name) ? () => onRule(e, c.name) : undefined} />
                 </td>
               ))}
             </tr>
@@ -774,8 +761,8 @@ export function CatalogueNamePage() {
   const targets = (channels.data?.data.channels ?? []).filter((c) => c.kind === 'signed' && !c.package_type && perms.mayPromote(c.name, name)).map((c) => c.name)
   const list = (entries.data?.data.entries ?? []).filter((e) => e.name === name)
   const meta = list.find((e) => e.icon || e.summary) ?? list[0]
-  // the tenant's own sources (what it edits and purges, and the upstreams it takes until 5b-6), read
-  // with the home's reads; none known for a caller who reads no home (no tenant administrator)
+  // the tenant's own sources (what it edits and purges), read with the home's reads; none known for
+  // a caller who reads no home (no tenant administrator)
   const owns: Owns = home ? home.reads?.own : null
   const reload = () => {
     entries.reload()
@@ -793,7 +780,7 @@ export function CatalogueNamePage() {
       {entries.error != null && <ErrorBox error={entries.error} />}
       {channels.error != null && <ErrorBox error={channels.error} />}
       {home?.error != null && <ErrorBox error={home.error} />}
-      {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} owns={owns} reads={home.reads} onSaved={reload} />}
+      {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
         list.map((e, i) => (
           removedSource(e.source)
@@ -828,7 +815,7 @@ export function ruleChanges(rules: Record<string, Pick<SourceRow, 'source' | 'mo
 
 /** Each channel's rule for a name, edited in place: the changes listed until Save sends one PUT per
  * changed channel. */
-function RulesCard({ name, entries, owns, reads, onSaved }: { name: string; entries: CatalogueEntry[]; owns: Owns; reads: HomeReads; onSaved: () => void }) {
+function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: CatalogueEntry[]; reads: HomeReads; onSaved: () => void }) {
   const { client, api, perms } = useTenant()
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const [clearing, setClearing] = useState('')
@@ -840,7 +827,7 @@ function RulesCard({ name, entries, owns, reads, onSaved }: { name: string; entr
   const rules: Record<string, SourceRow | undefined> = {}
   for (const c of reads.channels) rules[c.name] = c.sources.find((s) => s.name === name && s.source)
   const draft = (c: string): Draft => drafts[c] ?? { source: rules[c]?.source ?? '', mode: rules[c]?.mode ?? 'manual' }
-  const sources = [...new Set(entries.map((e) => e.source).filter((s) => !removedSource(s) && mayTake(s, owns)))].sort()
+  const sources = [...new Set(entries.map((e) => e.source).filter((s) => !removedSource(s)))].sort()
   const changes = ruleChanges(rules, drafts)
   const save = () => {
     act(async () => {
@@ -958,7 +945,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
         {mayEditMeta(e, perms.tenantAdmin, owns ?? []) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
       <EntryLinks entry={e} name={name} source={source} />
-      {perms.tenantAdmin && mayTake(source, owns) && <SourceLicence source={source} name={name} />}
+      {perms.tenantAdmin && <SourceLicence source={source} name={name} />}
       {failure != null && <ErrorBox error={failure} />}
       {versions.error instanceof ApiError && versions.error.status === 404 ? <Empty>No build of it from this source in the catalogue.</Empty>
         : versions.error ? <ErrorBox error={versions.error} /> : !versions.data ? <Loading /> : versions.data.data.versions.length === 0 ? <Empty>No builds.</Empty> : (
@@ -969,7 +956,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
             <Card key={v.version} title={<span className="flex items-center gap-2"><span className="font-mono">{v.version}</span> <Badge>{st}</Badge></span>}
               actions={(
                 <span role="group" aria-label={actions(v.version)} className="flex gap-1.5">
-                  {st === 'available' && targets.length > 0 && mayTake(source, owns) && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
+                  {st === 'available' && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
                   {st === 'available' && own && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setTakingBack(v.version) }}>Take back…</Button>
                   )}

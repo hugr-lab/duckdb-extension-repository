@@ -168,7 +168,7 @@ func TestSkew(t *testing.T) {
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
 		"rotation: { min_trusted: 0s, min_demoted: 0s }\nsigners: { file_dir: "+keys+" }\n"+
 		"serve: { public_url: 'https://kista.example' }\n"+
-		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"', tenants: [acme] }] }\n"), 0o600)
+		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"' }] }\n"), 0o600)
 	admin := func(want int, args ...string) string {
 		t.Helper()
 		var out, errw bytes.Buffer
@@ -191,7 +191,7 @@ func TestSkew(t *testing.T) {
 	admin(0, "channel", "create", "acme/prod", "-kind", "signed")
 	admin(0, "channel", "versions", "acme/prod", "-add", "v2.0.0")
 	admin(0, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")
-	admin(0, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle",
+	admin(0, "upstream", "add", "air", "-kind", "repository", "-mode", "bundle",
 		"-platforms", "linux_amd64", "-extensions", "x,y", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0])
 	admin(0, "channel", "follow", "acme/prod", "upstream:air")
 
@@ -201,7 +201,7 @@ func TestSkew(t *testing.T) {
 	base, _ := os.ReadFile(cfg)
 	os.WriteFile(small, append(base, []byte("bundles: { max_size: 1MiB }\n")...), 0o600)
 	var sout, serr bytes.Buffer
-	if code := adminWithInput([]string{"-config", small, "bundle", "import", "acme", bigSigned, "-dry-run"}, nil, &sout, &serr); code == 0 ||
+	if code := adminWithInput([]string{"-config", small, "bundle", "import", bigSigned, "-dry-run"}, nil, &sout, &serr); code == 0 ||
 		!strings.Contains(sout.String()+serr.String(), "bundles.max_size") {
 		t.Errorf("a bundle over bundles.max_size: exit %d\n%s%s", code, sout.String(), serr.String())
 	}
@@ -209,7 +209,7 @@ func TestSkew(t *testing.T) {
 	// that; the point here is that the bundle was read whole)
 	sout.Reset()
 	serr.Reset()
-	_ = adminWithInput([]string{"-config", cfg, "bundle", "import", "acme", bigSigned, "-dry-run"}, nil, &sout, &serr)
+	_ = adminWithInput([]string{"-config", cfg, "bundle", "import", bigSigned, "-dry-run"}, nil, &sout, &serr)
 	if got := sout.String() + serr.String(); !strings.Contains(got, "bytes of entries were read through") || !strings.Contains(got, "input sha256") ||
 		strings.Contains(got, "bundles.max_size") {
 		t.Errorf("the same bundle under the default bound:\n%s", got)
@@ -222,7 +222,7 @@ func TestSkew(t *testing.T) {
 		t.Errorf("inspect read a kista-bundle/v3 bundle:\n%s", out.String())
 	}
 	has("inspect of a higher format", out.String()+errb.String(), "kista-bundle/v3", "this kista is older than the bundle's writer; upgrade this kista")
-	has("the import of a higher format", admin(1, "bundle", "import", "acme", v3), "kista-bundle/v3", "this kista is older than the bundle's writer; upgrade this kista")
+	has("the import of a higher format", admin(1, "bundle", "import", v3), "kista-bundle/v3", "this kista is older than the bundle's writer; upgrade this kista")
 
 	// the files
 	out.Reset()
@@ -236,7 +236,7 @@ func TestSkew(t *testing.T) {
 	if strings.Contains(out.String()+errb.String(), "read through") && strings.Contains(out.String()+errb.String(), "over ") {
 		t.Errorf("inspect capped the left-out source's entries:\n%s%s", out.String(), errb.String())
 	}
-	got := admin(0, "bundle", "import", "acme", signed)
+	got := admin(0, "bundle", "import", signed)
 	has("the import", got,
 		"landed 1", // x, whatever else the bundle held
 		"source adbc-registry https://drivers.example.org/adbc was left out: package type adbc_driver is not known here",
@@ -246,7 +246,7 @@ func TestSkew(t *testing.T) {
 	if strings.Contains(got, "revoked") {
 		t.Errorf("the bundle's revocation applied:\n%s", got)
 	}
-	if got := admin(0, "upstream", "show", "acme", "air"); strings.Contains(got, "older than its source") {
+	if got := admin(0, "upstream", "show", "air"); strings.Contains(got, "older than its source") {
 		t.Errorf("upstream show after the import:\n%s", got)
 	}
 

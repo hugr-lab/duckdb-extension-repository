@@ -585,16 +585,17 @@ func init() {
 		// spec 0038: a tenant's limits, which a server administrator sets
 		{"tenants/{t}/limits", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).tenantLimits),
 			http.MethodPut: mb(serverAdmin, (*Handler).setTenantLimits)}},
-		// bundles uploaded over the API (spec 0014 phase 2), and every import's record
-		{"tenants/{t}/bundle-uploads", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listUploads),
+		// bundles uploaded over the API (spec 0014 phase 2), and every import's record (spec 0053 phase
+		// 5b-6: the server's, filling its bundle-mode upstreams)
+		{"bundle-uploads", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listUploads),
 			http.MethodPost: mb(serverAdmin, (*Handler).createUpload)}},
-		{"tenants/{t}/bundle-uploads/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).getUpload),
+		{"bundle-uploads/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).getUpload),
 			http.MethodDelete: m(serverAdmin, (*Handler).abortUpload)}},
-		{"tenants/{t}/bundle-uploads/{id}/complete", map[string]rule{http.MethodPost: m(serverAdmin, (*Handler).completeUpload)}},
-		{"tenants/{t}/bundle-uploads/{id}/chunks/{n}", map[string]rule{http.MethodPut: {access: serverAdmin, manage: true, raw: true,
+		{"bundle-uploads/{id}/complete", map[string]rule{http.MethodPost: m(serverAdmin, (*Handler).completeUpload)}},
+		{"bundle-uploads/{id}/chunks/{n}", map[string]rule{http.MethodPut: {access: serverAdmin, manage: true, raw: true,
 			handle: (*Handler).putChunk}}},
-		{"tenants/{t}/bundle-imports", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listImports)}},
-		{"tenants/{t}/bundle-imports/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).getImport)}},
+		{"bundle-imports", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listImports)}},
+		{"bundle-imports/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).getImport)}},
 		{"tenants/{t}/resume", map[string]rule{http.MethodPost: m(serverAdmin, (*Handler).resume)}},
 		{"tenants/{t}/whoami", map[string]rule{http.MethodGet: {access: public, publishers: true, handle: (*Handler).whoami}}},
 		{"tenants/{t}/channels/{c}", idx((*Handler).channelInfo)},
@@ -689,6 +690,11 @@ func init() {
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
+		// spec 0053 phase 5b-6: a server administrator reads and writes any source's entry's metadata, an
+		// upstream's above all, a deleted tenant's too ({source}: tenant:<name>, upstream:<name> or
+		// upstream-id:<id>)
+		{"catalogue/{source}/extensions/{ext}/meta", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).entryMeta),
+			http.MethodPut: mb(serverAdmin, (*Handler).setEntryMeta)}},
 		// spec 0053 phase 5b-1: a server administrator takes back a version of any source (tenant:<name>,
 		// upstream:<name> or upstream-id:<id>: phase 5b-5), reads every take-back and lifts any
 		{"catalogue/{source}/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).serverTakeBack)}},
@@ -775,23 +781,36 @@ func init() {
 			http.MethodDelete: m(pathAdmin, (*Handler).removeBlock)}},
 		{"tenants/{t}/channels/{c}/extensions/{ext}/releases/{id}/{change}", map[string]rule{
 			http.MethodPost: m(pathAdmin, (*Handler).changeRelease)}},
-		// spec 0009: upstreams (tenant administrators; {entry}, never {ext}: an extension's
-		// administrators do not manage upstreams)
-		{"tenants/{t}/upstreams", map[string]rule{http.MethodGet: audited((*Handler).listUpstreams),
-			http.MethodPost: mb(pathAdmin, (*Handler).addUpstream)}},
-		{"tenants/{t}/upstreams/{name}", map[string]rule{http.MethodGet: audited((*Handler).getUpstream),
-			http.MethodDelete: m(pathAdmin, (*Handler).removeUpstream)}},
-		{"tenants/{t}/upstreams/{name}/public", map[string]rule{http.MethodPost: m(pathAdmin, upstreamAction(store.Public, ""))}},
-		{"tenants/{t}/upstreams/{name}/private", map[string]rule{http.MethodPost: m(pathAdmin, upstreamAction(store.Private, ""))}},
-		{"tenants/{t}/upstreams/{name}/pause", map[string]rule{http.MethodPost: m(pathAdmin, upstreamAction("", store.UpstreamPaused))}},
-		{"tenants/{t}/upstreams/{name}/resume", map[string]rule{http.MethodPost: m(pathAdmin, upstreamAction("", store.UpstreamActive))}},
-		{"tenants/{t}/upstreams/{name}/sync", map[string]rule{http.MethodPost: m(pathAdmin, (*Handler).syncUpstream)}},
-		{"tenants/{t}/upstreams/{name}/credential", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setCredential)}},
-		{"tenants/{t}/upstreams/{name}/fetch", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setFetch)}},
+		// spec 0009: upstreams (spec 0053 phase 5b-6: the server's, a server administrator's; {entry},
+		// never {ext}: an upstream's allowlist entry is no extension's route)
+		{"upstreams", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listUpstreams),
+			http.MethodPost: mb(serverAdmin, (*Handler).addUpstream)}},
+		{"upstreams/{name}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).getUpstream),
+			http.MethodDelete: m(serverAdmin, (*Handler).removeUpstream)}},
+		{"upstreams/{name}/public", map[string]rule{http.MethodPost: m(serverAdmin, upstreamAction(store.Public, ""))}},
+		{"upstreams/{name}/private", map[string]rule{http.MethodPost: m(serverAdmin, upstreamAction(store.Private, ""))}},
+		{"upstreams/{name}/pause", map[string]rule{http.MethodPost: m(serverAdmin, upstreamAction("", store.UpstreamPaused))}},
+		{"upstreams/{name}/resume", map[string]rule{http.MethodPost: m(serverAdmin, upstreamAction("", store.UpstreamActive))}},
+		{"upstreams/{name}/sync", map[string]rule{http.MethodPost: m(serverAdmin, (*Handler).syncUpstream)}},
+		{"upstreams/{name}/credential", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).setCredential)}},
+		{"upstreams/{name}/fetch", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).setFetch)}},
 		// spec 0053 phase 4b: its own matrix's DuckDB versions
-		{"tenants/{t}/upstreams/{name}/duckdb-versions", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).setDuckDBVersions)}},
+		{"upstreams/{name}/duckdb-versions", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).setDuckDBVersions)}},
 		// spec 0039 PR 2: the names a mirror's "*" took from its kista remote
-		{"tenants/{t}/upstreams/{name}/names", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).upstreamNames)}},
+		{"upstreams/{name}/names", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).upstreamNames)}},
+		{"upstreams/{name}/cells", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCells)}},
+		{"upstreams/{name}/extensions", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listEntries),
+			http.MethodPost: mb(serverAdmin, (*Handler).putEntry)}},
+		{"upstreams/{name}/extensions/{entry}", map[string]rule{http.MethodDelete: m(serverAdmin, (*Handler).removeEntry)}},
+		{"upstreams/{name}/platforms", map[string]rule{http.MethodGet: m(serverAdmin, listUpstreamItems("platforms")),
+			http.MethodPost: mb(serverAdmin, addUpstreamItem("platforms"))}},
+		{"upstreams/{name}/platforms/{item}", map[string]rule{http.MethodDelete: m(serverAdmin, removeUpstreamItem("platforms"))}},
+		{"upstreams/{name}/keys", map[string]rule{http.MethodGet: m(serverAdmin, listUpstreamItems("keys")),
+			http.MethodPost: mb(serverAdmin, addUpstreamItem("keys"))}},
+		{"upstreams/{name}/keys/{item}", map[string]rule{http.MethodDelete: m(serverAdmin, removeUpstreamItem("keys"))}},
+		// spec 0012: an upstream's licence relay (spec 0053 phase 5b-6: the server's)
+		{"upstreams/{name}/licenses", map[string]rule{http.MethodGet: m(serverAdmin, licenseRoute((*Handler).licenseSync))}},
+		{"upstreams/{name}/licenses/sync", map[string]rule{http.MethodPost: m(serverAdmin, licenseRoute((*Handler).syncLicenses))}},
 		// spec 0049, simplified by spec 0053 phase 5b-4: the server's credentials, the file's entries and
 		// the rows a server administrator writes with no restart; the client key's public key (before
 		// {name}: no credential takes the name client-key)
@@ -802,7 +821,7 @@ func init() {
 			http.MethodPut:    mb(serverAdmin, credentialRoute((*Handler).putCredential)),
 			http.MethodDelete: m(serverAdmin, credentialRoute((*Handler).removeCredential))}},
 		{"credentials/{name}/check", map[string]rule{http.MethodPost: m(serverAdmin, credentialRoute((*Handler).checkCredential))}},
-		// spec 0012: licences and their relay per upstream (tenant administrators); spec 0021: the keys
+		// spec 0012: a tenant's licences (its administrators); spec 0021: the keys
 		{"tenants/{t}/license-keys", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseKeys))}},
 		{"tenants/{t}/license-keys/{name}", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseKeys))}},
 		{"tenants/{t}/licenses", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).listLicenses)),
@@ -811,24 +830,12 @@ func init() {
 			http.MethodDelete: m(pathAdmin, licenseRoute((*Handler).removeLicense))}},
 		{"tenants/{t}/licenses/{name}/public", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute(licenseVisibility(store.Public)))}},
 		{"tenants/{t}/licenses/{name}/private", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute(licenseVisibility(store.Private)))}},
-		{"tenants/{t}/upstreams/{name}/licenses", map[string]rule{http.MethodGet: m(pathAdmin, licenseRoute((*Handler).licenseSync))}},
-		{"tenants/{t}/upstreams/{name}/licenses/sync", map[string]rule{http.MethodPost: m(pathAdmin, licenseRoute((*Handler).syncLicenses))}},
 		// spec 0053 phase 5b-3: the server rows (relayed, or brought by a bundle), a server
 		// administrator's to read, remove and make public or private
 		{"licenses", map[string]rule{http.MethodGet: m(serverAdmin, licenseRoute((*Handler).serverLicenses))}},
 		{"licenses/{name}", map[string]rule{http.MethodDelete: m(serverAdmin, licenseRoute((*Handler).removeServerLicense))}},
 		{"licenses/{name}/public", map[string]rule{http.MethodPost: m(serverAdmin, licenseRoute(serverLicenseVisibility(store.Public)))}},
 		{"licenses/{name}/private", map[string]rule{http.MethodPost: m(serverAdmin, licenseRoute(serverLicenseVisibility(store.Private)))}},
-		{"tenants/{t}/upstreams/{name}/cells", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listCells)}},
-		{"tenants/{t}/upstreams/{name}/extensions", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).listEntries),
-			http.MethodPost: mb(pathAdmin, (*Handler).putEntry)}},
-		{"tenants/{t}/upstreams/{name}/extensions/{entry}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeEntry)}},
-		{"tenants/{t}/upstreams/{name}/platforms", map[string]rule{http.MethodGet: m(pathAdmin, listUpstreamItems("platforms")),
-			http.MethodPost: mb(pathAdmin, addUpstreamItem("platforms"))}},
-		{"tenants/{t}/upstreams/{name}/platforms/{item}", map[string]rule{http.MethodDelete: m(pathAdmin, removeUpstreamItem("platforms"))}},
-		{"tenants/{t}/upstreams/{name}/keys", map[string]rule{http.MethodGet: m(pathAdmin, listUpstreamItems("keys")),
-			http.MethodPost: mb(pathAdmin, addUpstreamItem("keys"))}},
-		{"tenants/{t}/upstreams/{name}/keys/{item}", map[string]rule{http.MethodDelete: m(pathAdmin, removeUpstreamItem("keys"))}},
 	}
 }
 
@@ -1168,14 +1175,14 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 	// spec 0034: on a channel's routes the type is the channel's, on an upstream's DuckDB extensions
 	// (spec 0053 phase 4d: it has no home channel); a ?type= that differs is refused (once the caller
 	// may see the route)
-	if typeNamed && onTenant && h.o.Store != nil {
+	if typeNamed && h.o.Store != nil {
 		var cur string
 		var err error
 		switch {
-		case p["c"] != "":
+		case p["c"] != "" && onTenant:
 			cur, err = h.o.Store.ChannelType(ctx, c.tenant.ID, p["c"])
-		case p["name"] != "" && strings.HasPrefix(rt.pattern, "tenants/{t}/upstreams/{name}"):
-			cur, err = h.o.Store.UpstreamType(ctx, c.tenant.ID, p["name"])
+		case p["name"] != "" && strings.HasPrefix(rt.pattern, "upstreams/{name}"):
+			cur, err = h.o.Store.UpstreamType(ctx, p["name"])
 		}
 		switch {
 		case errors.Is(err, store.ErrNotFound): // the route answers it
@@ -1202,7 +1209,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 func takesType(pattern, method string) bool {
 	get := method == http.MethodGet || method == http.MethodHead
 	switch {
-	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "tenants/{t}/upstreams/{name}"),
+	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "upstreams/{name}"),
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
 		strings.HasPrefix(pattern, "catalogue/"),             // spec 0053 phase 5b-1: the server's take-backs; 5b-2: its documents
 		strings.HasPrefix(pattern, "tenants/{t}/documents/"), // spec 0053 phase 5b-2: an entry's documents' visibility

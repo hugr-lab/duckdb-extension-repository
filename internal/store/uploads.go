@@ -24,7 +24,7 @@ const (
 
 // BundleUpload is an upload's record.
 type BundleUpload struct {
-	ID, TenantID    string
+	ID              string
 	Size, ChunkSize int64
 	SHA256          string // declared; "" when not given
 	Options         string // JSON: the import's options
@@ -72,28 +72,27 @@ var ErrUploadState = errors.New("store: the upload's state does not allow it")
 // liveUploads are the states that hold chunks and count against the limits.
 var liveUploads = []any{UploadUploading, UploadQueued, UploadImporting, UploadFailed}
 
-const uploadCols = `id, tenant_id, size, sha256, chunk_size, options, state, import_id, input_sha256, attempts, error, created_by,
+const uploadCols = `id, size, sha256, chunk_size, options, state, import_id, input_sha256, attempts, error, created_by,
 completed_by, created_at, last_chunk_at, updated_at`
 
 func scanUpload(r interface{ Scan(...any) error }) (BundleUpload, error) {
 	var u BundleUpload
 	var sha, imp, input, errText, completed sql.NullString
-	err := r.Scan(&u.ID, &u.TenantID, &u.Size, &sha, &u.ChunkSize, &u.Options, &u.State, &imp, &input, &u.Attempts, &errText,
+	err := r.Scan(&u.ID, &u.Size, &sha, &u.ChunkSize, &u.Options, &u.State, &imp, &input, &u.Attempts, &errText,
 		&u.CreatedBy, &completed, scanTime{&u.CreatedAt}, scanTime{&u.LastChunkAt}, scanTime{&u.UpdatedAt})
 	u.SHA256, u.ImportID, u.InputSHA256, u.Error, u.CompletedBy = sha.String, imp.String, input.String, errText.String, completed.String
 	return u, err
 }
 
-// InsertBundleUpload records a new upload, within the tenant's count (maxUploads live uploads) and
-// the server's bytes (maxBytes of live uploads' declared sizes).
+// InsertBundleUpload records a new upload, within the server's count (maxUploads live uploads; spec
+// 0053 phase 5b-6: an upload is the server's) and bytes (maxBytes of live uploads' declared sizes).
 func (t *Tx) InsertBundleUpload(ctx context.Context, u *BundleUpload, maxUploads int, maxBytes int64) error {
 	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM bundle_uploads WHERE tenant_id = ? AND state IN (?, ?, ?, ?)",
-		append([]any{u.TenantID}, liveUploads...)...).Scan(&n); err != nil {
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM bundle_uploads WHERE state IN (?, ?, ?, ?)", liveUploads...).Scan(&n); err != nil {
 		return err
 	}
 	if n >= maxUploads {
-		return fmt.Errorf("%w: %d uploads of the tenant are not imported yet (at most %d)", ErrConflict, n, maxUploads)
+		return fmt.Errorf("%w: %d uploads are not imported yet (at most %d)", ErrConflict, n, maxUploads)
 	}
 	var total sql.NullInt64
 	// with the uploads done but not yet swept: their chunks still take the room
@@ -109,29 +108,23 @@ OR EXISTS (SELECT 1 FROM bundle_upload_chunks c WHERE c.upload_id = u.id)`, live
 		u.ID = NewID()
 	}
 	u.State, u.CreatedAt, u.UpdatedAt = UploadUploading, now, now
-	_, err := t.exec(ctx, "INSERT INTO bundle_uploads ("+uploadCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		u.ID, u.TenantID, u.Size, nullable(u.SHA256), u.ChunkSize, u.Options, u.State, nil, nil, 0, nil, u.CreatedBy, nil,
+	_, err := t.exec(ctx, "INSERT INTO bundle_uploads ("+uploadCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		u.ID, u.Size, nullable(u.SHA256), u.ChunkSize, u.Options, u.State, nil, nil, 0, nil, u.CreatedBy, nil,
 		t.s.d.timeArg(now), nil, t.s.d.timeArg(now))
 	return t.s.mapErr(err, "bundle upload")
 }
 
-// GetBundleUpload reads a tenant's upload.
-func (t *Tx) GetBundleUpload(ctx context.Context, tenantID, id string) (BundleUpload, error) {
-	u, err := scanUpload(t.queryRow(ctx, "SELECT "+uploadCols+" FROM bundle_uploads WHERE tenant_id = ? AND id = ?", tenantID, id))
-	return u, notFound(err, "bundle upload")
-}
-
-// GetBundleUploadByID reads an upload by id (the runner's).
-func (t *Tx) GetBundleUploadByID(ctx context.Context, id string) (BundleUpload, error) {
+// GetBundleUpload reads an upload by id.
+func (t *Tx) GetBundleUpload(ctx context.Context, id string) (BundleUpload, error) {
 	u, err := scanUpload(t.queryRow(ctx, "SELECT "+uploadCols+" FROM bundle_uploads WHERE id = ?", id))
 	return u, notFound(err, "bundle upload")
 }
 
-// ListBundleUploads lists a tenant's uploads, newest first.
-func (s *Store) ListBundleUploads(ctx context.Context, tenantID string, limit int) ([]BundleUpload, error) {
+// ListBundleUploads lists the server's uploads, newest first.
+func (s *Store) ListBundleUploads(ctx context.Context, limit int) ([]BundleUpload, error) {
 	var out []BundleUpload
-	err := s.eachRow(ctx, "SELECT "+uploadCols+" FROM bundle_uploads WHERE tenant_id = ? ORDER BY created_at DESC, id DESC"+s.limit(limit),
-		[]any{tenantID}, func(sc func(...any) error) error {
+	err := s.eachRow(ctx, "SELECT "+uploadCols+" FROM bundle_uploads ORDER BY created_at DESC, id DESC"+s.limit(limit),
+		nil, func(sc func(...any) error) error {
 			u, err := scanUpload(scanner(sc))
 			if err == nil {
 				out = append(out, u)
@@ -249,7 +242,7 @@ func (t *Tx) CompleteUpload(ctx context.Context, u BundleUpload, actor string) (
 	if !ok {
 		return u, fmt.Errorf("%w: it changed meanwhile", ErrUploadState)
 	}
-	return t.GetBundleUploadByID(ctx, u.ID)
+	return t.GetBundleUpload(ctx, u.ID)
 }
 
 // AbortUpload aborts an upload not importing.
@@ -293,12 +286,10 @@ func (t *Tx) FailUpload(ctx context.Context, id, errClass string, from ...string
 	return t.setUploadState(ctx, id, UploadFailed, from, ", error = ?", nullable(errClass))
 }
 
-// UploadsIn lists uploads in a state, oldest first (the runner's), leaving out a suspended
-// tenant's: they wait, and never crowd out the others.
+// UploadsIn lists uploads in a state, oldest first (the runner's).
 func (s *Store) UploadsIn(ctx context.Context, state string, limit int) ([]BundleUpload, error) {
 	var out []BundleUpload
-	err := s.eachRow(ctx, "SELECT "+prefixed("u.", uploadCols)+` FROM bundle_uploads u JOIN tenants t ON t.id = u.tenant_id
-WHERE u.state = ? AND (t.suspended_at IS NULL OR t.deleting_at IS NOT NULL) ORDER BY u.updated_at, u.id`+s.limit(limit),
+	err := s.eachRow(ctx, "SELECT "+uploadCols+` FROM bundle_uploads WHERE state = ? ORDER BY updated_at, id`+s.limit(limit),
 		[]any{state}, func(sc func(...any) error) error {
 			u, err := scanUpload(scanner(sc))
 			if err == nil {
@@ -313,14 +304,14 @@ WHERE u.state = ? AND (t.suspended_at IS NULL OR t.deleting_at IS NOT NULL) ORDE
 // uploads still uploading past ttl from their creation or last chunk, or maxAge from their creation,
 // and the failed ones past ttl from their failure; it answers how many.
 func (s *Store) ExpireUploads(ctx context.Context, now time.Time, ttl, maxAge time.Duration) (int64, error) {
-	type due struct{ id, tenantID, tenant, state string }
+	type due struct{ id, state string }
 	var all []due
-	err := s.eachRow(ctx, `SELECT u.id, u.tenant_id, t.name, u.state FROM bundle_uploads u JOIN tenants t ON t.id = u.tenant_id
+	err := s.eachRow(ctx, `SELECT u.id, u.state FROM bundle_uploads u
 WHERE (u.state = ? AND (u.created_at < ? OR (u.created_at < ? AND (u.last_chunk_at IS NULL OR u.last_chunk_at < ?))))
 OR (u.state = ? AND u.updated_at < ?) ORDER BY u.id`, []any{UploadUploading, s.d.timeArg(now.Add(-maxAge)), s.d.timeArg(now.Add(-ttl)),
 		s.d.timeArg(now.Add(-ttl)), UploadFailed, s.d.timeArg(now.Add(-ttl))}, func(sc func(...any) error) error {
 		var d due
-		if err := sc(&d.id, &d.tenantID, &d.tenant, &d.state); err != nil {
+		if err := sc(&d.id, &d.state); err != nil {
 			return err
 		}
 		all = append(all, d)
@@ -337,7 +328,7 @@ OR (u.state = ? AND u.updated_at < ?) ORDER BY u.id`, []any{UploadUploading, s.d
 				return err // completed or changed meanwhile: that wins
 			}
 			n++
-			return t.Event(ctx, d.tenantID, "system:gc", "bundle.upload_expire", "tenant:"+d.tenant, map[string]any{"upload": d.id, "state": d.state})
+			return t.Event(ctx, "", "system:gc", "bundle.upload_expire", "upload:"+d.id, map[string]any{"upload": d.id, "state": d.state})
 		})
 		if err != nil {
 			return n, err
@@ -383,11 +374,4 @@ func (s *Store) ChunkKeys(ctx context.Context) (map[string]bool, error) {
 		return nil
 	})
 	return out, err
-}
-
-// AbortTenantUploads aborts a deleting tenant's uploads that are not importing.
-func (t *Tx) AbortTenantUploads(ctx context.Context, tenantID string) error {
-	_, err := t.exec(ctx, "UPDATE bundle_uploads SET state = ?, updated_at = ? WHERE tenant_id = ? AND state IN (?, ?, ?)",
-		UploadAborted, t.s.d.timeArg(t.Now()), tenantID, UploadUploading, UploadQueued, UploadFailed)
-	return err
 }

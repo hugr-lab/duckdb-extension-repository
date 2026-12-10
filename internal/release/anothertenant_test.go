@@ -18,8 +18,8 @@ import (
 // Spec 0053 phase 5b-5: every tenant reads every source. A tenant follows another tenant's own source,
 // and the placement pass places what that source publishes into the follower's channel, the newer
 // version as it arrives; the follower reads the source's entry in its catalogue, its rules beside it;
-// a rule and a placement by hand take it as well. Another tenant's upstream is followed, ruled and
-// placed by no one but its tenant until 5b-6 (400, the interim).
+// a rule and a placement by hand take it as well. Phase 5b-6: an upstream is the server's, followed,
+// ruled and placed by any tenant; a removed source's builds are placed by no one.
 func TestFollowAnotherTenant(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -143,8 +143,8 @@ func TestFollowAnotherTenant(t *testing.T) {
 			t.Errorf("acme purges a build its staging holds: %v", err)
 		}
 
-		// a removed source is followed by no one, whosever it was: acme's removed upstream (by its id),
-		// a deleted tenant (by its name) (the coordinator's review)
+		// a removed source is followed by no one: a removed upstream (by its id), a deleted tenant (by
+		// its name) (the coordinator's review)
 		gone := upstreamOf(t, en, "gone")
 		landUpstream(t, en, gone, "json", "1.0", "v2.0.0")
 		must(t, func() error {
@@ -183,22 +183,20 @@ func TestFollowAnotherTenant(t *testing.T) {
 				}
 			}
 		}
-		// nor placed by hand (spec 0053 phase 5b-5, the owner's: a removed source brings no new release),
-		// but for the channel's tenant's own removed upstream, whose leftovers its administrators place
-		// (phase 4d); another tenant's removed upstream is refused as another tenant's upstream first
+		// nor placed by hand (spec 0053 phase 5b-5, the owner's: a removed source brings no new release;
+		// phase 5b-6: a removed upstream is no tenant's, so no tenant places its leftovers)
 		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "geo", release.PlaceOptions{Source: "tenant:gamma", Version: "1.0"}); !errors.Is(err, store.ErrInvalid) ||
 			!strings.Contains(err.Error(), `"tenant:gamma" is no source`) {
 			t.Errorf("beta places a deleted tenant's build: %v", err)
 		}
-		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "json", release.PlaceOptions{Source: "upstream-id:" + gone.ID, Version: "1.0"}); !errors.Is(err, store.ErrInvalid) ||
-			!strings.Contains(err.Error(), "upstream-id:"+gone.ID+" is another tenant's upstream") {
-			t.Errorf("beta places acme's removed upstream's build: %v", err)
-		}
-		if rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "upstream-id:" + gone.ID, Version: "1.0"}); err != nil || len(rs) != 1 {
-			t.Errorf("acme places its removed upstream's leftover: %+v %v", rs, err)
+		for _, tenant := range []string{"acme", "beta"} {
+			if _, _, err := en.rel.Place(ctx, admin, tenant, "prod", "json", release.PlaceOptions{Source: "upstream-id:" + gone.ID, Version: "1.0"}); !errors.Is(err, store.ErrInvalid) ||
+				!strings.Contains(err.Error(), "was removed") {
+				t.Errorf("%s places a removed upstream's build: %v", tenant, err)
+			}
 		}
 
-		// acme's upstream: no channel of beta's takes it (the interim until 5b-6)
+		// an upstream is the server's (spec 0053 phase 5b-6): beta's channels follow, rule and place it
 		upstreamOf(t, en, "theirs")
 		mirror := upstreamOf(t, en, "mirror")
 		landUpstream(t, en, mirror, "json", "1.0", "v2.0.0")
@@ -222,21 +220,22 @@ func TestFollowAnotherTenant(t *testing.T) {
 				t.Errorf("beta's catalogue of %v: %v %v", q, got, err)
 			}
 		}
-		for _, label := range []string{"upstream:theirs", "upstream:mirror"} {
-			if _, err := en.rel.SetFollow(ctx, admin, "beta", "prod", label, ""); !errors.Is(err, store.ErrInvalid) ||
-				!strings.Contains(err.Error(), "another tenant's upstream") {
-				t.Errorf("beta follows %s: %v", label, err)
-			}
-			if _, err := en.rel.SetSource(ctx, admin, "beta", "prod", "json", label, ""); !errors.Is(err, store.ErrInvalid) {
-				t.Errorf("beta's rule of %s: %v", label, err)
+		if v, err := en.rel.SetFollow(ctx, admin, "beta", "prod", "upstream:theirs", ""); err != nil || v.Source != "upstream:theirs" {
+			t.Errorf("beta follows upstream:theirs: %+v %v", v, err)
+		}
+		if v, err := en.rel.SetSource(ctx, admin, "beta", "prod", "json", "upstream:mirror", store.RuleAuto); err != nil || v.Source != "upstream:mirror" {
+			t.Errorf("beta's rule of upstream:mirror: %+v %v", v, err)
+		}
+		for _, c := range []struct{ tenant, channel string }{{"beta", "dev"}, {"acme", "staging"}} {
+			if rs, _, err := en.rel.Place(ctx, admin, c.tenant, c.channel, "json", release.PlaceOptions{Source: "upstream:mirror", Version: "1.0"}); err != nil ||
+				len(rs) != 1 || rs[0].Source != store.UpstreamSource(mirror.ID) {
+				t.Errorf("%s places the upstream's build by hand: %+v %v", c.tenant, rs, err)
 			}
 		}
-		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "json", release.PlaceOptions{Source: "upstream:mirror", Version: "1.0"}); !errors.Is(err, store.ErrInvalid) {
-			t.Errorf("beta places acme's upstream's build by hand: %v", err)
-		}
-		// acme's own channels take its upstream as before
-		if _, _, err := en.rel.Place(ctx, admin, "acme", "staging", "json", release.PlaceOptions{Source: "upstream:mirror", Version: "1.0"}); err != nil {
-			t.Errorf("acme places its upstream's build: %v", err)
+		// the placement pass places the upstream's build in beta's prod by its rule
+		pass()
+		if rs, err := en.st.ListReleases(ctx, betaProd.ID, "json"); err != nil || len(rs) != 1 || rs[0].Source != store.UpstreamSource(mirror.ID) {
+			t.Errorf("beta's prod by its rule of the upstream: %+v %v", rs, err)
 		}
 	})
 }

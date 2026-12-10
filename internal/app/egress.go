@@ -49,7 +49,10 @@ func warnEgressHosts(ctx context.Context, st *store.Store, hosts *egress.Hosts, 
 			u = &use{records: map[string]bool{}, tenants: map[string]bool{}}
 			uses[key] = u
 		}
-		u.records[tenant+"/"+record], u.tenants[tenant] = true, true
+		u.records[tenant+"/"+record] = true
+		if tenant != "" { // an upstream is the server's (spec 0053 phase 5b-6): no tenant counted
+			u.tenants[tenant] = true
+		}
 	}
 	for _, r := range issuers {
 		note(r[0], "issuer:"+r[1], r[2])
@@ -59,8 +62,8 @@ func warnEgressHosts(ctx context.Context, st *store.Store, hosts *egress.Hosts, 
 		log.Error("serve: reading upstreams", "error", err)
 	} else {
 		for _, r := range rs {
-			if r[3] != store.ModeBundle {
-				note(r[0], "upstream:"+r[1], cmp.Or(upspec.BuiltIn(r[2]), r[4]))
+			if r[2] != store.ModeBundle { // spec 0053 phase 5b-6: the server's, no tenant's
+				note("", "upstream:"+r[0], cmp.Or(upspec.BuiltIn(r[1]), r[3]))
 			}
 		}
 	}

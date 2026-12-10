@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -78,27 +80,15 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	case err != nil:
 		return nil, false, err
 	}
-	if err := s.takesSource(ctx, nil, ch.TenantID, src, o.Source); err != nil {
-		if !admin {
-			return nil, false, missing
-		}
-		return nil, false, err
-	}
-	// spec 0053 phase 5b-5: a removed source brings no new release (but the tenant's own removed
-	// upstream's leftovers); read without a lock, checked again under the channel's lock
+	// spec 0053 phase 5b-5: a removed source brings no new release (phase 5b-6: whosever it was, a
+	// removed upstream being no tenant's); read without a lock, checked again under the channel's lock
 	if live, err := s.Store.LiveSource(ctx, src); err != nil {
 		return nil, false, err
 	} else if !live {
-		owner, err := s.Store.SourceOwner(ctx, src)
-		if err != nil {
-			return nil, false, err
+		if !admin {
+			return nil, false, missing
 		}
-		if err := leftover(ch.TenantID, src, owner, o.Source); err != nil {
-			if !admin {
-				return nil, false, missing
-			}
-			return nil, false, err
-		}
+		return nil, false, leftover(o.Source)
 	}
 	var placed map[string][]store.Placed
 	prev := "" // the previous channel of the order, whose live releases a promote holder places (spec 0053)
@@ -205,7 +195,7 @@ func liveIn(placed []store.Placed, channel string) (live, private bool) {
 func (s *Service) placement(ctx context.Context, tenant string, b store.Build, source, base string, a authz.Actor, how string, private bool) item {
 	vis := base
 	cr := CredentialOf(store.Release{Origin: store.OriginPlacement, Provenance: b.Provenance})
-	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, tenant, cr, b.CreatedAt)) {
+	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, cr, b.CreatedAt)) {
 		vis = store.Private
 	}
 	pm := map[string]any{}
@@ -664,6 +654,14 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	if err != nil {
 		return lookResult{}, err
 	}
+	// a passthrough channel whose upstream does not fit it takes nothing (P25, the coordinator's
+	// review of 5b-6); the pass records no look of it
+	if unfit, err := s.unfitNow(ctx, ch); err != nil || unfit {
+		if err == nil {
+			err = errUnfit
+		}
+		return lookResult{}, err
+	}
 	if r.PackageType == "" { // a rule read without its channel's type: the channel's
 		r.PackageType = ch.PackageType
 	}
@@ -794,13 +792,56 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 
 // Placer runs the placement pass (spec 0033): every Interval, the rules whose source has builds
 // the pass has not looked at, and every SweepEvery all of them; a channel's rules on one replica at a
-// time.
+// time, Workers channels at once (spec 0053 phase 5b-6, the coordinator's review: one upstream's
+// arrival reaches the channels of every tenant that follows it). Kick makes it look now at a
+// source's follows and rules: an arrival placed where it is placed at once leaves the other channels
+// to the pass.
 type Placer struct {
 	Service    *Service
 	Holder     string // this replica
 	Interval   time.Duration
 	SweepEvery time.Duration
-	Log        *slog.Logger
+	// Workers is how many channels a pass looks at at once (catalogue.placement_workers); 0:
+	// DefaultPlacementWorkers.
+	Workers int
+	Log     *slog.Logger
+
+	kickOnce sync.Once
+	kicks    chan struct{}
+	kickMu   sync.Mutex
+	kicked   map[string]bool // the sources kicked since the last kicked pass
+}
+
+// DefaultPlacementWorkers is catalogue.placement_workers' default: channels a pass looks at at once.
+const DefaultPlacementWorkers = 4
+
+func (p *Placer) kickChan() chan struct{} {
+	p.kickOnce.Do(func() { p.kicks = make(chan struct{}, 1) })
+	return p.kicks
+}
+
+// Kick asks the pass to look now at a source's follows and rules, without waiting for its interval;
+// kicks while one waits are one pass over their sources. It never blocks.
+func (p *Placer) Kick(source string) {
+	p.kickMu.Lock()
+	if p.kicked == nil {
+		p.kicked = map[string]bool{}
+	}
+	p.kicked[source] = true
+	p.kickMu.Unlock()
+	select {
+	case p.kickChan() <- struct{}{}:
+	default:
+	}
+}
+
+// takeKicked takes the sources kicked since the last kicked pass.
+func (p *Placer) takeKicked() []string {
+	p.kickMu.Lock()
+	defer p.kickMu.Unlock()
+	out := slices.Sorted(maps.Keys(p.kicked))
+	p.kicked = nil
+	return out
 }
 
 var errLeaseLost = errors.New("release: the placement lease was lost")
@@ -819,17 +860,25 @@ func (p *Placer) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(p.Interval)
 	defer t.Stop()
+	kicks := p.kickChan()
 	last := time.Time{}
-	for {
-		sweep := time.Since(last) >= p.SweepEvery
-		if sweep {
-			last = time.Now()
+	for tick := true; ; {
+		if tick {
+			sweep := time.Since(last) >= p.SweepEvery
+			if sweep {
+				last = time.Now()
+			}
+			p.Once(ctx, sweep)
+		} else if sources := p.takeKicked(); len(sources) > 0 {
+			p.once(ctx, false, sources) // the kicked sources' follows and rules only
 		}
-		p.Once(ctx, sweep)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			tick = true
+		case <-kicks:
+			tick = false
 		}
 	}
 }
@@ -837,7 +886,10 @@ func (p *Placer) Run(ctx context.Context) {
 // Once makes one pass: the due follows and rules, or every one (sweep); a sweep also lets the
 // collector take landed builds the catalogue keeps no more (catalogue.keep_landed), and tells the
 // other tenants of the take-backs whose fan-out did not finish (spec 0053 phase 5b-1).
-func (p *Placer) Once(ctx context.Context, sweep bool) {
+func (p *Placer) Once(ctx context.Context, sweep bool) { p.once(ctx, sweep, nil) }
+
+// once is Once over every source's follows and rules, or sources' only (a kicked pass).
+func (p *Placer) once(ctx context.Context, sweep bool, sources []string) {
 	if sweep {
 		if n, err := p.Service.TrimLanded(ctx); err != nil {
 			p.Log.Error("release: trimming landed builds", "error", err)
@@ -850,12 +902,12 @@ func (p *Placer) Once(ctx context.Context, sweep bool) {
 			p.Log.Info("release: take-backs told to the tenants holding them", "rows", n)
 		}
 	}
-	follows, err := p.Service.Store.DueFollows(ctx, sweep)
+	follows, err := p.Service.Store.DueFollows(ctx, sweep, sources...)
 	if err != nil {
 		p.Log.Error("release: listing the follows to place", "error", err)
 		return
 	}
-	rules, err := p.Service.Store.DueRules(ctx, sweep)
+	rules, err := p.Service.Store.DueRules(ctx, sweep, sources...)
 	if err != nil {
 		p.Log.Error("release: listing the rules to place", "error", err)
 		return
@@ -874,12 +926,30 @@ func (p *Placer) Once(ctx context.Context, sweep bool) {
 		}
 		byRule[r.ChannelID] = append(byRule[r.ChannelID], r)
 	}
-	for _, ch := range channels {
-		p.channel(ctx, ch, byFollow[ch], byRule[ch])
-		if ctx.Err() != nil {
-			return
-		}
+	// Workers channels at once, each under its own lease (the order of a channel's looks is its own)
+	workers := p.Workers
+	if workers <= 0 {
+		workers = DefaultPlacementWorkers
 	}
+	next := make(chan string)
+	var wg sync.WaitGroup
+	for range min(workers, len(channels)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ch := range next {
+				p.channel(ctx, ch, byFollow[ch], byRule[ch])
+			}
+		}()
+	}
+	for _, ch := range channels {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- ch
+	}
+	close(next)
+	wg.Wait()
 }
 
 func (p *Placer) channel(ctx context.Context, channelID string, follows []store.DueFollow, rules []store.DueRule) {
@@ -907,6 +977,9 @@ func (p *Placer) channel(ctx context.Context, channelID string, follows []store.
 		if errors.Is(err, errLeaseLost) {
 			return
 		}
+		if errors.Is(err, errUnfit) {
+			continue // no look recorded: looked at again once its upstream fits
+		}
 		if err != nil {
 			p.Log.Error("release: placing a follow's names", "channel", channelID, "source", f.Source, "error", err)
 			continue
@@ -926,6 +999,9 @@ func (p *Placer) channel(ctx context.Context, channelID string, follows []store.
 		res, err := p.Service.placeRule(ctx, r, renew)
 		if errors.Is(err, errLeaseLost) {
 			return // another replica goes on
+		}
+		if errors.Is(err, errUnfit) {
+			continue // no look recorded: looked at again once its upstream fits
 		}
 		if res.placed > 0 {
 			p.Log.Info("release: placed a rule's builds", "channel", r.ChannelID, "name", r.Name, "placed", res.placed)

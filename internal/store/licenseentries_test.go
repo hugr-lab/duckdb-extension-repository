@@ -47,12 +47,12 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		s.Now = func() time.Time { return clock }
 		tn, prod := fixture(t, s)
 		uid := store.NewID()
-		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
-			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-			uid, tn.ID, false, store.TimeArg(s, clock)); err != nil {
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, name, kind, mode, visibility, state, version, "+
+			"request_dry_run, created_at, created_by) VALUES (?, 'u', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+			uid, false, store.TimeArg(s, clock)); err != nil {
 			t.Fatal(err)
 		}
-		rawSource(t, s, uid, "u", tn.ID)
+		rawSource(t, s, uid, "u")
 		ps, us := store.TenantSource(tn.ID), store.UpstreamSource(uid)
 		n := 0
 		build := func(src, name string) store.Build {
@@ -60,7 +60,7 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			n++
 			b := cppBuild(tn, name, fmt.Sprintf("1.%d", n), fmt.Sprintf("%x", n%16))
 			b.Source, b.BodyHash = src, fmt.Sprintf("%064x", n)
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 			return b
 		}
 		key := func(k string) store.LicenseKey {
@@ -129,10 +129,12 @@ func TestLiveKeysPerEntry(t *testing.T) {
 			t.Fatalf("the tenant's own: %q %q", live("geo", ps), listed("geo"))
 		}
 
-		// an upstream's own build: in the catalogue, placed or not
+		// an upstream's own build: in the catalogue, placed or not; listed among the keys of the
+		// entries the tenant has to do with once its channel takes the upstream (spec 0053 phase 5b-6:
+		// an upstream is the server's, no tenant's own)
 		mirrored := build(us, "json")
 		record(mirrored, us, "3")
-		if live("json", us) != "3" || listed("json") != "3@upstream" {
+		if live("json", us) != "3" || listed("json") != "" {
 			t.Fatalf("an upstream's build in the catalogue: %q %q", live("json", us), listed("json"))
 		}
 		place(mirrored)
@@ -207,8 +209,10 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error {
 			return tx.InsertBlock(ctx, &store.Block{TenantID: tn.ID, BodyHash: ublocked.BodyHash, Reason: "bad", CreatedBy: "os:1:t"})
 		})
+		// a take-back ends both; a tenant's block ends its keys in that tenant only: the upstream still
+		// supplies the name server-wide (spec 0053 phase 5b-6: what a server licence row is read by)
 		for _, b := range []store.Build{takenBack, ublocked} {
-			if live(b.Name, us) != "" || listed(b.Name) != "" || supplied(b.Name) {
+			if live(b.Name, us) != "" || listed(b.Name) != "" || supplied(b.Name) != (b.ID == ublocked.ID) {
 				t.Fatalf("%s after: %q %q %v", b.Name, live(b.Name, us), listed(b.Name), supplied(b.Name))
 			}
 		}
@@ -275,11 +279,11 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		if l, n := betaKeys(); l != "2" || n != "geo:2@tenant" || kids() != "2" {
 			t.Fatalf("another tenant releasing the tenant's build: %q %q %q", l, n, kids())
 		}
-		// the tenant's own source, once its deletion started (as StartDeletion does: its sources removed):
+		// the tenant's own source, once its deletion started (as StartDeletion does: its source removed):
 		// its keys still count where its build is released (spec 0053 phase 5b-5, the coordinator's
 		// review: a deleted tenant's versions stay in the channels that took them, so a licence of them
 		// keeps working there; its own channels serve nothing once it is deleting)
-		for _, q := range []string{"UPDATE tenants SET deleting_at = ? WHERE id = ?", "UPDATE sources SET removed_at = ? WHERE tenant_id = ?"} {
+		for _, q := range []string{"UPDATE tenants SET deleting_at = ? WHERE id = ?", "UPDATE sources SET removed_at = ? WHERE kind = 'tenant' AND id = ?"} {
 			if err := store.ExecRaw(ctx, s, q, store.TimeArg(s, clock), tn.ID); err != nil {
 				t.Fatal(err)
 			}

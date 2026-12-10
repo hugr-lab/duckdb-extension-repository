@@ -103,14 +103,14 @@ func TestEgressHostsCredentials(t *testing.T) {
 	port := srv.Listener.Addr().(*net.TCPAddr).Port
 	cfg := hostsConfig(t, []string{"listed.example"})
 	cfg.Egress.CAFile = ca
-	cfg.Upstreams.Credentials = []config.Credential{{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://listed.example/"},
+	cfg.Upstreams.Credentials = []config.Credential{{Name: "c", Prefixes: []string{"https://listed.example/"},
 		Kind: "client_credentials", TokenURL: srv.URL + "/token", ClientID: "kista", ClientAuth: "secret", ClientSecretFile: secret,
 		Allow: []config.EgressAllow{{CIDR: "127.0.0.1/32", Ports: []uint16{uint16(port)}}}}}
 	creds, err := Credentials(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := creds.For("c", "acme", "https://listed.example/x")
+	c, err := creds.For("c", "https://listed.example/x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,8 +121,8 @@ func TestEgressHostsCredentials(t *testing.T) {
 
 // Spec 0044: at start, one warning per stored host off the list (two spellings of a host are one),
 // with its records and tenants: issuers' URLs and explicit jwks_uri (serve's one read of them),
-// upstreams' prefixes and DuckDB's built-in hosts; bundle-mode upstreams contact nothing and are
-// left out.
+// upstreams' prefixes and DuckDB's built-in hosts (spec 0053 phase 5b-6: the server's, no tenant's);
+// bundle-mode upstreams contact nothing and are left out.
 func TestWarnEgressHosts(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "kista.db"))
@@ -163,10 +163,13 @@ func TestWarnEgressHosts(t *testing.T) {
 	issuer("acme", "b", "https://listed.example", "https://keys.unlisted/jwks")
 	issuer("beta", "a", "https://idp.unlisted", "")
 	upstream := func(name, kind, prefix, mode string) {
-		in("acme", func(tx *store.Tx) error {
-			return tx.InsertUpstream(ctx, &store.Upstream{TenantID: ids["acme"], Name: name, Kind: kind, Prefix: prefix,
+		t.Helper()
+		if err := st.InTx(ctx, "", func(tx *store.Tx) error {
+			return tx.InsertUpstream(ctx, &store.Upstream{Name: name, Kind: kind, Prefix: prefix,
 				Mode: mode, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "t"})
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	upstream("core", store.UpstreamCore, "", store.ModeMirror)
 	upstream("repo", store.UpstreamRepo, "https://repo.unlisted/x", store.ModePullThrough)
@@ -179,8 +182,8 @@ func TestWarnEgressHosts(t *testing.T) {
 	}) || !slices.ContainsFunc(rs, func(r [4]string) bool { return r[0] == ids["beta"] && r[3] == "" }) {
 		t.Fatalf("IssuerURLs: %v %v", rs, err)
 	}
-	if rs, err := st.UpstreamPrefixes(ctx); err != nil || len(rs) != 5 || !slices.Contains(rs, [5]string{ids["acme"], "core", store.UpstreamCore, store.ModeMirror, ""}) ||
-		!slices.Contains(rs, [5]string{ids["acme"], "air", store.UpstreamRepo, store.ModeBundle, "https://air.unlisted/x"}) {
+	if rs, err := st.UpstreamPrefixes(ctx); err != nil || len(rs) != 5 || !slices.Contains(rs, [4]string{"core", store.UpstreamCore, store.ModeMirror, ""}) ||
+		!slices.Contains(rs, [4]string{"air", store.UpstreamRepo, store.ModeBundle, "https://air.unlisted/x"}) {
 		t.Fatalf("UpstreamPrefixes: %v %v", rs, err)
 	}
 
@@ -202,8 +205,9 @@ func TestWarnEgressHosts(t *testing.T) {
 		}
 		got = append(got, w)
 	}
-	want := []warning{{"WARN", "extensions.duckdb.org", 1, 1}, {"WARN", "idp.unlisted", 2, 2},
-		{"WARN", "keys.unlisted", 2, 1}, {"WARN", "repo.unlisted", 2, 1}}
+	// an upstream is the server's (spec 0053 phase 5b-6): its records count no tenant
+	want := []warning{{"WARN", "extensions.duckdb.org", 1, 0}, {"WARN", "idp.unlisted", 2, 2},
+		{"WARN", "keys.unlisted", 2, 1}, {"WARN", "repo.unlisted", 2, 0}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the warnings: %+v\n%s", got, buf.String())
 	}

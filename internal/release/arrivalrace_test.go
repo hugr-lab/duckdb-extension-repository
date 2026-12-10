@@ -22,10 +22,6 @@ func TestArrivalRaceNewerLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.publish(t, cpp("1.0"))
-		prod, err := p.st.GetChannel(ctx, "acme", "prod")
-		if err != nil {
-			t.Fatal(err)
-		}
 		src := p.own
 		var once sync.Once
 		release.SetBeforeInsert(p.rel, func(name string, vs []string) {
@@ -34,13 +30,13 @@ func TestArrivalRaceNewerLive(t *testing.T) {
 			}
 			once.Do(func() { // another arrival, placed meanwhile
 				p.publish(t, cpp("1.1"))
-				if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"tresor"}, ""); err != nil {
+				if err := p.rel.PlaceArrivals(ctx, src, []string{"tresor"}, ""); err != nil {
 					t.Error(err)
 				}
 			})
 		})
 		defer release.SetBeforeInsert(p.rel, nil)
-		if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"tresor"}, ""); err != nil {
+		if err := p.rel.PlaceArrivals(ctx, src, []string{"tresor"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		if got := p.prod(t); got != "1.1@v2.0.0:active" {
@@ -57,6 +53,8 @@ func TestArrivalRaceNewerLive(t *testing.T) {
 // hashes) are ordered by what its cells hold, read again in the insert's transaction
 // (Tx.SourceBuilds, Tx.CellBodies): the look chooses f0e1d2c, the upstream's cell then holds
 // 0a1b2c3 (a string sorting lower), placed meanwhile; f0e1d2c is not made, prod serves 0a1b2c3.
+// prod is the asking channel (spec 0053 phase 5b-6, P22: an upstream's arrival is placed at once in
+// the asking channel and the passthrough followers only).
 func TestArrivalRaceUpstreamOrder(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p := newPlacing(t, en)
@@ -64,7 +62,7 @@ func TestArrivalRaceUpstreamOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := store.Upstream{TenantID: prod.TenantID, Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
+		u := store.Upstream{Name: "theirs", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/stable",
 			Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive,
 			CreatedBy: "os:1:t"}
 		must(t, func() error {
@@ -75,10 +73,10 @@ func TestArrivalRaceUpstreamOrder(t *testing.T) {
 			t.Helper()
 			b := store.Build{Source: src, Name: "json", PackageVersion: version, Platform: "linux_amd64",
 				ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: hash, Origin: store.OriginUpstream, Visibility: store.Public,
-				Checked: true, CreatedBy: "system:upstream:acme/theirs"}
+				Checked: true, CreatedBy: "system:upstream:theirs"}
 			must(t, func() error {
 				return p.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if err := tx.FindOrInsertBuild(ctx, u.TenantID, &b); err != nil {
+					if err := tx.FindOrInsertBuild(ctx, "", &b); err != nil { // an upstream's intake names no tenant
 						return err
 					}
 					return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "json",
@@ -97,13 +95,13 @@ func TestArrivalRaceUpstreamOrder(t *testing.T) {
 			}
 			once.Do(func() { // the upstream's next build, landed and placed meanwhile
 				land("0a1b2c3", strings.Repeat("b", 64))
-				if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"json"}, ""); err != nil {
+				if err := p.rel.PlaceArrivals(ctx, src, []string{"json"}, prod.ID); err != nil {
 					t.Error(err)
 				}
 			})
 		})
 		defer release.SetBeforeInsert(p.rel, nil)
-		if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"json"}, ""); err != nil {
+		if err := p.rel.PlaceArrivals(ctx, src, []string{"json"}, prod.ID); err != nil {
 			t.Fatal(err)
 		}
 		rs, err := p.st.ListReleases(ctx, prod.ID, "json")
@@ -136,7 +134,7 @@ func TestArrivalRaceCompletion(t *testing.T) {
 		}
 		src := p.own
 		p.toCat(t, "tresor", cpp("1.0"))
-		if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"tresor"}, ""); err != nil {
+		if err := p.rel.PlaceArrivals(ctx, src, []string{"tresor"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		must(t, func() error {
@@ -162,7 +160,7 @@ func TestArrivalRaceCompletion(t *testing.T) {
 		})
 		defer release.SetBeforeInsert(p.rel, nil)
 		p.toCat(t, "tresor", on21("1.0"))
-		if err := p.rel.PlaceArrivals(ctx, prod.TenantID, src, []string{"tresor"}, ""); err != nil {
+		if err := p.rel.PlaceArrivals(ctx, src, []string{"tresor"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		seqs := func() map[string]int64 {

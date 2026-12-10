@@ -55,23 +55,23 @@ var (
 	MaxEntryVersions   = 100
 	MaxUpstreamKeys    = 10
 	MaxUpstreamCells   = 20000
-	MaxTenantCells     = 100000
 )
 
-// Upstream is a source a tenant mirrors from into the catalogue (spec 0053 phase 4b: channels take
-// its builds by their rules and follows; phase 4d: it has no home channel).
+// Upstream is a source the server mirrors from into the catalogue (spec 0053 phase 4b: channels take
+// its builds by their rules and follows; phase 4d: it has no home channel; phase 5b-6: it is the
+// server's, a server administrator's, and any tenant's channels take it).
 type Upstream struct {
-	ID, TenantID, Name, Kind, Prefix string
-	Mode, Visibility, State          string
-	Version                          int64
-	RequestedAt                      time.Time // zero: no run requested
-	RequestDryRun                    bool
-	NextRunAt, LastRunAt             time.Time
-	LastRun                          string // JSON
-	CreatedAt                        time.Time
-	CreatedBy                        string
-	Credential                       string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
-	FetchMode                        string // FetchEager or FetchLazy (spec 0032)
+	ID, Name, Kind, Prefix  string
+	Mode, Visibility, State string
+	Version                 int64
+	RequestedAt             time.Time // zero: no run requested
+	RequestDryRun           bool
+	NextRunAt, LastRunAt    time.Time
+	LastRun                 string // JSON
+	CreatedAt               time.Time
+	CreatedBy               string
+	Credential              string // a configured credential's name (spec 0009 phase 3), or tenant:<name> (spec 0049); "": none
+	FetchMode               string // FetchEager or FetchLazy (spec 0032)
 	// RemoteKista says a repository upstream's remote answered kista's names route (spec 0039: what
 	// "*" on a mirror takes; spec 0053 phase 5b-1: a remote's revocations are never read).
 	RemoteKista bool
@@ -153,23 +153,28 @@ type UpstreamCell struct {
 	FetchedAt                                 time.Time
 }
 
-// TenantUpstreamLock is the lock that orders allowlist changes against releases of other origins
-// in a tenant (spec 0009); it is taken before any channel lock.
-func TenantUpstreamLock(tenantID string) string { return "kista/tenant-upstreams/" + tenantID }
-
-// UpstreamLock is an upstream source's lock (spec 0053 phase 5b-1): every intake of the upstream's
-// builds takes it, and so does a take-back of its source, so no build of a taken-back version lands
-// unseen by it. It is taken after the tenant's upstream lock and before any channel lock.
+// UpstreamLock is an upstream's one lock (spec 0053 phase 5b-1; phase 5b-6: it replaces the tenant's
+// upstream lock), before any channel lock: exclusive for every change of the upstream, a take-back
+// of its source, a lift and its removal; shared (Shared) for every intake of its builds, an insert
+// of its builds into channels (sorted, when several), a passthrough channel's follow of it and
+// creation, which read what a change writes and do not wait for each other (the coordinator's review
+// of 5b-6: one upstream's arrivals placed into many channels at once); a signed channel's follow
+// takes no upstream lock. No lock spans the server's upstreams but UpstreamsAddLock.
 func UpstreamLock(upstreamID string) string { return "kista/upstream/" + upstreamID }
 
-const upstreamCols = `id, tenant_id, name, kind, prefix, mode, visibility, state, version, requested_at,
+// UpstreamsAddLock is the lock an upstream's add takes (spec 0053 phase 5b-6, the coordinator's
+// review): adds one at a time, so limits.ceilings.upstreams, counted in the add's transaction, holds
+// under concurrent adds. Nothing else takes it.
+const UpstreamsAddLock = "kista/upstreams-add"
+
+const upstreamCols = `id, name, kind, prefix, mode, visibility, state, version, requested_at,
 request_dry_run, next_run_at, last_run_at, last_run, created_at, created_by, credential, bundle_id, bundle_created_at,
 bundle_manifest_sha256, fetch_mode, remote_kista`
 
 func scanUpstream(r interface{ Scan(...any) error }) (Upstream, error) {
 	var u Upstream
 	var prefix, lastRun, cred, bundleID, bundleSHA sql.NullString
-	err := r.Scan(&u.ID, &u.TenantID, &u.Name, &u.Kind, &prefix, &u.Mode, &u.Visibility, &u.State, &u.Version,
+	err := r.Scan(&u.ID, &u.Name, &u.Kind, &prefix, &u.Mode, &u.Visibility, &u.State, &u.Version,
 		scanTime{&u.RequestedAt}, &u.RequestDryRun, scanTime{&u.NextRunAt}, scanTime{&u.LastRunAt}, &lastRun,
 		scanTime{&u.CreatedAt}, &u.CreatedBy, &cred, &bundleID, scanTime{&u.BundleCreatedAt}, &bundleSHA, &u.FetchMode,
 		&u.RemoteKista)
@@ -195,7 +200,7 @@ func (t *Tx) SetUpstreamRemote(ctx context.Context, upstreamID string, kista boo
 // ErrUpstreamName is an upstream refused a name another live upstream has (spec 0053 phase 5b-5:
 // an upstream's name is unique among the server's live upstreams, whatever their tenants); it is
 // always wrapped with ErrExists.
-var ErrUpstreamName = errors.New("an upstream of the name exists on the server: names are unique across tenants")
+var ErrUpstreamName = errors.New("an upstream of the name exists on the server")
 
 // idShaped is a name that reads as a source's id (a UUID): upstream-id:<id> names an upstream by its
 // id, and a name never looks like one (spec 0053 phase 5b-5, the coordinator's review).
@@ -212,26 +217,26 @@ func ValidUpstreamName(name string) error {
 	return nil
 }
 
-// InsertUpstream adds an upstream with its keys, platforms and entries. The caller holds the
-// tenant's upstream lock and has validated the fields. A name another live upstream has, of any
-// tenant, is ErrExists with ErrUpstreamName.
+// InsertUpstream adds an upstream with its keys, platforms and entries. The caller has validated
+// the fields. A name another upstream has is ErrExists with ErrUpstreamName (spec 0053 phase 5b-6:
+// ux_upstreams_name; a removed upstream's row is gone, its source's row kept).
 func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 	if err := ValidUpstreamName(u.Name); err != nil {
 		return err
 	}
 	var n int
-	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM upstreams WHERE tenant_id = ?", u.TenantID).Scan(&n); err != nil {
+	if err := t.queryRow(ctx, "SELECT COUNT(*) FROM upstreams").Scan(&n); err != nil {
 		return err
 	}
-	if n >= MaxUpstreams {
-		return fmt.Errorf("%w: a tenant holds at most %d upstreams", ErrInvalid, MaxUpstreams)
+	if n >= MaxUpstreams { // limits.ceilings.upstreams: the server's upstreams (spec 0053 phase 5b-6, P23)
+		return fmt.Errorf("%w: the server holds at most %d upstreams", ErrInvalid, MaxUpstreams)
 	}
 	u.ID, u.CreatedAt, u.Version = NewID(), t.Now(), 1
 	if u.FetchMode == "" {
 		u.FetchMode = FetchEager
 	}
-	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		u.ID, u.TenantID, u.Name, u.Kind, nullable(u.Prefix), u.Mode, u.Visibility, u.State, u.Version,
+	_, err := t.exec(ctx, "INSERT INTO upstreams ("+upstreamCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		u.ID, u.Name, u.Kind, nullable(u.Prefix), u.Mode, u.Visibility, u.State, u.Version,
 		t.s.d.nullTimeArg(u.RequestedAt), u.RequestDryRun, t.s.d.nullTimeArg(u.NextRunAt), nil, nil,
 		t.s.d.timeArg(u.CreatedAt), u.CreatedBy, nullable(u.Credential), nil, nil, nil, u.FetchMode,
 		u.RemoteKista)
@@ -242,7 +247,7 @@ func (t *Tx) InsertUpstream(ctx context.Context, u *Upstream) error {
 	}
 	// spec 0053 phase 5a-4: its source's row; phase 5b-5: its name unique among the server's live
 	// upstreams
-	if err := t.insertSource(ctx, KeySourceUpstream, u.ID, u.Name, u.TenantID); errors.Is(err, ErrExists) {
+	if err := t.insertSource(ctx, KeySourceUpstream, u.ID, u.Name); errors.Is(err, ErrExists) {
 		return fmt.Errorf("%w: upstream %s: %w", ErrExists, u.Name, ErrUpstreamName)
 	} else if err != nil {
 		return err
@@ -288,9 +293,9 @@ func (t *Tx) putDuckDBVersions(ctx context.Context, upstreamID string, versions 
 	return nil
 }
 
-// GetUpstream reads a tenant's upstream by name, with its keys, platforms and entries.
-func (t *Tx) GetUpstream(ctx context.Context, tenantID, name string) (Upstream, error) {
-	u, err := scanUpstream(t.queryRow(ctx, "SELECT "+upstreamCols+" FROM upstreams WHERE tenant_id = ? AND name = ?", tenantID, name))
+// GetUpstream reads an upstream by name, with its keys, platforms and entries.
+func (t *Tx) GetUpstream(ctx context.Context, name string) (Upstream, error) {
+	u, err := scanUpstream(t.queryRow(ctx, "SELECT "+upstreamCols+" FROM upstreams WHERE name = ?", name))
 	if err != nil {
 		return u, notFound(err, "upstream "+name)
 	}
@@ -373,8 +378,9 @@ func (t *Tx) upstreamLists(ctx context.Context, u *Upstream) error {
 }
 
 // DiscoveryRoom is how many names a "*" mirror may keep (spec 0039): at most MaxDiscoveredNames, and
-// no more than its matrix and the tenant's room left by the other upstreams hold beside its explicit
-// entries. The one decision the run, the asks and TenantCells follow, as only kept names are stored.
+// no more than its matrix holds beside its explicit entries (spec 0053 phase 5b-6: no tenant's room
+// shared with other upstreams). The one decision the run, the asks and UpstreamCells follow, as only
+// kept names are stored.
 func (t *Tx) DiscoveryRoom(ctx context.Context, u Upstream) (int, error) {
 	var versions int
 	if err := t.queryRow(ctx, "SELECT "+matrixCount+" FROM upstreams u WHERE u.id = ?", u.ID).Scan(&versions); err != nil {
@@ -384,17 +390,13 @@ func (t *Tx) DiscoveryRoom(ctx context.Context, u Upstream) (int, error) {
 	if per == 0 {
 		return MaxDiscoveredNames, nil
 	}
-	others, err := t.TenantCells(ctx, u.TenantID, u.ID)
-	if err != nil {
-		return 0, err
-	}
 	explicit := 0
 	for _, e := range u.Entries {
 		if e.Name != "*" {
 			explicit++
 		}
 	}
-	return max(0, min(MaxDiscoveredNames, min(MaxUpstreamCells, MaxTenantCells-others)/per-explicit)), nil
+	return max(0, min(MaxDiscoveredNames, MaxUpstreamCells/per-explicit)), nil
 }
 
 // SetUpstreamNames records the names a "*" mirror discovered (spec 0039) from the names its remote
@@ -493,9 +495,9 @@ func (t *Tx) strings(ctx context.Context, q string, args ...any) ([]string, erro
 	return out, rows.Err()
 }
 
-// ListUpstreams lists a tenant's upstreams by name, with their children.
-func (t *Tx) ListUpstreams(ctx context.Context, tenantID string) ([]Upstream, error) {
-	rows, err := t.query(ctx, "SELECT "+upstreamCols+" FROM upstreams WHERE tenant_id = ? ORDER BY name", tenantID)
+// ListUpstreams lists the server's upstreams by name, with their children.
+func (t *Tx) ListUpstreams(ctx context.Context) ([]Upstream, error) {
+	rows, err := t.query(ctx, "SELECT "+upstreamCols+" FROM upstreams ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
@@ -527,9 +529,17 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 		return ErrConflict
 	}
 	// spec 0053 phase 5a-4: its source's row first (the lock order of an arrival, which reads it
-	// first: SourceLive), kept, marked removed (its builds stay attributed to the tenant until 5b);
-	// nothing arrives from it any more
-	if err := t.removeSources(ctx, KeySourceUpstream, u.ID); err != nil {
+	// first: SourceLive), kept, marked removed; nothing arrives from it any more (a caller that marked
+	// it already, RemoveUpstreamSource, finds it marked)
+	if err := t.RemoveUpstreamSource(ctx, u.ID); err != nil {
+		return err
+	}
+	// its leases' rows, held or not (spec 0053 phase 5b-6, the coordinator's reviews): its runs', its
+	// cells' and its relay's. A run renews its lease with RenewLease, which finds the row gone: the run
+	// ends at its next renewal, re-inserting nothing; whatever it writes meanwhile of the upstream finds
+	// its rows gone, its source removed
+	if _, err := t.exec(ctx, "DELETE FROM leases WHERE name = ? OR name LIKE ? OR name = ?",
+		UpstreamLock(u.ID), UpstreamLock(u.ID)+"/%", LicenseRelayLease(u.ID)); err != nil {
 		return err
 	}
 	if err := t.DeleteLicenseKeysOf(ctx, KeySourceUpstream, u.ID); err != nil {
@@ -547,6 +557,13 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 	// spec 0033: nothing follows a gone source; spec 0041: its decisions after its row, which a
 	// decision being written holds (LiveSource), so that decision is deleted too
 	return t.dropFollows(ctx, UpstreamSource(u.ID))
+}
+
+// RemoveUpstreamSource marks an upstream's source removed (its row kept; spec 0053 phase 5a-4), the
+// first write of its removal: what reads the source live (an arrival, a follow) sees it removed from
+// then on, and the removal reads its followers and the channels taking it after it.
+func (t *Tx) RemoveUpstreamSource(ctx context.Context, upstreamID string) error {
+	return t.removeSources(ctx, KeySourceUpstream, upstreamID)
 }
 
 // SetUpstream changes an upstream's visibility or state (compare-and-set; expected 0 skips the
@@ -732,29 +749,20 @@ func (t *Tx) MatrixVersions(ctx context.Context, u Upstream) ([]string, error) {
 	return out, rows.Err()
 }
 
-// TenantCells counts the cells of the matrices of a tenant's upstreams other than one: entries ×
-// platforms × the matrix's DuckDB versions (spec 0053 phase 4b: matrixCount); a mirror's "*" is the
-// names it discovered (spec 0039).
-func (t *Tx) TenantCells(ctx context.Context, tenantID, exceptUpstreamID string) (int, error) {
-	rows, err := t.query(ctx, `SELECT
- ((SELECT COUNT(*) FROM upstream_entries e WHERE e.upstream_id = u.id AND NOT (e.name = '*' AND u.mode <> 'pull-through')) +
+// matrixCells is, in a statement over upstreams u, the cells of u's matrix: entries × platforms ×
+// the matrix's DuckDB versions (spec 0053 phase 4b: matrixCount); a mirror's "*" is the names it
+// discovered (spec 0039).
+const matrixCells = `((SELECT COUNT(*) FROM upstream_entries e WHERE e.upstream_id = u.id AND NOT (e.name = '*' AND u.mode <> 'pull-through')) +
   (SELECT COUNT(*) FROM upstream_names d WHERE d.upstream_id = u.id)) *
  (SELECT COUNT(*) FROM upstream_platforms p WHERE p.upstream_id = u.id) *
- `+matrixCount+`
-FROM upstreams u WHERE u.tenant_id = ? AND u.id <> ?`, tenantID, exceptUpstreamID)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	total := 0
-	for rows.Next() {
-		var n int
-		if err := rows.Scan(&n); err != nil {
-			return 0, err
-		}
-		total += n
-	}
-	return total, rows.Err()
+ ` + matrixCount
+
+// UpstreamCells counts the cells of an upstream's matrix as stored (spec 0053 phase 5b-6, P23: the
+// cap is per upstream, limits.ceilings.upstream_cells; no tenant's sum).
+func (t *Tx) UpstreamCells(ctx context.Context, upstreamID string) (int, error) {
+	var n int
+	err := t.queryRow(ctx, "SELECT "+matrixCells+" FROM upstreams u WHERE u.id = ?", upstreamID).Scan(&n)
+	return n, notFound(err, "upstream")
 }
 
 // RequestUpstreamRun asks for a run; a real request pending with a dry one makes one real run.
@@ -777,13 +785,13 @@ func (s *Store) DueUpstreams(ctx context.Context, now time.Time, scheduled bool)
 	err := s.InTx(ctx, "", func(tx *Tx) error {
 		var err error
 		if !scheduled {
-			out, err = tx.strings(ctx, "SELECT id FROM upstreams WHERE state = ? AND mode <> ? AND requested_at IS NOT NULL AND tenant_id IN (SELECT id FROM tenants WHERE deleting_at IS NULL) ORDER BY id",
+			out, err = tx.strings(ctx, "SELECT id FROM upstreams WHERE state = ? AND mode <> ? AND requested_at IS NOT NULL ORDER BY id",
 				UpstreamActive, ModeBundle)
 			return err
 		}
 		// requested runs first, then the longest due
 		// a bundle-mode upstream is never run, even with a request (spec 0014)
-		out, err = tx.strings(ctx, `SELECT id FROM upstreams WHERE state = ? AND mode <> ? AND tenant_id IN (SELECT id FROM tenants WHERE deleting_at IS NULL) AND (requested_at IS NOT NULL OR
+		out, err = tx.strings(ctx, `SELECT id FROM upstreams WHERE state = ? AND mode <> ? AND (requested_at IS NOT NULL OR
 (mode = ? AND (next_run_at IS NULL OR next_run_at <= ?)))
 ORDER BY CASE WHEN requested_at IS NULL THEN 1 ELSE 0 END, CASE WHEN next_run_at IS NULL THEN 0 ELSE 1 END, next_run_at, id`,
 			UpstreamActive, ModeBundle, ModeMirror, s.d.timeArg(now))
@@ -833,11 +841,14 @@ ON CONFLICT (upstream_id, duckdb_version, platform, name) DO NOTHING`, upstreamI
 }
 
 // AskState is what a lazy mirror's first request reads of a cell (spec 0032), outside any write
-// transaction: when it was last asked for (zero: never), whether it has a record, and whether a fetch
-// holds its lease.
+// transaction: when it was last asked for (zero: never), whether it has a record, whether a fetch
+// holds its lease, and the body its record holds ("" for none: a record holds a body when it is
+// landed or unchanged, or failed keeping the body it had; spec 0053 phase 5b-6, the coordinator's
+// review: a cell another tenant's ask or a run brought, which the asking channel has not placed yet).
 type AskState struct {
 	AskedAt          time.Time
 	Recorded, Leased bool
+	BodyHash         string
 }
 
 // ReadAsk reads a cell's AskState; lease is its lease's name.
@@ -848,12 +859,18 @@ AND platform = ? AND name = ?`), upstreamID, duckdbVersion, platform, name).Scan
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return st, err
 	}
-	var n int
-	if err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT COUNT(*) FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ?
-AND platform = ? AND name = ?`), upstreamID, duckdbVersion, platform, name).Scan(&n); err != nil {
+	var outcome string
+	var body sql.NullString
+	switch err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT outcome, body_hash FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ?
+AND platform = ? AND name = ?`), upstreamID, duckdbVersion, platform, name).Scan(&outcome, &body); {
+	case err == nil:
+		st.Recorded = true
+		if outcome == CellLanded || outcome == CellUnchanged || outcome == CellFailed {
+			st.BodyHash = body.String
+		}
+	case !errors.Is(err, sql.ErrNoRows):
 		return st, err
 	}
-	st.Recorded = n > 0
 	_, until, found, err := s.LeaseState(ctx, lease)
 	st.Leased = found && until.After(s.Now())
 	return st, err
@@ -911,60 +928,30 @@ func (t *Tx) MakeDue(ctx context.Context, upstreamID string) error {
 }
 
 // MatrixOver lists what a DuckDB version just registered (dev: a development build) takes past the
-// matrix caps (spec 0053 phase 4b): it joins the matrix of every upstream without a list of its own
-// (a development build only a repository upstream's), so each such upstream over MaxUpstreamCells,
-// and each tenant of one over MaxTenantCells, as "tenant/upstream (N cells)" and "tenant (N cells)".
-// Called in the version's transaction, after its insert.
+// matrix cap (spec 0053 phase 4b): it joins the matrix of every upstream without a list of its own (a
+// development build only a repository upstream's), so each such upstream over MaxUpstreamCells, as
+// "<upstream> (N cells)" (phase 5b-6, P23: no tenant's sum). Called in the version's transaction,
+// after its insert.
 func (t *Tx) MatrixOver(ctx context.Context, dev bool) ([]string, error) {
-	rows, err := t.query(ctx, `SELECT tn.name, u.name, u.kind,
- (SELECT COUNT(*) FROM upstream_duckdb_versions o WHERE o.upstream_id = u.id),
- ((SELECT COUNT(*) FROM upstream_entries e WHERE e.upstream_id = u.id AND NOT (e.name = '*' AND u.mode <> 'pull-through')) +
-  (SELECT COUNT(*) FROM upstream_names d WHERE d.upstream_id = u.id)) *
- (SELECT COUNT(*) FROM upstream_platforms p WHERE p.upstream_id = u.id) *
- `+matrixCount+`
-FROM upstreams u JOIN tenants tn ON tn.id = u.tenant_id ORDER BY tn.name, u.name`)
+	rows, err := t.query(ctx, `SELECT u.name, u.kind, (SELECT COUNT(*) FROM upstream_duckdb_versions o WHERE o.upstream_id = u.id),
+ `+matrixCells+`
+FROM upstreams u ORDER BY u.name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	type up struct {
-		name     string
-		cells    int
-		affected bool
-	}
-	byTenant := map[string][]up{}
-	var tenants []string
+	var over []string
 	for rows.Next() {
-		var tenant, name, kind string
+		var name, kind string
 		var own, cells int
-		if err := rows.Scan(&tenant, &name, &kind, &own, &cells); err != nil {
+		if err := rows.Scan(&name, &kind, &own, &cells); err != nil {
 			return nil, err
 		}
-		if byTenant[tenant] == nil {
-			tenants = append(tenants, tenant)
-		}
-		byTenant[tenant] = append(byTenant[tenant], up{name, cells, own == 0 && (!dev || kind == UpstreamRepo)})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	var over []string
-	for _, tenant := range tenants {
-		total, grows := 0, false
-		for _, u := range byTenant[tenant] {
-			total += u.cells
-			if u.affected {
-				grows = true
-				if u.cells > MaxUpstreamCells {
-					over = append(over, fmt.Sprintf("%s/%s (%d cells)", tenant, u.name, u.cells))
-				}
-			}
-		}
-		if grows && total > MaxTenantCells {
-			over = append(over, fmt.Sprintf("%s (%d cells)", tenant, total))
+		if own == 0 && (!dev || kind == UpstreamRepo) && cells > MaxUpstreamCells {
+			over = append(over, fmt.Sprintf("%s (%d cells)", name, cells))
 		}
 	}
-	return over, nil
+	return over, rows.Err()
 }
 
 // MakeMatrixDue makes due now every mirror whose matrix is the DuckDB versions registered on the
@@ -1162,15 +1149,25 @@ func (t *Tx) TenantChannelIDs(ctx context.Context, tenantID string) ([]string, e
 	return t.strings(ctx, "SELECT id FROM channels WHERE tenant_id = ? ORDER BY id", tenantID)
 }
 
+// ChannelsTaking lists the ids of the channels that take a source, whatever their tenant (spec 0053
+// phase 5b-6: an upstream's change renews their snapshots): those that follow it, have a rule naming
+// it, or hold a release of it; a deleting tenant's left out. By id.
+func (t *Tx) ChannelsTaking(ctx context.Context, source string) ([]string, error) {
+	return t.strings(ctx, `SELECT c.id FROM channels c JOIN tenants tn ON tn.id = c.tenant_id WHERE tn.deleting_at IS NULL AND (
+ EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?)
+ OR EXISTS (SELECT 1 FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.source = ?)
+ OR EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = c.id AND r.source = ?)) ORDER BY c.id`, source, source, source)
+}
+
 // PullThrough is what serving needs about an upstream a channel takes names from, to offer a miss to
 // a pull-through upstream (spec 0009 phase 2) or a lazy mirror (spec 0032), decided without the
 // database (it is part of the channel's snapshot). Spec 0053 phase 4b: an upstream fills the
 // catalogue, and a channel asks one it follows, or one a rule of the channel names.
 type PullThrough struct {
-	UpstreamID, TenantID string
-	Platforms, Names     map[string]bool
-	Any                  bool // "*": any name no upstream the channel follows lists, but an alias
-	Lazy                 bool // a lazy mirror: a miss is an ask
+	UpstreamID       string
+	Platforms, Names map[string]bool
+	Any              bool // "*": any name no upstream the channel follows lists, but an alias
+	Lazy             bool // a lazy mirror: a miss is an ask
 	// Asks says a miss may be offered to it: an active pull-through upstream or lazy mirror. An eager
 	// mirror, a bundle-mode or a paused upstream the channel follows is listed too: the first upstream
 	// the channel follows that lists a name decides it, and when that one does not ask, nothing is
@@ -1255,7 +1252,7 @@ func (s *Store) ChannelPullThrough(ctx context.Context, channelID string) ([]Pul
 			if !followed[src] && !asks {
 				continue
 			}
-			p := PullThrough{UpstreamID: u.ID, TenantID: u.TenantID, Platforms: map[string]bool{}, Names: map[string]bool{},
+			p := PullThrough{UpstreamID: u.ID, Platforms: map[string]bool{}, Names: map[string]bool{},
 				Lazy: u.Mode == ModeMirror, Asks: asks, Followed: followed[src], Ruled: ruled[src], Versions: map[string]bool{}}
 			for _, x := range u.Platforms {
 				p.Platforms[x] = true

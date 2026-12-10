@@ -15,7 +15,7 @@ func TestCatalogueFull(t *testing.T) {
 	ta := m.toks["tenant admin"]
 	key := m.addKey(t, ta, "acme")
 	first := built(t, "1.0", "geo_tools_duckdb_cpp_init")
-	used, err := m.st.SourceUsage(ctx, m.tenantID(t), store.TenantSource(m.tenantID(t)))
+	used, err := m.st.SourceUsage(ctx, store.TenantSource(m.tenantID(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

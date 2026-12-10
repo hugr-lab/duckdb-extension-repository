@@ -320,14 +320,15 @@ before httpfs is available; the channel answers the same bytes over `https`.
 - It has no keys and no `.well-known` file, and it never looks at a token: its releases are public
   to anyone who can reach it. Its guarantee is the allowlist of the upstream it follows.
 - It is one follow of a `duckdb-core` upstream (spec 0053), and serves every name its upstream
-  brought, whatever the tenant's signed channels hold; with its upstream removed, it serves nothing. A client
+  brought, whatever the tenant's signed channels hold; while its upstream is private or lazy, or
+  once it is removed, it serves nothing. A client
   names the repository it installs from: `INSTALL httpfs FROM <signed channel>` takes the tenant's
   own build, autoloading installs DuckDB's from the passthrough channel.
 
 The server side:
 
 ```bash
-kista admin -config kista.yaml upstream add acme core-pass -kind duckdb-core \
+kista admin -config kista.yaml upstream add core-pass -kind duckdb-core \
   -platforms linux_amd64,osx_arm64 -extensions inet,spatial,httpfs -public
 kista admin -config kista.yaml channel create acme/core -kind passthrough -upstream core-pass
 kista admin -config kista.yaml channel versions acme/core -add v2.0.0

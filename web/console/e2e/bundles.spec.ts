@@ -2,8 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { randomBytes } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 
-// A bundle uploaded from the console (spec 0014 phase 2): a server administrator's, on tenant
-// acme's Upstreams page. e2e/run.sh set chunks of 1 MiB. The upload is stopped while a chunk hangs,
+// A bundle uploaded from the console (spec 0014 phase 2): a server administrator's, on the server's
+// Bundle uploads page (spec 0053 phase 5b-6: an upload is the server's). e2e/run.sh set chunks of 1 MiB. The upload is stopped while a chunk hangs,
 // the page reloaded, and the upload resumes with the chunks the server lacks; the file is no bundle, so its import fails, as
 // the page then says.
 
@@ -17,17 +17,16 @@ async function signIn(page: Page, user: string) {
   await page.locator('#kc-login').click()
 }
 
-async function upstreamsOfAcme(page: Page) {
+async function bundleUploads(page: Page) {
   await signIn(page, 'root')
-  await page.getByRole('link', { name: 'acme', exact: true }).click()
-  await page.getByRole('navigation').getByRole('link', { name: 'Upstreams', exact: true }).click()
+  await page.getByRole('navigation').getByRole('link', { name: 'Bundle uploads', exact: true }).click()
   await expect(page.getByText('Upload a bundle')).toBeVisible()
 }
 
 test('a bundle uploaded in chunks, stopped, resumed after a reload, its import shown', async ({ page }, info) => {
   const path = info.outputPath('acme.kbundle')
   writeFileSync(path, randomBytes(3.5 * 1024 * 1024)) // chunks 0..3
-  await upstreamsOfAcme(page)
+  await bundleUploads(page)
 
   // chunk 2 never answers: the others are received, then the page goes. Its request is held, and
   // failed once the page stopped it, before the route goes: unrouting ends the interception, which
@@ -57,7 +56,7 @@ test('a bundle uploaded in chunks, stopped, resumed after a reload, its import s
   // a reload ends the session (it lives in memory); the upload is kept by the browser
   await page.reload()
   puts.length = 0
-  await upstreamsOfAcme(page)
+  await bundleUploads(page)
   // the list of unfinished uploads is read after the reload: give a slow runner its time
   await expect(page.getByText(/3 of 4 chunks received\) did not finish\. Pick the same file to resume it\./)).toBeVisible({ timeout: 30_000 })
   await page.getByLabel('Bundle file').setInputFiles(path)

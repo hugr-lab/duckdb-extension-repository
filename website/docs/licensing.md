@@ -101,9 +101,8 @@ relayed from `org`.
   `tenant:<a tenant's name>` and `upstream-id:<id>`, resolved server-wide (spec 0053 phase 5b-5: an
   entry is the catalogue's, and any tenant may serve it). The entry must be a live upstream or a live
   tenant's own source, whose builds can declare keys: an unknown, removed or malformed source, or a
-  DuckDB core or community upstream answers `400` naming why. An import into another tenant's
-  upstream's entry is `400` too ("… is another tenant's upstream") until upstreams are the server's:
-  no channel of the tenant takes that source meanwhile. A removal also takes the id form of a
+  DuckDB core or community upstream answers `400` naming why. Any upstream's entry takes a tenant's
+  import: upstreams are the server's, and any tenant's channel may take their builds. A removal also takes the id form of a
   removed upstream, or a deleted tenant's name, whose entry still holds a licence of the tenant.
 - **Only that entry's keys count**: an import or a relay verifies the licence against the keys live
   for its entry, and a channel serves the licence of the entry it serves the name from. No other
@@ -125,7 +124,7 @@ would accept at that moment: per name and key, the entries it is live for, any s
 phase 5b-5: an upstream's in the catalogue, a tenant's own source's once the tenant releases its
 build), each with the number of
 its builds that count declaring it (the tenant's own build in the catalogue alone is not listed).
-Without `?source=`, the entries the tenant has to do with: its own sources, the entries its licences
+Without `?source=`, the entries the tenant has to do with: its own source, the entries its licences
 name, and the sources its channels take (by a rule, a follow or a release). A key
 listed for several entries is declared by several sources. Keys the server refuses are left out. With
 `?source=`, one entry's keys: an empty list when it has none, `400` as for a write (an unknown,
@@ -203,8 +202,7 @@ the upstream's **own entry** (`upstream:<name>`) as a [server row](#server-rows)
 
 - it is in force;
 - the upstream supplies that extension: a build of it that the upstream brought is in the
-  catalogue (not taken back, its body not blocked in the tenant), whatever a channel's delay or
-  yank.
+  catalogue (not taken back), whatever a channel's delay or yank, or a tenant's block.
   An upstream does not hand out licences for names it does not supply (`not_supplied`), and a
   licence it stored before for a name it no longer supplies is removed (revoked);
 - it verifies against the keys live for the upstream's entry (`kid_untrusted`).
@@ -214,13 +212,14 @@ one's grace has ended or its key is no longer live (or the server refuses it), a
 [older](#older-licences-are-refused) than the server row the entry holds from its issuer for its
 holder (refused `older`, the stored licence staying: a licence that lasts longer no longer replaces
 a later one of the same issuer and holder). A tenant's import in the entry is the tenant's own row:
-the relay never replaces or removes it, and it wins in its tenant while it counts. A licence
+the relay never replaces or removes it, and it wins in its tenant while it counts. The keys are
+read server-wide: the upstream's builds in the catalogue, not taken back. A licence
 refused for its key stays stored if this upstream relayed it before, and is tried again at the next
 run (a key no live build declares now, a rotation under way): it ends with its grace meanwhile, and
 it is not served while no live build of the entry declares its key.
 
 Each entry gets the organisation's licence through its own relay or an import: two upstreams of one
-remote (Enterest's `prod` and `nightly` mirrored into a tenant's `prod` and `nightly`) each store
+remote (Enterest's `prod` and `nightly` mirrored into a site's `prod` and `nightly`) each store
 their own copy, and a renewal reaching either first is taken by each at its own run. An upstream's
 relay governs only the server rows of its own entry: one it stops listing is removed (revoked),
 an import is never removed by it, and another entry's copy is that entry's. A licence the upstream
@@ -237,11 +236,12 @@ its entry and level.
 **A bundle**, for an air-gapped site. The site's plan asks for licences
 (`kista admin bundle plan -licenses`, optionally with the holder it expects), the exporting kista
 carries the licences it holds for the names whose files the bundle carries
-(`bundle export -licenses`: for each name, the licence of the entry the files come from, the
-exporting tenant's mirror or the source its own channel serves the name from), and the import reads
-each licence once, even when several of the bundle's sources carry it, once the files are in and
-placed. It goes into **each** bundle-mode upstream of a carrying source that supplies the name and
-whose live keys verify it, as a [server row](#server-rows),
+(`bundle export -licenses`: for each name, the licence of the entry the files come from: an
+upstream source's the server's rows, never a tenant's own import; a signed channel's, the licence
+its tenant serves of the source the channel serves the name from), and the import reads each
+licence once, even when several of the bundle's sources carry it, once the files are in the
+catalogue. It goes into **each** bundle-mode upstream of a carrying source that supplies the name (a
+build of it in the catalogue, not taken back) and whose live keys verify it, as a [server row](#server-rows),
 checked as a relayed licence is (an [older](#older-licences-are-refused) one refused `older` per
 target); an administrator's import at the site is the tenant's own row, which a bundle never
 replaces and which wins in its tenant while it counts, and a bundle revokes nothing. The import's counts (stored, replaced, unchanged, refused), of server rows, are per target, and its
@@ -261,11 +261,9 @@ writes for a tenant is the tenant's own row.
   the channel declaring its key, the caller's grant or a public release). A tenant's own row of the
   entry wins in that tenant while it counts (within its grace, its key not refused and declared by a
   live build of the entry in the channel); another tenant still serves the server row.
-- **Until upstreams are the server's** (spec 0053 phase 5b-6), an upstream is a tenant's, and no
-  other tenant's channel takes its builds: its server rows are served, and listed, by that tenant
-  alone, and they verify against the keys live for the entry in that tenant (its blocks count).
-  A tenant lists the server rows of its own sources' entries only; another tenant's write naming such
-  an entry answers as for an entry without a server row (`404`).
+- **Every tenant's candidates**: every server row is a candidate in every tenant, verified against
+  the keys live for its entry server-wide (the upstream's builds in the catalogue, not taken back;
+  no tenant's block counts). A tenant lists the server rows it may serve beside its own rows.
 - **A tenant cannot change one**: its `DELETE`, `…/public` and `…/private` on an entry where it has
   no row of its own, and the entry's server row is there, answer `403` `forbidden`. It can import its own licence into
   the entry, which then wins in it while it counts. A tenant write carrying a server row's ETag
@@ -278,14 +276,12 @@ writes for a tenant is the tenant's own row.
   -server [-source upstream:<name>] [-type <t>]`, `license remove|public|private -server <name>
   -source upstream:<name> [-type <t>]`. The relay stores a removed one again at its next run while its
   upstream still lists it.
-- **A removed source keeps them**: an upstream's removal, or its tenant's deletion, leaves the
-  server rows of its entry, bound to its id, served nowhere (its keys count for nothing), ended by the
+- **A removed source keeps them**: an upstream's removal leaves the server rows of its entry, bound to its id, served nowhere (its keys count for nothing), ended by the
   expiry pass; a server administrator may remove them.
-- **Told at the server and in the tenant**: a server row's `license.remove` (the relay's
+- **Told at the server and in the tenants**: a server row's `license.remove` (the relay's
   revocation, the expiry pass, a server administrator) and `license.change` are server events and
-  events in the tenant whose sources hold the entry (until upstreams are the server's, the
-  upstream's tenant), both naming the entry `upstream:<name>`, or a removed one's `upstream-id:<id>`. The relay's run (`license.sync`) stays its upstream's tenant's
-  until upstreams are the server's.
+  events in every tenant whose channels serve the entry, both naming the entry `upstream:<name>`, or
+  a removed one's `upstream-id:<id>`. The relay's run (`license.sync`) is a server event.
 
 ### Older licences are refused
 
@@ -322,9 +318,9 @@ expires, after a writer removes it, after the relay revokes it. An older licence
 then be stored again: kista keeps no tombstone. An older licence in another entry is not refused,
 and a channel whose rule is switched to that entry serves it. Short lifetimes bound both.
 
-`kista admin upstream licenses <tenant> <upstream> [-sync]` shows the last relay run (received,
+`kista admin upstream licenses <upstream> [-sync]` shows the last relay run (received,
 stored, replaced, unchanged, removed, refused with reasons) and with `-sync` asks for one now;
-the API has `GET` and `POST …/upstreams/{name}/licenses[/sync]`. With `egress.hosts_enforce` (spec
+the API has `GET` and `POST /api/v1/upstreams/{name}/licenses[/sync]`, a server administrator's. With `egress.hosts_enforce` (spec
 0044), a relay to an upstream whose host is off `egress.hosts` asks for no token: its result's error
 is `egress: refused: <host> is not on this server's egress host list`.
 
@@ -339,9 +335,10 @@ kid_untrusted` is shown when its keys do not verify the licence). The import alw
 and the tenant's own licence stored there is replaced after a confirmation; over a server row it
 says the import takes precedence in the tenant. A licence is flagged when no live
 build of its entry declares its key: it is not served. The **licence keys** table shows each key's
-entries with their builds. Last, each relaying upstream's last run with its refusals, and **Sync
-now**. Server administrators have **Licences** in the server scope: the server rows of a package
-type, with **Make public**, **Make private** and **Remove…**.
+entries with their builds. Server administrators have **Licences** in the server scope: the server
+rows of a package type, with **Make public**, **Make private** and **Remove…**; a relaying
+upstream's last run, with its refusals, and **Sync now** are on its page in the server's
+**Upstreams**.
 
 ### A changed plan
 

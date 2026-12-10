@@ -48,9 +48,9 @@ func fixture(t *testing.T, s *store.Store) (store.Tenant, store.Channel) {
 }
 
 // rawSource writes an upstream's source row (spec 0053 phase 5a-4) for one a test inserted raw.
-func rawSource(t *testing.T, s *store.Store, upstreamID, name, tenantID string) {
+func rawSource(t *testing.T, s *store.Store, upstreamID, name string) {
 	t.Helper()
-	if err := store.ExecRaw(ctx, s, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", upstreamID, name, tenantID); err != nil {
+	if err := store.ExecRaw(ctx, s, "INSERT INTO sources (id, kind, name) VALUES (?, 'upstream', ?)", upstreamID, name); err != nil {
 		t.Fatal(err)
 	}
 }

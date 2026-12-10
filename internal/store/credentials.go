@@ -106,42 +106,38 @@ func (s *Store) Credentials(ctx context.Context) ([]Credential, error) {
 	return out, err
 }
 
-// CredentialUse is an upstream that names a credential: until spec 0053's phase 5b-6 an upstream is a
-// tenant's.
+// CredentialUse is an upstream that names a credential (spec 0053 phase 5b-6: the server's).
 type CredentialUse struct {
-	TenantID, Tenant, Upstream string
+	Upstream string
 }
 
-// credentialUses is the read of the upstreams that name a credential: of live tenants only (a tenant
-// in deletion runs nothing and its upstreams go with it), by tenant and name.
-const credentialUses = `SELECT u.credential, t.id, t.name, u.name FROM upstreams u JOIN tenants t ON t.id = u.tenant_id
-WHERE t.deleting_at IS NULL AND u.credential `
+// credentialUses is the read of the upstreams that name a credential, by name.
+const credentialUses = `SELECT u.credential, u.name FROM upstreams u WHERE u.credential `
 
 func collectUses(sc func(...any) error, out map[string][]CredentialUse) error {
 	var name string
 	var use CredentialUse
-	if err := sc(&name, &use.TenantID, &use.Tenant, &use.Upstream); err != nil {
+	if err := sc(&name, &use.Upstream); err != nil {
 		return err
 	}
 	out[name] = append(out[name], use)
 	return nil
 }
 
-// UpstreamsNaming lists the upstreams that name a credential, by tenant and name: the "in use" read
-// of a row's removal, made in its transaction.
+// UpstreamsNaming lists the upstreams that name a credential, by name: the "in use" read of a row's
+// removal, made in its transaction.
 func (t *Tx) UpstreamsNaming(ctx context.Context, name string) ([]CredentialUse, error) {
 	out := map[string][]CredentialUse{}
-	err := t.each(ctx, credentialUses+"= ? ORDER BY t.name, u.name", []any{name}, func(r *sql.Rows) error {
+	err := t.each(ctx, credentialUses+"= ? ORDER BY u.name", []any{name}, func(r *sql.Rows) error {
 		return collectUses(r.Scan, out)
 	})
 	return out[name], err
 }
 
-// CredentialUses maps each credential row's name that an upstream names to those upstreams, by
-// tenant and name.
+// CredentialUses maps each credential row's name that an upstream names to those upstreams, by name.
 func (s *Store) CredentialUses(ctx context.Context) (map[string][]CredentialUse, error) {
 	out := map[string][]CredentialUse{}
-	err := s.eachRow(ctx, credentialUses+"IN (SELECT name FROM credentials) ORDER BY t.name, u.name", nil,
+	err := s.eachRow(ctx, credentialUses+"IN (SELECT name FROM credentials) ORDER BY u.name", nil,
 		func(sc func(...any) error) error { return collectUses(sc, out) })
 	return out, err
 }
@@ -154,18 +150,18 @@ const ClientKeyMark = "client-key"
 // ErrKeyTaken is a fingerprint registered to another key (a channel key, current or former).
 var ErrKeyTaken = errors.New("store: the key is registered as another key")
 
-// UpstreamsNamingNone lists the upstreams of live tenants whose credential names no credential row,
-// as "<tenant>/<upstream> (<credential>)", by tenant and name: the caller leaves out the file's
-// entries. A start warns about the rest (spec 0053 phase 5b-4).
+// UpstreamsNamingNone lists the upstreams whose credential names no credential row, by the
+// credential's name, by name: the caller leaves out the file's entries. A start warns about the rest
+// (spec 0053 phase 5b-4).
 func (s *Store) UpstreamsNamingNone(ctx context.Context) (map[string][]string, error) {
 	out := map[string][]string{}
-	err := s.eachRow(ctx, credentialUses+`<> '' AND u.credential NOT IN (SELECT name FROM credentials) ORDER BY t.name, u.name`, nil,
+	err := s.eachRow(ctx, credentialUses+`<> '' AND u.credential NOT IN (SELECT name FROM credentials) ORDER BY u.name`, nil,
 		func(sc func(...any) error) error {
-			var name, id, tenant, upstream string
-			if err := sc(&name, &id, &tenant, &upstream); err != nil {
+			var name, upstream string
+			if err := sc(&name, &upstream); err != nil {
 				return err
 			}
-			out[name] = append(out[name], tenant+"/"+upstream)
+			out[name] = append(out[name], upstream)
 			return nil
 		})
 	return out, err

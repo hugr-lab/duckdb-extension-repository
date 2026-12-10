@@ -209,13 +209,13 @@ People and CI publish through the HTTP API instead; see [Publishing](publishing.
 
 An upstream fetches builds from `extensions.duckdb.org`, verifies DuckDB's signature and lands them
 in the [catalogue](catalogue.md); a channel that follows it releases each build there,
-re-signed with your key. Add an upstream for one core extension and the platforms you need, and
-make the channel follow it:
+re-signed with your key. An upstream is the server's: any tenant's channel may follow it. Add one
+for one core extension and the platforms you need, and make the channel follow it:
 
 ```bash
-ka upstream add acme core -kind duckdb-core -platforms osx_arm64,linux_amd64 -extensions json -public
+ka upstream add core -kind duckdb-core -platforms osx_arm64,linux_amd64 -extensions json -public
 ka channel follow acme/prod upstream:core
-ka upstream sync acme core
+ka upstream sync core
 ```
 
 Upstream runs are done by `kista serve`: `sync` only requests a run, which the server picks up within
@@ -223,11 +223,12 @@ Upstream runs are done by `kista serve`: `sync` only requests a run, which the s
 6 hours by default). Without `-public` the mirrored releases are private. It fetches for every
 DuckDB version registered on the server (`ka version add`) unless given its own list
 (`-duckdb-versions`); a `dev` version only for another kista, since DuckDB publishes binaries only for
-its releases. A build that lands is placed in `prod` by its follow; another channel takes it with a
-follow or a rule of its own.
+its releases. A build that lands is placed in `prod` by its follow, by the placement pass, which
+looks as soon as the run's builds land (and every minute); another channel takes it with a follow or
+a rule of its own.
 
 ```bash
-ka upstream cells acme core
+ka upstream cells core
 ```
 
 ```text

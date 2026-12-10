@@ -1,17 +1,40 @@
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Badge, Button, Card, Checks, Chips, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, usePaged, useTenant } from '../lib/context'
+import { useLoad, usePaged } from '../lib/context'
 import { ApiError, type Client, fingerprintSeg, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
 import { platforms } from './Channel'
-import { BundleUploads } from './BundleUploads'
+import { type SyncResult, syncLine } from './Licenses'
 
 // Upstreams (spec 0009; console phase 2b): where the catalogue's mirrored extensions come from, what
 // is allowed in, and what each run did. An upstream is in no channel (spec 0053 phase 4d): a channel
-// follows it, or takes its builds by its rules. A remote's revocations are never read or applied
+// of any tenant follows it, or takes its builds by its rules. Spec 0053 phase 5b-6 (P28): upstreams
+// are the server's, a server administrator's, in the server area (/api/v1/upstreams…); which
+// channels follow one is not read here until 5c. A remote's revocations are never read or applied
 // (spec 0053 phase 5b-1): a version removed there is no longer synced; what landed stays.
+
+/** The server area the upstreams' screens live in: its client (the server's token) and where its
+ * pages are ("/server" standalone, "" embedded). */
+export interface UpstreamsArea {
+  client: Client
+  base: string
+}
+
+const AreaContext = createContext<UpstreamsArea | null>(null)
+
+/** Provides the server area to an upstream's screens (the server scope's routes, and tests). */
+export const UpstreamsAreaProvider = AreaContext.Provider
+
+function useArea(): UpstreamsArea {
+  const a = useContext(AreaContext)
+  if (!a) throw new Error('outside the server area')
+  return a
+}
+
+/** The upstreams' API path, the server's. */
+const upstreamsPath = '/upstreams'
 
 interface Entry {
   name: string
@@ -126,7 +149,7 @@ export interface UpstreamForm {
   duckdbVersions?: string[]
 }
 
-/** The body of POST …/upstreams: a repository's prefix, pinned keys and credential only; a mirror's
+/** The body of POST /upstreams: a repository's prefix, pinned keys and credential only; a mirror's
  * fetch mode. */
 export function upstreamBody(f: UpstreamForm, plats: string[]) {
   const body: Record<string, unknown> = { name: f.name, kind: f.kind, mode: f.mode, visibility: f.visibility, platforms: plats,
@@ -141,15 +164,21 @@ export function upstreamBody(f: UpstreamForm, plats: string[]) {
   return body
 }
 
-export function Upstreams() {
-  const { client, api, base, perms } = useTenant()
+/** The server's upstreams (spec 0053 phase 5b-6: a server administrator's). root is where the server
+ * area's pages are. */
+export function Upstreams({ client, root }: { client: Client; root: string }) {
+  return <UpstreamsAreaProvider value={{ client, base: root }}><UpstreamList /></UpstreamsAreaProvider>
+}
+
+function UpstreamList() {
+  const { client, base } = useArea()
   const [adding, setAdding] = useState(false)
   const list = usePaged<Upstream>(async (cursor, limit) => {
     const q = new URLSearchParams({ limit: String(limit) })
     if (cursor) q.set('cursor', cursor)
-    const r = await client.get<{ upstreams: Upstream[]; next?: string }>(`${api}/upstreams?${q}`)
+    const r = await client.get<{ upstreams: Upstream[]; next?: string }>(`${upstreamsPath}?${q}`)
     return { items: r.data.upstreams, next: r.data.next }
-  }, [api])
+  }, [client])
   return (
     <>
       <PageTitle title="Upstreams">
@@ -177,15 +206,15 @@ export function Upstreams() {
         />
       )}
       <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
-      <Note>An upstream lands what it fetches in the catalogue, in no channel: a channel follows it (on the channel's Sources tab), or takes its builds by its own rules. Two upstreams may list the same name: each is its own source.</Note>
-      {perms.server && <BundleUploads />}
+      <Note>An upstream is the server's: it lands what it fetches in the catalogue, in no channel. A channel of any tenant follows it (on the
+        channel's Sources tab), or takes its builds by its own rules. Two upstreams may list the same name: each is its own source.</Note>
     </>
   )
 }
 
 /** The DuckDB versions registered on the server (public), with their kind. */
 function useRegistered() {
-  const { client } = useTenant()
+  const { client } = useArea()
   return useLoad(async () => (await client.get<{ duckdb_versions: { name: string; kind: string }[] }>('/duckdb-versions', { anonymous: true }))
     .data.duckdb_versions, [])
 }
@@ -213,48 +242,8 @@ export function matrixWords(u: Pick<Upstream, 'mode' | 'fetch'>) {
     : 'A run fetches every listed extension and platform for each.'
 }
 
-/** The channels that follow an upstream (spec 0053 phase 4d: an upstream is in no channel, a channel
- * follows it), sorted: of the tenant's signed and passthrough channels, those whose follows the caller
- * reads (may: those it administers) and that follow upstream:<name>; partial when some channel's
- * follows were not read. */
-export async function followersOf(client: Client, api: string, name: string, may: (c: string) => boolean) {
-  const chans = (await client.get<{ channels: { name: string; kind: string }[] }>(`${api}/channels`)).data.channels
-    .filter((c) => c.kind === 'signed' || c.kind === 'passthrough')
-  const read = chans.filter((c) => may(c.name))
-  const follows = await Promise.all(read.map((c) =>
-    client.get<{ follows: { source: string }[] }>(`${api}/channels/${seg(c.name)}/follows`).then((r) => r.data.follows)))
-  const channels = read.filter((_, i) => follows[i].some((f) => f.source === `upstream:${name}`)).map((c) => c.name).sort()
-  return { channels, partial: read.length < chans.length }
-}
-
-/** Whether an upstream fetches only when asked, for a channel that takes its names: a lazy mirror,
- * or a pull-through upstream (spec 0032). */
-export const fetchesWhenAsked = (u: Pick<Upstream, 'mode' | 'fetch'>) => u.mode === 'pull-through' || (u.mode === 'mirror' && u.fetch === 'lazy')
-
-/** The channels following an upstream, each a link to its follows, or why none is shown. */
-export function Followers({ u }: { u: Pick<Upstream, 'name' | 'mode' | 'fetch'> }) {
-  const { client, api, base, perms } = useTenant()
-  const f = useLoad(() => followersOf(client, api, u.name, (c) => perms.channelAdmin(c)), [api, u.name])
-  if (f.error) return <ErrorBox error={f.error} />
-  if (!f.data) return <span className="text-ink-muted">reading the channels…</span>
-  if (f.data.channels.length > 0) {
-    return (
-      <span className="flex flex-wrap gap-x-2">
-        {f.data.channels.map((c) => <Link key={c} to={`${base}/channels/${seg(c)}?tab=sources`} className="font-mono text-[13px]">{c}</Link>)}
-      </span>
-    )
-  }
-  return (
-    <span className="flex flex-col">
-      <span>{f.data.partial ? 'no channel you administer follows it' : 'no channel follows it'}</span>
-      {fetchesWhenAsked(u) && <span className="text-[13px] text-ink-muted">{u.mode === 'pull-through' ? 'Pull-through' : 'A lazy mirror'}, it fetches
-        nothing until a channel follows it (or a channel's rule names it).</span>}
-    </span>
-  )
-}
-
 function NewUpstream() {
-  const { client, api, base } = useTenant()
+  const { client, base } = useArea()
   const nav = useNavigate()
   const registered = useRegistered()
   const [f, setF] = useState<UpstreamForm>({ name: '', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private', prefix: '', keys: '', names: '', credential: '' })
@@ -267,7 +256,7 @@ function NewUpstream() {
     e.preventDefault()
     // a choice another kind offered (a development build for a repository) is not sent
     const g = { ...f, duckdbVersions: (f.duckdbVersions ?? []).filter((v) => choices.includes(v)) }
-    if (await act(() => client.post(`${api}/upstreams`, { body: upstreamBody(g, plats) }))) nav(`${base}/upstreams/${seg(f.name)}`)
+    if (await act(() => client.post(upstreamsPath, { body: upstreamBody(g, plats) }))) nav(`${base}/upstreams/${seg(f.name)}`)
   }
   return (
     <Card title="New upstream">
@@ -313,18 +302,18 @@ function NewUpstream() {
   )
 }
 
-/** One upstream, its state kept per upstream. */
-export function UpstreamPage() {
+/** One of the server's upstreams, its state kept per upstream. */
+export function UpstreamPage({ client, root }: { client: Client; root: string }) {
   const { name = '' } = useParams()
-  return <UpstreamView key={name} name={name} />
+  return <UpstreamsAreaProvider value={{ client, base: root }}><UpstreamView key={name} name={name} /></UpstreamsAreaProvider>
 }
 
 type Action = 'sync' | 'dry' | 'pause' | 'resume' | 'public' | 'private' | 'remove' | 'lazy' | 'eager'
 
 function UpstreamView({ name }: { name: string }) {
-  const { client, api, base } = useTenant()
+  const { client, base } = useArea()
   const nav = useNavigate()
-  const path = `${api}/upstreams/${seg(name)}`
+  const path = `${upstreamsPath}/${seg(name)}`
   const up = useLoad(() => client.get<Upstream>(path), [path])
   const [pending, setPending] = useState<Action | null>(null)
   const { busy, failure, act } = useAction('The upstream', up.reload)
@@ -349,19 +338,18 @@ function UpstreamView({ name }: { name: string }) {
       ? { title: `Fetch ${u.name}'s whole matrix now?`, confirm: 'Fetch now', explain: 'A running kista serve takes the run: it fetches every listed extension for every platform and DuckDB version, once, asked for or not. Later runs stay lazy and keep only the asked cells and eager entries current.' }
       : { title: `Sync ${u.name} now?`, confirm: 'Sync', explain: 'A running kista serve takes the run: it fetches what the allowlist names, checks the signature and lands what passes in the catalogue; the channels following it place it by their rules.' },
     dry: { title: `Dry run ${u.name}?`, confirm: 'Run', explain: lazy ? 'A dry run checks what a scheduled run would fetch (the asked cells and eager entries) and lands nothing.' : 'A dry run checks what a sync would do and lands nothing.' },
-    lazy: { title: `Make ${u.name} lazy?`, confirm: 'Make lazy', explain: 'Runs then fetch only the cells clients asked for and the entries marked eager; a first install of any other listed extension is fetched while the client waits. What was fetched stays, and is kept current. kista refuses it while a passthrough channel follows it.' },
+    lazy: { title: `Make ${u.name} lazy?`, confirm: 'Make lazy', explain: 'Runs then fetch only the cells clients asked for and the entries marked eager; a first install of any other listed extension is fetched while the client waits. What was fetched stays, and is kept current. A passthrough channel following it serves and takes nothing until it is eager again, then what arrived meanwhile is placed (its tenant is told).' },
     eager: { title: `Make ${u.name} eager?`, confirm: 'Make eager', explain: 'It runs as soon as it is active, and every run fetches every listed extension for every platform and DuckDB version.' },
     pause: { title: `Pause ${u.name}?`, confirm: 'Pause', explain: 'A paused upstream is never run, and pull-through fetches nothing from it.' },
     resume: { title: `Resume ${u.name}?`, confirm: 'Resume', explain: 'The upstream runs again when asked.' },
     public: { title: `Make ${u.name}'s releases public?`, confirm: 'Make public', danger: true, explain: 'Its new releases are public: anyone may install them.' },
-    private: { title: `Make ${u.name}'s releases private?`, confirm: 'Make private', explain: 'Its new releases are private: only callers granted install may install them.' },
-    remove: { title: `Remove ${u.name}?`, confirm: 'Remove', danger: true, explain: 'The upstream, its allowlist and its cells go, and every channel stops following it (a passthrough channel then serves nothing). Releases of its builds stay in their channels.' },
+    private: { title: `Make ${u.name}'s releases private?`, confirm: 'Make private', explain: 'Its new releases are private: only callers granted install may install them. A passthrough channel following it serves and takes nothing until it is public again, then what arrived meanwhile is placed (its tenant is told).' },
+    remove: { title: `Remove ${u.name}?`, confirm: 'Remove', danger: true, explain: 'The upstream, its allowlist and its cells go, and every channel of every tenant stops following it (a passthrough channel then serves nothing). Releases of its builds stay in their channels.' },
   }
   const facts: [string, React.ReactNode][] = [
     ['Source', source(u)],
     ...(u.id ? [['Id', <><Mono>{`upstream-id:${u.id}`}</Mono> <span className="text-ink-muted">names its source once it is removed</span></>] as [string, React.ReactNode]] : []),
     ['Mode', modeWords(u)],
-    ['Followed by', <Followers u={u} />],
     ['New releases are', u.visibility],
     ['Signature keys', u.kind === 'repository' ? `${u.keys.length} pinned (below)` : `DuckDB ${u.kind === 'duckdb-core' ? 'core' : 'community'}'s own, from the pin`],
     ['DuckDB versions', u.duckdb_versions?.length ? <Mono>{u.duckdb_versions.join(', ')}</Mono> : serverVersionsWords(u.kind)],
@@ -396,6 +384,7 @@ function UpstreamView({ name }: { name: string }) {
       <Allowlist path={path} mirror={u.mode === 'mirror'} lazy={lazy} onChanged={up.reload} />
       {u.discovered !== undefined && <Discovered u={u} path={path} />}
       <Items key={u.etag} u={u} path={path} etag={etag} onChanged={up.reload} />
+      {relays(u) && <Relay u={u} path={path} />}
       <Cells key={String(lazy)} path={path} lazy={lazy} />
       <Confirm open={w !== null} title={w?.title ?? ''} confirm={w?.confirm ?? ''} danger={w?.danger} onConfirm={() => run(pending!)} onClose={() => setPending(null)}>
         <p>{w?.explain}</p>
@@ -433,7 +422,7 @@ function LastRun({ u, onRefresh }: { u: Upstream; onRefresh: () => void }) {
 /** The names a mirror's "*" took from its kista source (spec 0039): read again after each run, as a
  * run changes them without moving the upstream's ETag. */
 export function Discovered({ u, path }: { u: Upstream; path: string }) {
-  const { client } = useTenant()
+  const { client } = useArea()
   const list = useLoad(() => client.get<{ names: string[] }>(`${path}/names`), [path, u.last_run_at])
   const names = list.data?.data.names ?? []
   const problems = (u.last_run?.problems ?? []).filter((p) => p.outcome === 'names')
@@ -455,7 +444,7 @@ export function Discovered({ u, path }: { u: Upstream; path: string }) {
  * again from the own list whenever that list changes (a save, or another administrator's), and a
  * refusal stays shown (a 412 reads the upstream again). */
 export function MatrixVersions({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: string; onChanged: () => void }) {
-  const { client } = useTenant()
+  const { client } = useArea()
   const registered = useRegistered()
   const own = u.duckdb_versions ?? []
   const ownKey = [...own].sort().join(',')
@@ -489,7 +478,7 @@ export function MatrixVersions({ u, path, etag, onChanged }: { u: Upstream; path
 
 /** The allowlist, page by page with a prefix; entries added (or their versions replaced) and removed. */
 function Allowlist({ path, mirror, lazy, onChanged }: { path: string; mirror: boolean; lazy: boolean; onChanged: () => void }) {
-  const { client } = useTenant()
+  const { client } = useArea()
   const [prefix, setPrefix] = useState('')
   const [f, setF] = useState({ name: '', versions: '', eager: false })
   const [removing, setRemoving] = useState('')
@@ -544,7 +533,7 @@ function Allowlist({ path, mirror, lazy, onChanged }: { path: string; mirror: bo
 /** Platforms and, for a repository, pinned keys and the credential. Keyed by the upstream's ETag,
  * so a reload resets what was typed. */
 function Items({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: string; onChanged: () => void }) {
-  const { client } = useTenant()
+  const { client } = useArea()
   const [platform, setPlatform] = useState('')
   const [key, setKey] = useState('')
   const [credential, setCredential] = useState(u.credential ?? '')
@@ -607,10 +596,47 @@ function Items({ u, path, etag, onChanged }: { u: Upstream; path: string; etag: 
   )
 }
 
+/** Whether an upstream relays licences (spec 0012): a repository with a credential, not bundle mode. */
+export const relays = (u: Pick<Upstream, 'kind' | 'mode' | 'credential'>) => u.kind === 'repository' && u.mode !== 'bundle' && !!u.credential
+
+/** The upstream's licence relay (spec 0012; spec 0053 phase 5b-6: the server's, moved here from a
+ * tenant's Licences page): its last run with its refusals, and a sync on request. What it stores
+ * are server rows (the server's Licences). */
+export function Relay({ u, path }: { u: Pick<Upstream, 'name' | 'state'>; path: string }) {
+  const { client } = useArea()
+  const s = useLoad(() => client.get<{ last_run_at?: string; result: SyncResult | null }>(`${path}/licenses`).then((r) => r.data), [path])
+  const { busy, failure, act } = useAction()
+  const result = s.data?.result
+  return (
+    <Card title="Licence relay" actions={<Button onClick={s.reload}>Refresh</Button>}>
+      <div className="flex flex-col gap-3">
+        <Note>It hands on the licences its credential holds, for the extensions it supplies, every few hours: server rows, which every tenant
+          whose channel serves the entry serves.</Note>
+        {failure != null && <ErrorBox error={failure} />}
+        {s.loading && !s.data ? <Loading /> : s.error ? <ErrorBox error={s.error} /> : (
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-[13px] text-ink-muted">{s.data!.last_run_at ? <>last {when(s.data!.last_run_at)} · {result?.error ? 'failed' : syncLine(result)}</> : 'never relayed'}</span>
+            <span className="ml-auto"><Button tone="outline" disabled={busy || u.state !== 'active'} onClick={() => act(() => client.post(`${path}/licenses/sync`)).then(s.reload)}>Sync licences</Button></span>
+          </div>
+        )}
+        {result?.error && <ErrorBox error={result.error} />}
+        {(result?.refused ?? []).length > 0 && (
+          <Table rows={result!.refused!} rowKey={(x) => `${x.name}|${x.id}|${x.rule}`} columns={[
+            ['Extension', (x) => <Mono>{x.name ?? ''}</Mono>],
+            ['Licence', (x) => <Mono>{x.id ?? ''}</Mono>],
+            ['Rule', (x) => <Badge>{x.rule}</Badge>],
+            ['Why', (x) => <span className="text-[13px]">{x.reason}</span>],
+          ]} />
+        )}
+      </div>
+    </Card>
+  )
+}
+
 /** The cells (DuckDB version × platform × name) and their last outcome, page by page; a lazy
  * mirror's offered cells nobody asked for yet too (not_asked). */
 function Cells({ path, lazy }: { path: string; lazy: boolean }) {
-  const { client } = useTenant()
+  const { client } = useArea()
   const [outcome, setOutcome] = useState('')
   const list = usePaged<Cell>(async (cursor, limit) => {
     const q = new URLSearchParams({ limit: String(limit) })
