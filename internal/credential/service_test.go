@@ -56,12 +56,12 @@ func TestCredentialService(t *testing.T) {
 		if _, err := en.svc.Add(ctx, osAdmin, sp); !errors.Is(err, store.ErrExists) {
 			t.Fatalf("the same name twice: %v", err)
 		}
-		en.upstream(t, en.acme.ID, "mirror-b", "enterest")
-		en.upstream(t, en.acme.ID, "mirror-a", "enterest")
-		en.upstream(t, en.other.ID, "theirs", "enterest")
-		en.upstream(t, en.acme.ID, "server", "configured") // a file entry's name is no row's
-		uses := []store.CredentialUse{{TenantID: en.acme.ID, Tenant: "acme", Upstream: "mirror-a"}, {TenantID: en.acme.ID, Tenant: "acme", Upstream: "mirror-b"},
-			{TenantID: en.other.ID, Tenant: "other", Upstream: "theirs"}}
+		en.upstream(t, "mirror-b", "enterest")
+		en.upstream(t, "mirror-a", "enterest")
+		en.upstream(t, "theirs", "enterest")
+		en.upstream(t, "server", "configured") // a file entry's name is no row's
+		// spec 0053 phase 5b-6: the server's upstreams, by name
+		uses := []store.CredentialUse{{Upstream: "mirror-a"}, {Upstream: "mirror-b"}, {Upstream: "theirs"}}
 
 		got, err := en.svc.Get(ctx, osAdmin, "enterest")
 		if err != nil || got.Credential != v.Credential || !slices.Equal(got.UsedBy, uses) {
@@ -105,12 +105,10 @@ func TestCredentialService(t *testing.T) {
 				`"prefix":"`+prefix+`","scope":"","token_url":"https://idp.example/v2/token"}` {
 			t.Fatalf("credential.change: %+v %v", ev, err)
 		}
-		// and in each tenant whose upstreams name the row, once: the name, what changed and allow_public,
-		// no upstream, no other tenant (coordinator's review of 5b-4)
+		// and in no tenant (spec 0053 phase 5b-6: the upstreams that name the row are the server's)
 		for _, tn := range []store.Tenant{en.acme, en.other} {
 			evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kinds: []string{"credential.change"}, Limit: 10})
-			if err != nil || len(evs) != 1 || evs[0].Subject != "credential:enterest" ||
-				evs[0].Data != `{"allow_public":true,"changed":["token_url","scope","allow_public"],"name":"enterest"}` {
+			if err != nil || len(evs) != 0 {
 				t.Fatalf("credential.change in %s: %+v %v", tn.Name, evs, err)
 			}
 		}
@@ -138,14 +136,14 @@ func TestCredentialService(t *testing.T) {
 			t.Fatalf("an unchanged PUT wrote %d events", m-n)
 		}
 
-		// removal: refused while an upstream of any tenant names it, naming them
+		// removal: refused while an upstream names it, naming them (spec 0053 phase 5b-6: the server's)
 		for name, a := range map[string]authz.Actor{"a tenant's administrator": tenantAdmin, "an auditor": auditor, "a stranger": stranger} {
 			if err := en.svc.Remove(ctx, a, "enterest", 0); !errors.Is(err, authz.ErrDenied) {
 				t.Fatalf("%s removed a row: %v", name, err)
 			}
 		}
 		err = en.svc.Remove(ctx, osAdmin, "enterest", 0)
-		if !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "the upstreams acme/mirror-a, acme/mirror-b, other/theirs name") {
+		if !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "the upstreams mirror-a, mirror-b, theirs name") {
 			t.Fatalf("a removal while in use: %v", err)
 		}
 		if _, err := en.svc.Get(ctx, osAdmin, "enterest"); err != nil {
@@ -154,8 +152,14 @@ func TestCredentialService(t *testing.T) {
 		if err := store.ExecRaw(ctx, en.st, "UPDATE upstreams SET credential = NULL WHERE credential = 'enterest' AND name <> 'theirs'"); err != nil {
 			t.Fatal(err)
 		}
-		// a tenant whose deletion started runs nothing: its upstreams name nothing in use
+		// a tenant's deletion leaves an upstream naming the row in use: upstreams are the server's
 		if err := store.ExecRaw(ctx, en.st, "UPDATE tenants SET deleting_at = created_at WHERE name = 'other'"); err != nil {
+			t.Fatal(err)
+		}
+		if err := en.svc.Remove(ctx, osAdmin, "enterest", 0); !errors.Is(err, credential.ErrInUse) || !strings.Contains(err.Error(), "the upstreams theirs name") {
+			t.Fatalf("a removal while the server's upstream names it: %v", err)
+		}
+		if err := store.ExecRaw(ctx, en.st, "UPDATE upstreams SET credential = NULL WHERE credential = 'enterest'"); err != nil {
 			t.Fatal(err)
 		}
 		if err := en.svc.Remove(ctx, osAdmin, "enterest", w.Version+5); !errors.Is(err, store.ErrConflict) {
@@ -186,7 +190,7 @@ func TestCredentialService(t *testing.T) {
 // removed without one; a name both a file entry and a row (the file gained it since) is reported.
 func TestCredentialNameSpace(t *testing.T) {
 	rows(t, func(t *testing.T, en *tenv) {
-		reg, err := credential.New([]config.Credential{{Name: "configured", Tenants: []string{"acme"}, Prefixes: []string{prefix},
+		reg, err := credential.New([]config.Credential{{Name: "configured", Prefixes: []string{prefix},
 			Kind: "token_file", TokenFile: "/run/token"}}, credential.Deps{})
 		if err != nil {
 			t.Fatal(err)
@@ -424,11 +428,11 @@ func TestRemoveRacesNaming(t *testing.T) {
 			}()
 			go func() {
 				defer wg.Done()
-				nameErr = en.st.InTxLocks(ctx, []string{store.TenantUpstreamLock(en.acme.ID), store.CredentialLock()}, func(tx *store.Tx) error {
-					if _, err := en.res.ForTx(ctx, tx, "raced", "acme", prefix); err != nil {
+				nameErr = en.st.InTxLocks(ctx, []string{store.CredentialLock()}, func(tx *store.Tx) error {
+					if _, err := en.res.ForTx(ctx, tx, "raced", prefix); err != nil {
 						return err
 					}
-					u := store.Upstream{TenantID: en.acme.ID, Name: fmt.Sprintf("up-%d", i), Kind: store.UpstreamRepo, Prefix: prefix,
+					u := store.Upstream{Name: fmt.Sprintf("up-%d", i), Kind: store.UpstreamRepo, Prefix: prefix,
 						Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "raced",
 						Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 					return tx.InsertUpstream(ctx, &u)

@@ -34,10 +34,10 @@ import (
 // publisherKeyLine is a publisher key's public key (spec 0023's vectors).
 const publisherKeyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIvmAKxjbOkVN7MhsYLLHONcPMZXvhAR+JPGbBHEmWgz ci ed25519"
 
-// credentialRowInUse writes a credential row and an upstream of the tenant that names it, straight in
-// the store (spec 0053 phase 5b-4: the CLI writes no credential row, and an upstream's add reads its
-// source).
-func credentialRowInUse(t *testing.T, db, tenant string) {
+// credentialRowInUse writes a credential row and an upstream, the server's (spec 0053 phase 5b-6),
+// that names it, straight in the store (spec 0053 phase 5b-4: the CLI writes no credential row, and
+// an upstream's add reads its source).
+func credentialRowInUse(t *testing.T, db string) {
 	t.Helper()
 	ctx := context.Background()
 	st, err := store.OpenSQLite(ctx, db)
@@ -45,17 +45,13 @@ func credentialRowInUse(t *testing.T, db, tenant string) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	tn, err := st.GetTenant(ctx, tenant)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
 		c := store.Credential{Name: "enterest", TokenURL: "https://idp.example:8443/oauth2/token", ClientID: "client-1",
 			Prefix: "https://source.example/acme"}
 		if err := tx.InsertCredential(ctx, &c, "os:1:t"); err != nil {
 			return err
 		}
-		u := store.Upstream{TenantID: tn.ID, Name: "private-mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/prod",
+		u := store.Upstream{Name: "private-mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/prod",
 			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "enterest"}
 		return tx.InsertUpstream(ctx, &u)
 	}); err != nil {
@@ -114,7 +110,7 @@ func TestAdminCLI(t *testing.T) {
 		"rotation: { min_trusted: 0s, min_demoted: 0s }\nsigners: { file_dir: "+keys+" }\n"+
 		"serve: { public_url: 'https://kista.example' }\n"+
 		"egress: { ca_file: "+caFile+", allow: [{ cidr: 127.0.0.1/32, ports: ["+strconv.Itoa(idpPort)+"] }] }\n"+
-		"upstreams: { credentials: [{ name: src, tenants: [acme], prefixes: ['"+idp.URL+"/'], kind: token_file, token_file: "+
+		"upstreams: { credentials: [{ name: src, prefixes: ['"+idp.URL+"/'], kind: token_file, token_file: "+
 		filepath.Join(dir, "token")+" }] }\n"), 0o600)
 	jwks := idp.URL + "/keys"
 
@@ -462,42 +458,52 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "release", "purge", "acme/prod", rid, "-force")
 	run(0, "block", "remove", "acme", f.Hash.String())
 	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0") // unblocked: the purged slot refuses it
-	// upstreams (spec 0009; spec 0053 phase 4d: made without a channel, which follows it)
-	run(2, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
+	// upstreams (spec 0009; spec 0053 phase 4d: made without a channel, which follows it; phase 5b-6:
+	// the server's, the commands naming no tenant: the tenant's form exits 2, naming the new one)
+	if got := runErr(2, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "json"); !strings.Contains(got,
+		"upstream add takes no tenant (spec 0053 phase 5b-6") {
+		t.Fatalf("upstream add with a tenant: %q", got)
+	}
+	run(2, "upstream", "add", "core", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
 		"-extensions", "json,parquet") // -channel removed: channel follow
-	run(0, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64,osx_arm64", "-extensions", "json,parquet")
+	run(0, "upstream", "add", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64,osx_arm64", "-extensions", "json,parquet")
 	run(0, "channel", "follow", "acme/staging", "upstream:core")
-	run(1, "upstream", "add", "acme", "bad", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "postgres")
-	run(1, "upstream", "add", "acme", "bad", "-kind", "repository", "-platforms", "linux_amd64")
-	run(0, "upstream", "extension", "add", "acme", "core", "httpfs", "-versions", "abc,def")
-	run(2, "upstream", "platform", "add", "acme", "core", "linux_arm64", "-versions", "x")
-	run(0, "upstream", "platform", "remove", "acme", "core", "osx_arm64")
-	run(1, "upstream", "key", "add", "acme", "core", "sha256:"+strings.Repeat("a", 64))
-	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "extension: httpfs abc,def") || strings.Contains(got, "osx_arm64") {
+	run(1, "upstream", "add", "bad", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "postgres")
+	run(1, "upstream", "add", "bad", "-kind", "repository", "-platforms", "linux_amd64")
+	run(0, "upstream", "extension", "add", "core", "httpfs", "-versions", "abc,def")
+	run(2, "upstream", "platform", "add", "core", "linux_arm64", "-versions", "x")
+	run(0, "upstream", "platform", "remove", "core", "osx_arm64")
+	run(1, "upstream", "key", "add", "core", "sha256:"+strings.Repeat("a", 64))
+	if got := run(0, "upstream", "show", "core"); !strings.Contains(got, "extension: httpfs abc,def") || strings.Contains(got, "osx_arm64") {
 		t.Fatalf("upstream show: %q", got)
 	}
-	run(0, "upstream", "sync", "acme", "core", "-dry-run")
-	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "run: requested") {
+	run(0, "upstream", "sync", "core", "-dry-run")
+	if got := run(0, "upstream", "show", "core"); !strings.Contains(got, "run: requested") {
 		t.Fatalf("a requested run: %q", got)
 	}
-	run(0, "upstream", "pause", "acme", "core")
-	run(1, "upstream", "sync", "acme", "core")
-	if got := run(0, "upstream", "list", "acme"); !strings.Contains(got, "paused") {
+	run(0, "upstream", "pause", "core")
+	run(1, "upstream", "sync", "core")
+	if got := run(0, "upstream", "list"); !strings.Contains(got, "paused") {
 		t.Fatalf("upstream list: %q", got)
 	}
-	run(0, "upstream", "cells", "acme", "core")
-	run(0, "upstream", "cells", "acme", "core", "-outcome", "landed")
-	run(2, "upstream", "cells", "acme", "core", "-outcome", "released")   // spec 0053 phase 4c: no cell records it
-	run(2, "upstream", "cells", "acme", "core", "-outcome", "would_land") // a dry run's count
-	run(1, "upstream", "cells", "acme", "nope")                           // an unknown upstream fails, before any table
-	run(1, "upstream", "cells", "nope", "core")
+	run(0, "upstream", "cells", "core")
+	run(0, "upstream", "cells", "core", "-outcome", "landed")
+	run(2, "upstream", "cells", "core", "-outcome", "released")   // spec 0053 phase 4c: no cell records it
+	run(2, "upstream", "cells", "core", "-outcome", "would_land") // a dry run's count
+	run(1, "upstream", "cells", "nope")                           // an unknown upstream fails, before any table
+	for _, args := range [][]string{{"upstream", "cells", "acme", "core"}, {"upstream", "show", "acme", "core"}, {"upstream", "list", "acme"},
+		{"upstream", "extension", "add", "acme", "core", "httpfs"}, {"upstream", "fetch", "acme", "core", "lazy"}} {
+		if got := runErr(2, args...); !strings.Contains(got, "takes no tenant") {
+			t.Fatalf("%v: %q", args, got)
+		}
+	}
 	run(2, "upstream", "hold", "acme", "core", "2d") // removed: the channel's hold (spec 0053 phase 4d)
 	// the server's credentials (spec 0053 phase 5b-4): the file's entries, then the rows, each with the
 	// upstreams that name it
 	if got := run(0, "upstream", "credentials"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
 		t.Fatalf("upstream credentials without a row: %q", got)
 	}
-	credentialRowInUse(t, filepath.Join(dir, "k.db"), "acme")
+	credentialRowInUse(t, filepath.Join(dir, "k.db"))
 	listed := run(0, "upstream", "credentials")
 	var line []string
 	for _, l := range strings.Split(listed, "\n") {
@@ -506,49 +512,52 @@ func TestAdminCLI(t *testing.T) {
 		}
 	}
 	if !strings.Contains(listed, "ROW") || !strings.Contains(listed, "TOKEN HOST") || !strings.Contains(listed, "USED BY") ||
-		strings.Join(line, " ") != "enterest https://source.example/acme idp.example:8443 false acme/private-mirror" ||
+		strings.Join(line, " ") != "enterest https://source.example/acme idp.example:8443 false private-mirror" ||
 		strings.Contains(listed, "client-1") || strings.Contains(listed, "/oauth2/token") {
 		t.Fatalf("upstream credentials: %q", listed)
 	}
 	// its own DuckDB versions (spec 0053 phase 4b): registered ones; - for the server's
-	run(1, "upstream", "duckdb-versions", "acme", "core", "v9.9.9")
-	run(0, "upstream", "duckdb-versions", "acme", "core", "v2.0.0")
-	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "duckdb versions: v2.0.0") {
+	run(1, "upstream", "duckdb-versions", "core", "v9.9.9")
+	run(0, "upstream", "duckdb-versions", "core", "v2.0.0")
+	if got := run(0, "upstream", "show", "core"); !strings.Contains(got, "duckdb versions: v2.0.0") {
 		t.Fatalf("upstream show with its own versions: %q", got)
 	}
-	run(0, "upstream", "duckdb-versions", "acme", "core", "-")
-	if got := run(0, "upstream", "show", "acme", "core"); strings.Contains(got, "duckdb versions") {
+	run(0, "upstream", "duckdb-versions", "core", "-")
+	if got := run(0, "upstream", "show", "core"); strings.Contains(got, "duckdb versions") {
 		t.Fatalf("upstream show with the server's versions: %q", got)
 	}
 	// lazy mirrors (spec 0032)
-	run(0, "upstream", "fetch", "acme", "core", "lazy")
-	run(1, "upstream", "fetch", "acme", "core", "sometimes")
-	run(0, "upstream", "extension", "add", "acme", "core", "json", "-eager")
-	run(2, "upstream", "extension", "add", "acme", "core", "icu", "-allow-reserved") // spec 0052: an unknown flag
-	if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "fetch: lazy") || !strings.Contains(got, "extension: json  (eager)") {
+	run(0, "upstream", "fetch", "core", "lazy")
+	run(1, "upstream", "fetch", "core", "sometimes")
+	run(0, "upstream", "extension", "add", "core", "json", "-eager")
+	run(2, "upstream", "extension", "add", "core", "icu", "-allow-reserved") // spec 0052: an unknown flag
+	if got := run(0, "upstream", "show", "core"); !strings.Contains(got, "fetch: lazy") || !strings.Contains(got, "extension: json  (eager)") {
 		t.Fatalf("a lazy upstream: %q", got)
 	}
-	if got := run(0, "upstream", "list", "acme"); !strings.Contains(got, "mirror (lazy)") {
+	if got := run(0, "upstream", "list"); !strings.Contains(got, "mirror (lazy)") {
 		t.Fatalf("upstream list: %q", got)
 	}
 	// spec 0053 phase 5b-1: the upstream's id, the form the server's catalogue routes name its source by
-	lines := strings.Split(strings.TrimSpace(run(0, "upstream", "list", "acme")), "\n")
+	lines := strings.Split(strings.TrimSpace(run(0, "upstream", "list")), "\n")
 	if !strings.HasSuffix(lines[0], " ID") || len(lines) < 2 || !strings.HasPrefix(lines[1], "core ") {
 		t.Fatalf("upstream list's id: %q", lines)
 	}
 	if fields := strings.Fields(lines[1]); len(fields[len(fields)-1]) != 36 {
 		t.Fatalf("upstream list's id: %q", lines[1])
-	} else if got := run(0, "upstream", "show", "acme", "core"); !strings.Contains(got, "id: "+fields[len(fields)-1]+"\n") {
+	} else if got := run(0, "upstream", "show", "core"); !strings.Contains(got, "id: "+fields[len(fields)-1]+"\n") {
 		t.Fatalf("upstream show's id: %q", got)
 	}
-	if got := run(0, "upstream", "cells", "acme", "core", "-outcome", "not_asked"); !strings.Contains(got, "parquet") || strings.Contains(got, "json") {
+	if got := run(0, "upstream", "cells", "core", "-outcome", "not_asked"); !strings.Contains(got, "parquet") || strings.Contains(got, "json") {
 		t.Fatalf("not_asked: %q", got)
 	}
-	run(1, "upstream", "add", "acme", "lazypt", "-kind", "duckdb-community", "-platforms", "linux_amd64",
+	run(1, "upstream", "add", "lazypt", "-kind", "duckdb-community", "-platforms", "linux_amd64",
 		"-extensions", "h3", "-mode", "pull-through", "-fetch", "lazy")
-	// events (spec 0010)
-	if got := run(0, "events", "list", "acme", "-subject", "upstream:co"); !strings.Contains(got, "upstream.add") || strings.Contains(got, "block.add") {
+	// events (spec 0010; spec 0053 phase 5b-6: an upstream's are the server's)
+	if got := run(0, "events", "list", "-server", "-subject", "upstream:co"); !strings.Contains(got, "upstream.add") || strings.Contains(got, "block.add") {
 		t.Fatalf("events list: %q", got)
+	}
+	if got := run(0, "events", "list", "acme", "-subject", "upstream:co"); strings.Contains(got, "upstream.add") {
+		t.Fatalf("a server's upstream's events in the tenant: %q", got)
 	}
 	if got := run(0, "events", "list", "-server", "-format", "jsonl", "-limit", "1"); !strings.Contains(got, `"kind":"`) {
 		t.Fatalf("server events: %q", got)
@@ -556,19 +565,19 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "events", "list")
 	run(2, "events", "list", "-server", "acme")
 	run(1, "events", "list", "nope")
-	run(0, "upstream", "add", "acme", "pull", "-kind", "duckdb-community", "-platforms", "linux_amd64",
+	run(0, "upstream", "add", "pull", "-kind", "duckdb-community", "-platforms", "linux_amd64",
 		"-extensions", "*", "-mode", "pull-through")
-	run(1, "upstream", "sync", "acme", "pull")
-	run(0, "upstream", "remove", "acme", "core")
-	run(1, "upstream", "show", "acme", "core")
+	run(1, "upstream", "sync", "pull")
+	run(0, "upstream", "remove", "core")
+	run(1, "upstream", "show", "core")
 	// spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream:
 	// public, eager or bundle-mode; -upstream is a passthrough channel's
-	run(0, "upstream", "add", "acme", "pcore", "-kind", "duckdb-core", "-platforms", "linux_amd64",
+	run(0, "upstream", "add", "pcore", "-kind", "duckdb-core", "-platforms", "linux_amd64",
 		"-extensions", "json", "-mode", "bundle")
 	run(1, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "pcore") // private
 	run(1, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "nope")
 	run(2, "channel", "create", "acme/autoload", "-kind", "signed", "-upstream", "pcore")
-	run(0, "upstream", "public", "acme", "pcore")
+	run(0, "upstream", "public", "pcore")
 	run(0, "channel", "create", "acme/autoload", "-kind", "passthrough", "-upstream", "pcore")
 	run(2, "channel", "create", "acme/autoload3", "-kind", "passthrough", "-upstream", "pcore", "-type", "test_package")
 	run(0, "channel", "create", "acme/autoload2", "-kind", "passthrough", "-upstream", "pcore", "-type", "duckdb_extension")
@@ -577,19 +586,31 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("the passthrough channel's follow: %q", got)
 	}
 	run(1, "channel", "follow", "acme/autoload", "upstream:pcore", "-mode", "manual") // its follow is the upstream's
-	run(1, "upstream", "private", "acme", "pcore")                                    // a passthrough channel follows it
-	run(0, "upstream", "remove", "acme", "pcore")
+	// spec 0053 phase 5b-6 (P25): the server administrator's change proceeds; the passthrough channel
+	// keeps its follow, serves nothing while the upstream is unfit, and its tenant is told
+	run(0, "upstream", "private", "pcore")
+	if got := run(0, "events", "list", "acme", "-kind", "follow.unfit"); !strings.Contains(got, "follow.unfit") {
+		t.Fatalf("follow.unfit: %q", got)
+	}
+	if got := run(0, "channel", "follow", "acme/autoload"); !strings.Contains(got, "upstream:pcore  auto") {
+		t.Fatalf("the passthrough channel's follow kept: %q", got)
+	}
+	run(0, "upstream", "public", "pcore")
+	if got := run(0, "events", "list", "acme", "-kind", "follow.fit"); !strings.Contains(got, "follow.fit") {
+		t.Fatalf("follow.fit: %q", got)
+	}
+	run(0, "upstream", "remove", "pcore")
 	if got := run(0, "channel", "follow", "acme/autoload"); strings.Contains(got, "pcore") {
 		t.Fatalf("a removed upstream's follow: %q", got)
 	}
 	// without its upstream, it follows another public core upstream again; then its follow is fixed
-	run(0, "upstream", "add", "acme", "pcore2", "-kind", "duckdb-core", "-platforms", "linux_amd64",
+	run(0, "upstream", "add", "pcore2", "-kind", "duckdb-core", "-platforms", "linux_amd64",
 		"-extensions", "json", "-mode", "bundle", "-public")
 	if got := run(0, "channel", "follow", "acme/autoload", "upstream:pcore2"); !strings.Contains(got, "upstream:pcore2  auto") {
 		t.Fatalf("the passthrough channel follows again: %q", got)
 	}
 	run(1, "channel", "follow", "acme/autoload", "upstream:pcore2")
-	run(0, "upstream", "remove", "acme", "pcore2")
+	run(0, "upstream", "remove", "pcore2")
 	run(1, "block", "remove", "acme", f.Hash.String())
 	// issuers, audiences, grants (an explicit JWKS URI: no discovery from the test)
 	run(0, "issuer", "add", "acme", "-name", "corp", "-url", "https://login.example/t1/v2.0",
@@ -972,12 +993,60 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 	}
 }
 
+// Spec 0053 phase 5b-6: upstreams and bundles are the server's: each upstream and bundle command
+// given the tenant it took before (one positional more than its form, a flag's value no positional)
+// is a usage error naming its form; the server's form is no removed command; bundle import's
+// -any-tenant is gone.
+func TestTenantFormRemoved(t *testing.T) {
+	for _, c := range []struct{ old, now []string }{
+		{[]string{"upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
+			[]string{"upstream", "add", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64"}},
+		{[]string{"upstream", "list", "acme"}, []string{"upstream", "list"}},
+		{[]string{"upstream", "show", "acme", "core"}, []string{"upstream", "show", "core"}},
+		{[]string{"upstream", "remove", "acme", "core"}, []string{"upstream", "remove", "core"}},
+		{[]string{"upstream", "pause", "acme", "core"}, []string{"upstream", "pause", "core"}},
+		{[]string{"upstream", "public", "acme", "core"}, []string{"upstream", "public", "core"}},
+		{[]string{"upstream", "sync", "acme", "core", "-dry-run"}, []string{"upstream", "sync", "core", "-dry-run"}},
+		{[]string{"upstream", "cells", "acme", "core", "-outcome", "landed"}, []string{"upstream", "cells", "core", "-outcome", "landed"}},
+		{[]string{"upstream", "licenses", "acme", "core", "-sync"}, []string{"upstream", "licenses", "core", "-sync"}},
+		{[]string{"upstream", "names", "acme", "core"}, []string{"upstream", "names", "core"}},
+		{[]string{"upstream", "credential", "acme", "core", "-"}, []string{"upstream", "credential", "core", "-"}},
+		{[]string{"upstream", "fetch", "acme", "core", "lazy"}, []string{"upstream", "fetch", "core", "lazy"}},
+		{[]string{"upstream", "duckdb-versions", "acme", "core", "v2.0.0"}, []string{"upstream", "duckdb-versions", "core", "v2.0.0"}},
+		{[]string{"upstream", "extension", "add", "acme", "core", "json", "-versions", "1.0"}, []string{"upstream", "extension", "add", "core", "json", "-versions", "1.0"}},
+		{[]string{"upstream", "platform", "remove", "acme", "core", "osx_arm64"}, []string{"upstream", "platform", "remove", "core", "osx_arm64"}},
+		{[]string{"upstream", "key", "add", "acme", "r", "sha256:x"}, []string{"upstream", "key", "add", "r", "sha256:x"}},
+		{[]string{"bundle", "plan", "acme", "-o", "p.json"}, []string{"bundle", "plan", "-o", "p.json"}},
+		{[]string{"bundle", "import", "acme", "b.kbundle", "-upstream", "air"}, []string{"bundle", "import", "b.kbundle", "-upstream", "air"}},
+		{[]string{"bundle", "export", "acme", "-plan", "p.json", "-unsigned", "-o", "o"}, []string{"bundle", "export", "-plan", "p.json", "-unsigned", "-o", "o"}},
+		{[]string{"bundle", "list", "acme", "-limit", "5"}, []string{"bundle", "list", "-limit", "5"}},
+		{[]string{"bundle", "show", "acme", "id"}, []string{"bundle", "show", "id"}},
+		{[]string{"bundle", "reset", "acme", "air"}, []string{"bundle", "reset", "air"}},
+	} {
+		if why := removedCommand(c.old); !strings.Contains(why, c.old[0]+" "+c.old[1]+" takes no tenant (spec 0053 phase 5b-6") {
+			t.Errorf("%v: %q", c.old, why)
+		}
+		if why := removedCommand(c.now); why != "" {
+			t.Errorf("%v refused as removed: %s", c.now, why)
+		}
+	}
+	for _, args := range [][]string{{"bundle", "import", "b.kbundle", "-any-tenant"}, {"bundle", "import", "acme", "b.kbundle", "--any-tenant"}} {
+		if why := removedCommand(args); !strings.Contains(why, "-any-tenant was removed") {
+			t.Errorf("%v: %q", args, why)
+		}
+	}
+	// upstream credentials takes no argument, as before
+	if why := removedCommand([]string{"upstream", "credentials"}); why != "" {
+		t.Errorf("upstream credentials: %q", why)
+	}
+}
+
 // Spec 0053 phase 4d (post-PR review): a removed flag is an argument that starts with "-"; a value
 // named like one is no flag.
 func TestRemovedCommandValues(t *testing.T) {
 	for _, args := range [][]string{
 		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant:acme", "-version", "1.0"},
-		{"upstream", "add", "acme", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
+		{"upstream", "add", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
 		{"catalogue", "purge", "b"}, {"catalogue", "purge", "b", "-drop-releases"}, // spec 0053 phase 5b-1: the server's form
 		// a flag's value is no argument (the purge's usage error is the command's own)
 		{"catalogue", "purge", "b", "-type", "duckdb_extension"}, {"catalogue", "purge", "-type", "duckdb_extension", "b"},
@@ -988,6 +1057,7 @@ func TestRemovedCommandValues(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"},
+		{"upstream", "add", "x", "-channel=prod"},
 		{"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"publisher", "show", "acme", "ci"},
 		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
 		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},

@@ -67,7 +67,7 @@ func TestCredentialSettings(t *testing.T) {
 			"bootstrap: { tenant: { name: acme }, channels: [ { name: a, kind: signed, key: 'file:k.pem' } ] }\n", "listed twice"},
 		"a file entry named client-key": {base + `upstreams:
   credentials:
-    - { name: client-key, tenants: [acme], prefixes: ["https://src.example/"], kind: token_file, token_file: /run/t }
+    - { name: client-key, prefixes: ["https://src.example/"], kind: token_file, token_file: /run/t }
 `, "client-key is the route of the server's client key"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -98,24 +98,24 @@ func TestCredentialSettings(t *testing.T) {
 func TestUpstreamCredentials(t *testing.T) {
 	ok := `upstreams:
   credentials:
-    - { name: enterest-acme, tenants: [acme], prefixes: ["https://enterest.example/acme/"], kind: client_credentials,
+    - { name: enterest-acme, prefixes: ["https://enterest.example/acme/"], kind: client_credentials,
         token_url: "https://idp.example/token", client_id: cid, scope: "api://x/.default", client_auth: key_file, key_file: /k.json,
         allow: [{ cidr: 10.0.0.0/8, ports: [443] }] }
-    - { name: cluster-b, tenants: ["*"], prefixes: ["https://kista-b.internal/acme/"], kind: token_file, token_file: /t }
+    - { name: cluster-b, prefixes: ["https://kista-b.internal/acme/"], kind: token_file, token_file: /t }
 `
 	cfg, err := Load(write(t, base+ok), nil)
 	if err != nil || len(cfg.Upstreams.Credentials) != 2 {
 		t.Fatalf("credentials: %+v %v", cfg.Upstreams.Credentials, err)
 	}
 	cred := func(fields string) string {
-		return base + "upstreams: { credentials: [{ name: c, tenants: [acme], " + fields + " }] }\n"
+		return base + "upstreams: { credentials: [{ name: c, " + fields + " }] }\n"
 	}
 	tf := `prefixes: ["https://u.example/"], kind: token_file, token_file: /t`
 	cc := `prefixes: ["https://u.example/"], kind: client_credentials, token_url: "https://idp.example/t", client_id: cid`
 	for name, c := range map[string]struct{ file, want string }{
-		"name":          {base + "upstreams: { credentials: [{ name: C, tenants: [acme], " + tf + " }] }\n", "credentials[0].name"},
-		"no tenants":    {base + "upstreams: { credentials: [{ name: c, " + tf + " }] }\n", "tenants"},
-		"bad tenant":    {base + "upstreams: { credentials: [{ name: c, tenants: ['A!'], " + tf + " }] }\n", "tenants"},
+		"name": {base + "upstreams: { credentials: [{ name: C, " + tf + " }] }\n", "credentials[0].name"},
+		// spec 0053 phase 5b-6: an upstream is the server's, so an entry names no tenants
+		"tenants":       {base + "upstreams: { credentials: [{ name: c, tenants: [acme], " + tf + " }] }\n", "tenants"},
 		"no prefixes":   {cred("kind: token_file, token_file: /t"), "prefixes"},
 		"http prefix":   {cred(`prefixes: ["http://u.example/"], kind: token_file, token_file: /t`), "prefixes[0]"},
 		"user prefix":   {cred(`prefixes: ["https://u:p@u.example/"], kind: token_file, token_file: /t`), "prefixes[0]"},
@@ -128,7 +128,7 @@ func TestUpstreamCredentials(t *testing.T) {
 		"two secrets":   {cred(cc + ", client_auth: secret, client_secret_file: /s, client_secret_env: S"), "client_secret"},
 		"no secret":     {cred(cc + ", client_auth: secret"), "client_secret"},
 		"allow":         {cred(cc + ", client_auth: file, assertion_file: /a, allow: [{ cidr: x }]"), "allow[0]"},
-		"twice": {base + "upstreams: { credentials: [{ name: c, tenants: [acme], " + tf + " }, { name: c, tenants: [acme], " + tf + " }] }\n",
+		"twice": {base + "upstreams: { credentials: [{ name: c, " + tf + " }, { name: c, " + tf + " }] }\n",
 			"credentials[1].name"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -137,25 +137,24 @@ func TestUpstreamCredentials(t *testing.T) {
 	}
 }
 
-// Spec 0014: bundle keys are pinned per tenant.
+// Spec 0014: bundle keys are pinned for the server (spec 0053 phase 5b-6: an import is the server's,
+// so a key names no tenants).
 func TestBundleKeys(t *testing.T) {
 	fp := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
-	cfg, err := Load(write(t, base+"upstreams: { bundle_keys: [{ fingerprint: "+fp("a")+", tenants: [acme] }, { fingerprint: "+
-		fp("b")+", tenants: ['*'] }] }\n"), nil)
+	cfg, err := Load(write(t, base+"upstreams: { bundle_keys: [{ fingerprint: "+fp("a")+" }, { fingerprint: "+fp("b")+" }] }\n"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.BundleKeysFor("acme"); len(got) != 2 {
-		t.Errorf("acme: %v", got)
+	if got := cfg.BundleKeys(); len(got) != 2 || got[0] != fp("a") || got[1] != fp("b") {
+		t.Errorf("the pinned keys: %v", got)
 	}
-	if got := cfg.BundleKeysFor("other"); len(got) != 1 || got[0] != fp("b") {
-		t.Errorf("other: %v", got)
+	if got, err := Load(write(t, base), nil); err != nil || len(got.BundleKeys()) != 0 {
+		t.Errorf("none pinned: %v %v", got.BundleKeys(), err)
 	}
 	for name, file := range map[string]string{
-		"a bad fingerprint": "upstreams: { bundle_keys: [{ fingerprint: sha256:XYZ, tenants: [acme] }] }\n",
-		"no tenants":        "upstreams: { bundle_keys: [{ fingerprint: " + fp("a") + " }] }\n",
-		"a bad tenant":      "upstreams: { bundle_keys: [{ fingerprint: " + fp("a") + ", tenants: ['A!'] }] }\n",
-		"twice":             "upstreams: { bundle_keys: [{ fingerprint: " + fp("a") + ", tenants: [a] }, { fingerprint: " + fp("a") + ", tenants: [b] }] }\n",
+		"a bad fingerprint": "upstreams: { bundle_keys: [{ fingerprint: sha256:XYZ }] }\n",
+		"tenants":           "upstreams: { bundle_keys: [{ fingerprint: " + fp("a") + ", tenants: [acme] }] }\n",
+		"twice":             "upstreams: { bundle_keys: [{ fingerprint: " + fp("a") + " }, { fingerprint: " + fp("a") + " }] }\n",
 		"a flat list":       "upstreams: { bundle_keys: [" + fp("a") + "] }\n",
 	} {
 		if _, err := Load(write(t, base+file), nil); err == nil {
@@ -165,17 +164,16 @@ func TestBundleKeys(t *testing.T) {
 }
 
 func TestBundleSources(t *testing.T) {
-	if _, err := Load(write(t, base+"upstreams: { bundle_sources: [{ prefixes: ['https://kista.example.org/acme/'], tenants: [acme], "+
+	if _, err := Load(write(t, base+"upstreams: { bundle_sources: [{ prefixes: ['https://kista.example.org/acme/'], "+
 		"allow_public: true }] }\n"), nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, file := range map[string]string{
-		"no prefixes":   "upstreams: { bundle_sources: [{ tenants: [acme] }] }\n",
-		"no tenants":    "upstreams: { bundle_sources: [{ prefixes: ['https://a.example/'] }] }\n",
-		"http":          "upstreams: { bundle_sources: [{ prefixes: ['http://a.example/'], tenants: [acme] }] }\n",
-		"user info":     "upstreams: { bundle_sources: [{ prefixes: ['https://u@a.example/'], tenants: [acme] }] }\n",
-		"a bad tenant":  "upstreams: { bundle_sources: [{ prefixes: ['https://a.example/'], tenants: ['A!'] }] }\n",
-		"a dot segment": "upstreams: { bundle_sources: [{ prefixes: ['https://a.example/x/../y'], tenants: [acme] }] }\n",
+		"no prefixes":   "upstreams: { bundle_sources: [{ allow_public: true }] }\n",
+		"tenants":       "upstreams: { bundle_sources: [{ prefixes: ['https://a.example/'], tenants: [acme] }] }\n", // spec 0053 phase 5b-6
+		"http":          "upstreams: { bundle_sources: [{ prefixes: ['http://a.example/'] }] }\n",
+		"user info":     "upstreams: { bundle_sources: [{ prefixes: ['https://u@a.example/'] }] }\n",
+		"a dot segment": "upstreams: { bundle_sources: [{ prefixes: ['https://a.example/x/../y'] }] }\n",
 	} {
 		if _, err := Load(write(t, base+file), nil); err == nil {
 			t.Errorf("%s: accepted", name)

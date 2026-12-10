@@ -61,10 +61,10 @@ func registry(t *testing.T, c config.Credential, e *tokenEndpoint, d credential.
 	return r
 }
 
-// Spec 0009 phase 3: a credential is used only by the tenants it lists and at the prefixes it
-// covers, on a segment boundary.
+// Spec 0009 phase 3: a credential is used only at the prefixes it covers, on a segment boundary
+// (spec 0053 phase 5b-6: an upstream is the server's, so no tenants are listed).
 func TestFor(t *testing.T) {
-	r := registry(t, config.Credential{Name: "c", Tenants: []string{"acme"}, Kind: "token_file", TokenFile: "/x",
+	r := registry(t, config.Credential{Name: "c", Kind: "token_file", TokenFile: "/x",
 		Prefixes: []string{"https://Enterest.example/acme/", "https://kista-b.internal:8443/x"}}, nil, credential.Deps{})
 	for prefix, want := range map[string]bool{
 		"https://enterest.example/acme/prod":       true,
@@ -80,24 +80,24 @@ func TestFor(t *testing.T) {
 		"https://enterest.example/acme/../x/prod":  false,
 		"https://enterest.example:443/acme/stable": true,
 	} {
-		_, err := r.For("c", "acme", prefix)
+		_, err := r.For("c", prefix)
 		if (err == nil) != want {
 			t.Errorf("%s: %v", prefix, err)
 		}
 	}
-	if _, err := r.For("c", "beta", "https://enterest.example/acme/prod"); !errors.Is(err, credential.ErrNotAllowed) {
-		t.Errorf("another tenant: %v", err)
+	if _, err := r.For("c", "https://enterest.example/beta/prod"); !errors.Is(err, credential.ErrNotAllowed) {
+		t.Errorf("another prefix: %v", err)
 	}
-	if _, err := r.For("nope", "acme", "https://enterest.example/acme/prod"); !errors.Is(err, credential.ErrUnknown) {
+	if _, err := r.For("nope", "https://enterest.example/acme/prod"); !errors.Is(err, credential.ErrUnknown) {
 		t.Errorf("unknown: %v", err)
 	}
 }
 
 func TestTokenFile(t *testing.T) {
 	p := write(t, "token", "abc\n")
-	r := registry(t, config.Credential{Name: "c", Tenants: []string{"*"}, Prefixes: []string{"https://u.example/"}, Kind: "token_file",
+	r := registry(t, config.Credential{Name: "c", Prefixes: []string{"https://u.example/"}, Kind: "token_file",
 		TokenFile: p}, nil, credential.Deps{})
-	c, _ := r.For("c", "any", "https://u.example/t/c")
+	c, _ := r.For("c", "https://u.example/t/c")
 	if tok, err := c.Token(ctx); err != nil || tok != "abc" {
 		t.Fatalf("token: %q %v", tok, err)
 	}
@@ -149,7 +149,7 @@ func TestClientCredentials(t *testing.T) {
 	key, keyPEM := pemKey(t)
 	zitadel, _ := json.Marshal(map[string]string{"type": "application", "keyId": "kid-z", "key": keyPEM, "clientId": "cid"})
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
-	base := config.Credential{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/acme/"}, Kind: "client_credentials",
+	base := config.Credential{Name: "c", Prefixes: []string{"https://u.example/acme/"}, Kind: "client_credentials",
 		TokenURL: "https://idp.example/token", ClientID: "cid", Scope: "api://u/.default"}
 	for name, c := range map[string]struct {
 		set   func(*config.Credential)
@@ -197,7 +197,7 @@ func TestClientCredentials(t *testing.T) {
 			e := &tokenEndpoint{status: 200, answer: `{"access_token":"T1","expires_in":3600}`}
 			r := registry(t, cfg, e, credential.Deps{Now: func() time.Time { return now },
 				Azure: func(_ context.Context, scope string) (string, error) { return "mi-token-for:" + scope, nil }})
-			cr, err := r.For("c", "acme", "https://u.example/acme/prod")
+			cr, err := r.For("c", "https://u.example/acme/prod")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -230,7 +230,7 @@ func TestClientCredentials(t *testing.T) {
 // The identity provider refusing kista's own client is the operator's; another refusal is no
 // token; neither error carries the answer.
 func TestTokenEndpointRefusals(t *testing.T) {
-	cfg := config.Credential{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"}, Kind: "client_credentials",
+	cfg := config.Credential{Name: "c", Prefixes: []string{"https://u.example/"}, Kind: "client_credentials",
 		TokenURL: "https://idp.example/token", ClientID: "cid", ClientAuth: "secret", ClientSecretFile: write(t, "s", "s3cret")}
 	for answer, want := range map[string]error{
 		`{"error":"invalid_client","error_description":"AADSTS7000215 secret s3cret is wrong"}`: credential.ErrClient,
@@ -238,7 +238,7 @@ func TestTokenEndpointRefusals(t *testing.T) {
 		`{"error":"invalid_scope","error_description":"the scope s3cret"}`: credential.ErrToken,
 	} {
 		e := &tokenEndpoint{status: 400, answer: answer}
-		c, _ := registry(t, cfg, e, credential.Deps{}).For("c", "acme", "https://u.example/x")
+		c, _ := registry(t, cfg, e, credential.Deps{}).For("c", "https://u.example/x")
 		_, err := c.Token(ctx)
 		if !errors.Is(err, want) || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "AADSTS") {
 			t.Errorf("%s: %v", answer, err)
@@ -264,7 +264,7 @@ func TestTokenFetching(t *testing.T) {
 	var mu sync.Mutex
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
-	cfg := config.Credential{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"}, Kind: "client_credentials",
+	cfg := config.Credential{Name: "c", Prefixes: []string{"https://u.example/"}, Kind: "client_credentials",
 		TokenURL: "https://idp.example/token", ClientID: "cid", ClientAuth: "secret", ClientSecretFile: write(t, "s", "x")}
 	e := &slowEndpoint{tokenEndpoint: tokenEndpoint{status: 200, answer: `{"access_token":"T1","expires_in":30}`}, release: make(chan struct{})}
 	r, err := credential.New([]config.Credential{cfg}, credential.Deps{Now: clock,
@@ -272,7 +272,7 @@ func TestTokenFetching(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, _ := r.For("c", "acme", "https://u.example/x")
+	c, _ := r.For("c", "https://u.example/x")
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Add(1)
@@ -329,10 +329,10 @@ func TestKeyRotation(t *testing.T) {
 	file := write(t, "k.pem", p1)
 	e := &tokenEndpoint{status: 200, answer: `{"access_token":"T","expires_in":1}`}
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
-	r := registry(t, config.Credential{Name: "c", Tenants: []string{"acme"}, Prefixes: []string{"https://u.example/"}, Kind: "client_credentials",
+	r := registry(t, config.Credential{Name: "c", Prefixes: []string{"https://u.example/"}, Kind: "client_credentials",
 		TokenURL: "https://idp.example/token", ClientID: "cid", ClientAuth: "key_file", KeyFile: file, KeyID: "k"}, e,
 		credential.Deps{Now: func() time.Time { return now }})
-	c, _ := r.For("c", "acme", "https://u.example/x")
+	c, _ := r.For("c", "https://u.example/x")
 	assertion := func() string {
 		t.Helper()
 		now = now.Add(31 * time.Second) // refused tokens younger than 30 seconds are kept
@@ -354,29 +354,26 @@ func TestKeyRotation(t *testing.T) {
 }
 
 // Spec 0014: upstreams.bundle_sources allow an authenticated bundle source's releases to be public
-// per tenant and prefix, as a credential's prefixes cover an upstream's.
+// per prefix, as a credential's prefixes cover an upstream's (spec 0053 phase 5b-6: an import is the
+// server's, no tenant named).
 func TestBundleSources(t *testing.T) {
 	bs, err := credential.NewBundleSources([]config.BundleSource{
-		{Prefixes: []string{"https://Kista.example/acme/"}, Tenants: []string{"acme"}, AllowPublic: true},
-		{Prefixes: []string{"https://kista.example/closed"}, Tenants: []string{"*"}},
-		{Prefixes: []string{"https://open.example"}, Tenants: []string{"*"}, AllowPublic: true},
+		{Prefixes: []string{"https://Kista.example/acme/"}, AllowPublic: true},
+		{Prefixes: []string{"https://kista.example/closed"}},
+		{Prefixes: []string{"https://open.example"}, AllowPublic: true},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
-		tenant, prefix string
-		want           bool
-	}{
-		{"acme", "https://kista.example/acme/prod", true},
-		{"beta", "https://kista.example/acme/prod", false},
-		{"acme", "https://kista.example/acmecorp/prod", false},
-		{"acme", "https://kista.example/closed/x", false},
-		{"beta", "https://open.example/any/thing", true},
-		{"beta", "https://open.example:8443/any", false},
+	for prefix, want := range map[string]bool{
+		"https://kista.example/acme/prod":     true,
+		"https://kista.example/acmecorp/prod": false,
+		"https://kista.example/closed/x":      false,
+		"https://open.example/any/thing":      true,
+		"https://open.example:8443/any":       false,
 	} {
-		if got := bs.AllowPublic(c.tenant, c.prefix); got != c.want {
-			t.Errorf("%s %s: %v", c.tenant, c.prefix, got)
+		if got := bs.AllowPublic(prefix); got != want {
+			t.Errorf("%s: %v", prefix, got)
 		}
 	}
 	if p, ok := credential.BundlePrefix("bundle:https://a.example/x"); !ok || p != "https://a.example/x" {

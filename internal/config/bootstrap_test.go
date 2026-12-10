@@ -91,8 +91,8 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 	const fp = "sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	creds := `upstreams:
   credentials:
-    - { name: hosted, tenants: [acme], prefixes: ["https://repo.example/acme/"], kind: token_file, token_file: /t }
-    - { name: public-ok, tenants: ["*"], prefixes: ["https://repo.example/"], allow_public: true, kind: token_file, token_file: /t }
+    - { name: hosted, prefixes: ["https://repo.example/acme/"], kind: token_file, token_file: /t }
+    - { name: public-ok, prefixes: ["https://repo.example/"], allow_public: true, kind: token_file, token_file: /t }
 `
 	sec := func(ups string) string {
 		return base + creds + `bootstrap:
@@ -157,9 +157,6 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 		"two passthrough upstreams": {sec("    - { name: c1, kind: duckdb-core, channel: core, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n" +
 			"    - { name: c2, kind: duckdb-core, channel: core, platforms: [linux_arm64], extensions: [{ name: json }] }\n"), "exactly one upstream"},
 		"a credential on core":  {sec("    - { name: c, kind: duckdb-core, credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "only a repository upstream"},
-		"an unknown credential": {sec(repo(", credential: nope")), "none of upstreams.credentials"},
-		// spec 0049: a bootstrap upstream names configured credentials only
-		"a tenant's credential": {sec(repo(", credential: 'tenant:hosted'")), "none of upstreams.credentials"},
 		"another prefix":        {sec("    - { name: r, kind: repository, prefix: 'https://repo.example/other/x', keys: [" + fp + "], credential: hosted, channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n"), "its prefixes"},
 		"public without allow":  {sec(repo(", credential: hosted, visibility: public")), "allow_public"},
 		"a bad fetch":           {sec(repo(", fetch: sometimes")), "fetch must be eager or lazy"},
@@ -192,10 +189,16 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 	if _, err := Load(write(t, devs(repo(", duckdb_versions: [v1.4.1, eb0d9df1a2]"))), nil); err != nil {
 		t.Fatalf("a development build on a repository upstream: %v", err)
 	}
-	// a credential for another tenant
-	other := strings.Replace(sec(repo(", credential: hosted")), "tenants: [acme]", "tenants: [beta]", 1)
-	if _, err := Load(write(t, other), nil); err == nil || !strings.Contains(err.Error(), "not for tenant acme") {
-		t.Fatalf("another tenant's credential: %v", err)
+	// spec 0053 phase 5b-6 (P27): a name no file entry has is a credential row's, checked when the plan
+	// reads the upstream; a file entry names no tenants
+	for _, cred := range []string{"nope", "'tenant:hosted'"} {
+		if _, err := Load(write(t, sec(repo(", credential: "+cred))), nil); err != nil {
+			t.Fatalf("a credential no file entry has (%s): %v", cred, err)
+		}
+	}
+	if _, err := Load(write(t, strings.Replace(sec(repo(", credential: hosted")), "{ name: hosted, ", "{ name: hosted, tenants: [acme], ", 1)), nil); err == nil ||
+		!strings.Contains(err.Error(), "tenants") {
+		t.Fatalf("a file entry naming tenants: %v", err)
 	}
 	// public with a credential that allows it
 	if _, err := Load(write(t, sec("    - { name: r, kind: repository, prefix: 'https://repo.example/x', keys: ["+fp+"], credential: public-ok, visibility: public, channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }\n")), nil); err != nil {

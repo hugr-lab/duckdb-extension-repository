@@ -14,7 +14,9 @@ import (
 )
 
 // Spec 0019's lifecycle through the service and the reaper: the minimum suspension, the settle
-// period, a run that still holds its lease, and the tombstone the reaper's poll writes.
+// period, a re-signer of its channel that still holds its lease (spec 0053 phase 5b-6: an upstream's
+// run is the server's, never the tenant's, so its lease holds nothing back), and the tombstone the
+// reaper's poll writes.
 func TestDeleteAndReap(t *testing.T) {
 	ctx := context.Background()
 	admin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
@@ -50,13 +52,18 @@ func TestDeleteAndReap(t *testing.T) {
 			if _, err := r.Reap(ctx, "gone", false); !errors.Is(err, tenants.ErrSettling) {
 				t.Fatalf("before the settle period: %v", err)
 			}
-			// an upstream run of the tenant holding its lease: the pass waits
-			if err := store.ExecRaw(ctx, st, "INSERT INTO upstreams (id, tenant_id, name, kind, prefix, mode, visibility, state, version, "+
-				"request_dry_run, created_at, created_by) VALUES ('u1', ?, 'u', 'repository', 'https://src.example', 'mirror', 'public', 'active', 1, ?, ?, 'os')",
-				tn.ID, false, store.TimeArg(st, st.Now())); err != nil {
+			// the server's upstream running: its lease is no tenant's
+			if err := store.ExecRaw(ctx, st, "INSERT INTO upstreams (id, name, kind, prefix, mode, visibility, state, version, "+
+				"request_dry_run, created_at, created_by) VALUES ('u1', 'u', 'repository', 'https://src.example', 'mirror', 'public', 'active', 1, ?, ?, 'os')",
+				false, store.TimeArg(st, st.Now())); err != nil {
 				t.Fatal(err)
 			}
-			if held, err := st.AcquireLease(ctx, "kista/upstream/u1", "a run", time.Minute); err != nil || !held {
+			if held, err := st.AcquireLease(ctx, "kista/upstream/u1", "a run", time.Hour); err != nil || !held {
+				t.Fatal(held, err)
+			}
+			// a re-signer of its channel holding its lease: the pass waits
+			resign := "resign/" + d.ChannelIDs[0]
+			if held, err := st.AcquireLease(ctx, resign, "a re-signer", time.Minute); err != nil || !held {
 				t.Fatal(held, err)
 			}
 			r.Settle = time.Nanosecond
@@ -64,10 +71,10 @@ func TestDeleteAndReap(t *testing.T) {
 			if cur, _ := st.GetTenantAny(ctx, "gone"); cur.Phase() != store.TenantDeleting {
 				t.Fatalf("reaped under a held run lease: %s", cur.Phase())
 			}
-			if err := st.ReleaseLease(ctx, "kista/upstream/u1", "a run"); err != nil {
+			if err := st.ReleaseLease(ctx, resign, "a re-signer"); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.ExecRaw(ctx, st, "UPDATE leases SET expires_at = ? WHERE name = 'kista/upstream/u1'", store.TimeArg(st, st.Now().Add(-time.Minute))); err != nil {
+			if err := store.ExecRaw(ctx, st, "UPDATE leases SET expires_at = ? WHERE name = ?", store.TimeArg(st, st.Now().Add(-time.Minute)), resign); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.ExecRaw(ctx, st, "UPDATE tenant_deletions SET next_attempt_at = ?", store.TimeArg(st, st.Now().Add(-time.Minute))); err != nil {
@@ -78,8 +85,15 @@ func TestDeleteAndReap(t *testing.T) {
 			if err != nil || cur.Phase() != store.TenantDeleted {
 				t.Fatalf("after the poll: %+v %v", cur, err)
 			}
-			if n, _ := store.CountRaw(ctx, st, "leases", "name = 'kista/upstream/u1' OR name LIKE 'kista/tenant-delete/%'"); n != 0 {
+			if n, _ := store.CountRaw(ctx, st, "leases", "name = ? OR name LIKE 'kista/tenant-delete/%'", resign); n != 0 {
 				t.Errorf("%d lease rows left", n)
+			}
+			// the server's upstream and its run's lease stay
+			if n, _ := store.CountRaw(ctx, st, "leases", "name = 'kista/upstream/u1'"); n != 1 {
+				t.Errorf("the server's upstream's lease: %d", n)
+			}
+			if n, _ := store.CountRaw(ctx, st, "upstreams", "id = 'u1'"); n != 1 {
+				t.Errorf("the server's upstream reaped: %d", n)
 			}
 			if got, err := r.Reap(ctx, "gone", false); err != nil || got.Phase() != store.TenantDeleted {
 				t.Fatalf("reaping a tombstone: %v", err)

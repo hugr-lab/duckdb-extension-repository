@@ -52,7 +52,7 @@ func TestAdminBundleImport(t *testing.T) {
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
 		"rotation: { min_trusted: 0s, min_demoted: 0s }\nsigners: { file_dir: "+keys+" }\n"+
 		"serve: { public_url: 'https://kista.example' }\n"+
-		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"', tenants: [acme] }] }\n"), 0o600)
+		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"' }] }\n"), 0o600)
 	admin := func(want int, stdin []byte, args ...string) string {
 		t.Helper()
 		var out, errw bytes.Buffer
@@ -74,33 +74,33 @@ func TestAdminBundleImport(t *testing.T) {
 	admin(0, nil, "channel", "create", "acme/prod", "-kind", "signed")
 	admin(0, nil, "channel", "versions", "acme/prod", "-add", "v2.0.0")
 	admin(0, nil, "key", "add", "acme/prod", "-signer", "file:a.pem", "-active")
-	admin(0, nil, "upstream", "add", "acme", "air", "-kind", "repository", "-mode", "bundle",
+	admin(0, nil, "upstream", "add", "air", "-kind", "repository", "-mode", "bundle",
 		"-platforms", "linux_amd64", "-extensions", "x", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0])
 	admin(0, nil, "channel", "follow", "acme/prod", "upstream:air")
 	// spec 0053 phase 5b-1 (the owner's): a remote's revocations are never read or applied: the switch
 	// and its commands are gone (usage errors naming what replaces them)
-	for _, args := range [][]string{{"upstream", "revocations", "acme", "air"}, {"upstream", "revocations", "acme", "air", "on"},
-		{"upstream", "revocation", "lift", "acme", "air", "0192f0c4-0000-7000-8000-000000000000"}} {
+	for _, args := range [][]string{{"upstream", "revocations", "air"}, {"upstream", "revocations", "air", "on"},
+		{"upstream", "revocation", "lift", "air", "0192f0c4-0000-7000-8000-000000000000"}} {
 		if got := admin(2, nil, args...); !strings.Contains(got, "never read or applied") || !strings.Contains(got, "catalogue take-back") {
 			t.Fatalf("%v: %s", args, got)
 		}
 	}
-	if got := admin(2, nil, "upstream", "add", "acme", "air2", "-kind", "repository", "-mode", "bundle", "-platforms", "linux_amd64",
+	if got := admin(2, nil, "upstream", "add", "air2", "-kind", "repository", "-mode", "bundle", "-platforms", "linux_amd64",
 		"-extensions", "x", "-prefix", p.Sources[0].Prefix, "-keys", p.Sources[0].Keys[0], "-revocations"); !strings.Contains(got, "-revocations was removed") {
 		t.Fatalf("upstream add -revocations: %s", got)
 	}
 
-	got := admin(0, nil, "bundle", "import", "acme", signed, "-dry-run")
+	got := admin(0, nil, "bundle", "import", signed, "-dry-run")
 	if !strings.Contains(got, "(dry run)") || !strings.Contains(got, "would_land 1") {
 		t.Fatalf("dry run: %s", got)
 	}
-	got = admin(0, nil, "bundle", "import", "acme", signed)
+	got = admin(0, nil, "bundle", "import", signed)
 	in, _ := os.ReadFile(signed)
 	inputSHA := "input sha256 " + sha(in)
 	if !strings.Contains(got, "air") || !strings.Contains(got, "landed 1") || !strings.Contains(got, inputSHA) {
 		t.Fatalf("import: %s", got)
 	}
-	if got := admin(0, in, "bundle", "import", "acme", "-"); !strings.Contains(got, "unchanged 1") || !strings.Contains(got, inputSHA) {
+	if got := admin(0, in, "bundle", "import", "-"); !strings.Contains(got, "unchanged 1") || !strings.Contains(got, inputSHA) {
 		t.Fatalf("from standard input: %s", got)
 	}
 	// the operator's upload under the domain's imports/ prefix; kista reads it and never removes it
@@ -111,31 +111,37 @@ func TestAdminBundleImport(t *testing.T) {
 	if err := os.WriteFile(up, in, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := admin(0, nil, "bundle", "import", "acme", "blob:default/imports/acme-1.kbundle"); !strings.Contains(got, "unchanged 1") ||
+	if got := admin(0, nil, "bundle", "import", "blob:default/imports/acme-1.kbundle"); !strings.Contains(got, "unchanged 1") ||
 		!strings.Contains(got, inputSHA) {
 		t.Fatalf("from the blob store: %s", got)
 	}
 	if _, err := os.Stat(up); err != nil {
 		t.Errorf("the upload is gone: %v", err)
 	}
-	admin(1, nil, "bundle", "import", "acme", "blob:default/imports/../k.db")
-	admin(2, nil, "bundle", "import", "acme", "blob:default/streams/x") // not under imports/
-	admin(1, nil, "bundle", "import", "other", signed)                  // no such tenant
+	admin(1, nil, "bundle", "import", "blob:default/imports/../k.db")
+	admin(2, nil, "bundle", "import", "blob:default/streams/x") // not under imports/
+	// spec 0053 phase 5b-6: an import is the server's: the tenant's form is a usage error
+	if got := admin(2, nil, "bundle", "import", "acme", signed); !strings.Contains(got, "bundle import takes no tenant") {
+		t.Fatalf("bundle import with a tenant: %s", got)
+	}
+	if got := admin(2, nil, "bundle", "import", signed, "-any-tenant"); !strings.Contains(got, "-any-tenant was removed") {
+		t.Fatalf("bundle import -any-tenant: %s", got)
+	}
 
-	list := admin(0, nil, "bundle", "list", "acme")
+	list := admin(0, nil, "bundle", "list")
 	if strings.Count(list, "done") != 4 || !strings.Contains(list, "true") {
 		t.Fatalf("list: %s", list)
 	}
 	id := strings.Fields(strings.Split(list, "\n")[1])[0]
-	if got := admin(0, nil, "bundle", "show", "acme", id); !strings.Contains(got, fp) || !strings.Contains(got, `"status": "imported"`) {
+	if got := admin(0, nil, "bundle", "show", id); !strings.Contains(got, fp) || !strings.Contains(got, `"status": "imported"`) {
 		t.Fatalf("show: %s", got)
 	}
-	if got := admin(0, nil, "upstream", "show", "acme", "air"); !strings.Contains(got, "0192f0c4-1b2a-7c3d-8e4f-0123456789ab") {
+	if got := admin(0, nil, "upstream", "show", "air"); !strings.Contains(got, "0192f0c4-1b2a-7c3d-8e4f-0123456789ab") {
 		t.Errorf("upstream show: %s", got)
 	}
-	admin(0, nil, "bundle", "reset", "acme", "air")
-	admin(1, nil, "bundle", "reset", "acme", "nope")
-	admin(2, nil, "bundle", "import", "acme")
+	admin(0, nil, "bundle", "reset", "air")
+	admin(1, nil, "bundle", "reset", "nope")
+	admin(2, nil, "bundle", "import")
 }
 
 func adminWithInput(args []string, in io.Reader, stdout, stderr io.Writer) int {
@@ -168,7 +174,7 @@ func TestAdminBundleExport(t *testing.T) {
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
 		"rotation: { min_trusted: 0s, min_demoted: 0s }\nsigners: { file_dir: "+keys+" }\n"+
 		"serve: { public_url: 'https://kista.example' }\n"+
-		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"', tenants: [site] }] }\n"), 0o600)
+		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"' }] }\n"), 0o600)
 	admin := func(want int, args ...string) string {
 		t.Helper()
 		var out, errw bytes.Buffer
@@ -198,15 +204,15 @@ func TestAdminBundleExport(t *testing.T) {
 			prodFP = f
 		}
 	}
-	admin(0, "upstream", "add", "site", "own", "-kind", "repository", "-mode", "bundle",
+	admin(0, "upstream", "add", "own", "-kind", "repository", "-mode", "bundle",
 		"-platforms", "linux_amd64", "-extensions", "x", "-prefix", "https://kista.example/acme/prod", "-keys", prodFP)
 	admin(0, "channel", "follow", "site/prod", "upstream:own")
 	plan := filepath.Join(dir, "plan.json")
-	admin(0, "bundle", "plan", "site", "-o", plan)
+	admin(0, "bundle", "plan", "-o", plan)
 
 	// unsigned, then signed offline: the site imports it
 	unsigned, signed := filepath.Join(dir, "b.unsigned"), filepath.Join(dir, "b.kbundle")
-	got := admin(0, "bundle", "export", "acme", "-plan", plan, "-unsigned", "-o", unsigned)
+	got := admin(0, "bundle", "export", "-plan", plan, "-unsigned", "-o", unsigned)
 	if !strings.Contains(got, "unsigned") || !strings.Contains(got, "fetched 1") || !strings.Contains(got, "lists key "+prodFP) {
 		t.Fatalf("export -unsigned: %s", got)
 	}
@@ -214,17 +220,17 @@ func TestAdminBundleExport(t *testing.T) {
 	if code := run([]string{"bundle", "sign", "-key", bundleKey, "-plan", plan, "-in", unsigned, "-o", signed}, &out, &errb); code != 0 {
 		t.Fatal(errb.String())
 	}
-	if got := admin(0, "bundle", "import", "site", signed); !strings.Contains(got, "landed 1") {
+	if got := admin(0, "bundle", "import", signed); !strings.Contains(got, "landed 1") {
 		t.Fatalf("import: %s", got)
 	}
 	// signed as it is written: the same file, already held
 	direct := filepath.Join(dir, "c.kbundle")
-	got = admin(0, "bundle", "export", "acme", "-plan", plan, "-key", bundleKey, "-o", direct)
+	got = admin(0, "bundle", "export", "-plan", plan, "-key", bundleKey, "-o", direct)
 	data, _ := os.ReadFile(direct)
 	if !strings.Contains(got, "signed with "+fp) || !strings.Contains(got, "sha256 "+sha(data)) {
 		t.Fatalf("export -key: %s", got)
 	}
-	if got := admin(0, "bundle", "import", "site", direct); !strings.Contains(got, "unchanged 1") {
+	if got := admin(0, "bundle", "import", direct); !strings.Contains(got, "unchanged 1") {
 		t.Fatalf("import: %s", got)
 	}
 	// refusals leave no output
@@ -232,10 +238,10 @@ func TestAdminBundleExport(t *testing.T) {
 	if code := run([]string{"bundle", "keygen", "-o", other}, &out, &errb); code != 0 {
 		t.Fatal(errb.String())
 	}
-	admin(1, "bundle", "export", "acme", "-plan", plan, "-key", other, "-o", filepath.Join(dir, "d.kbundle"))
-	admin(1, "bundle", "export", "acme", "-plan", plan, "-key", bundleKey, "-o", direct) // exists
-	admin(2, "bundle", "export", "acme", "-plan", plan, "-o", filepath.Join(dir, "d.kbundle"))
-	admin(2, "bundle", "export", "acme", "-plan", plan, "-key", bundleKey, "-unsigned", "-o", filepath.Join(dir, "d.kbundle"))
+	admin(1, "bundle", "export", "-plan", plan, "-key", other, "-o", filepath.Join(dir, "d.kbundle"))
+	admin(1, "bundle", "export", "-plan", plan, "-key", bundleKey, "-o", direct) // exists
+	admin(2, "bundle", "export", "-plan", plan, "-o", filepath.Join(dir, "d.kbundle"))
+	admin(2, "bundle", "export", "-plan", plan, "-key", bundleKey, "-unsigned", "-o", filepath.Join(dir, "d.kbundle"))
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if e.Name() == "d.kbundle" || strings.HasPrefix(e.Name(), ".kista-bundle-") {
@@ -243,26 +249,26 @@ func TestAdminBundleExport(t *testing.T) {
 		}
 	}
 	// spec 0021: the plan asks for licences, and the exporter agrees, or is told it did not
-	admin(2, "bundle", "plan", "site", "-license-holder", "acme-corp", "-o", filepath.Join(dir, "x.json"))
+	admin(2, "bundle", "plan", "-license-holder", "acme-corp", "-o", filepath.Join(dir, "x.json"))
 	lplan := filepath.Join(dir, "lplan.json")
-	admin(0, "bundle", "plan", "site", "-licenses", "-license-holder", "acme-corp", "-o", lplan)
+	admin(0, "bundle", "plan", "-licenses", "-license-holder", "acme-corp", "-o", lplan)
 	if pd, _ := os.ReadFile(lplan); !strings.Contains(string(pd), `"licenses": true`) || !strings.Contains(string(pd), `"license_holder": "acme-corp"`) {
 		t.Fatalf("the plan: %s", pd)
 	}
-	if got := admin(0, "bundle", "export", "acme", "-plan", lplan, "-unsigned", "-o", filepath.Join(dir, "l1.unsigned")); !strings.Contains(got, "export -licenses carries them") {
+	if got := admin(0, "bundle", "export", "-plan", lplan, "-unsigned", "-o", filepath.Join(dir, "l1.unsigned")); !strings.Contains(got, "export -licenses carries them") {
 		t.Fatalf("export without -licenses: %s", got)
 	}
-	if got := admin(0, "bundle", "export", "acme", "-plan", plan, "-unsigned", "-licenses", "-o", filepath.Join(dir, "l2.unsigned")); !strings.Contains(got, "the plan asks for no licences") {
+	if got := admin(0, "bundle", "export", "-plan", plan, "-unsigned", "-licenses", "-o", filepath.Join(dir, "l2.unsigned")); !strings.Contains(got, "the plan asks for no licences") {
 		t.Fatalf("export -licenses of a plan without: %s", got)
 	}
 	lsigned := filepath.Join(dir, "l3.kbundle")
 	// acme holds no licence: the bundle carries none, and says why
-	if got := admin(0, "bundle", "export", "acme", "-plan", lplan, "-key", bundleKey, "-licenses", "-o", lsigned); !strings.Contains(got,
+	if got := admin(0, "bundle", "export", "-plan", lplan, "-key", bundleKey, "-licenses", "-o", lsigned); !strings.Contains(got,
 		`no licence in force for the bundle's names of holder "acme-corp"`) {
 		t.Fatalf("export -licenses: %s", got)
 	}
-	admin(2, "bundle", "export", "acme", "-plan", lplan, "-key", bundleKey, "-license-holder", "x", "-o", filepath.Join(dir, "l4.kbundle"))
-	admin(2, "bundle", "import", "site", lsigned, "-licenses")
+	admin(2, "bundle", "export", "-plan", lplan, "-key", bundleKey, "-license-holder", "x", "-o", filepath.Join(dir, "l4.kbundle"))
+	admin(2, "bundle", "import", lsigned, "-licenses")
 	out.Reset()
 	if code := run([]string{"bundle", "inspect", lsigned, "-plan", lplan}, &out, &errb); code != 0 || !strings.Contains(out.String(), `the plan asks for licences, of holder "acme-corp"`) {
 		t.Fatalf("inspect: %d %s", code, out.String())
@@ -278,7 +284,7 @@ func TestAdminBundleExport(t *testing.T) {
 		Cells: []bundle.PlanCell{{DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "x", Versions: []string{}}}})
 	pd, _ = json.Marshal(p)
 	os.WriteFile(plan, pd, 0o644)
-	if got := admin(1, "bundle", "export", "acme", "-plan", plan, "-key", bundleKey, "-o", filepath.Join(dir, "e.kbundle")); !strings.Contains(got, "not mirrored here") {
+	if got := admin(1, "bundle", "export", "-plan", plan, "-key", bundleKey, "-o", filepath.Join(dir, "e.kbundle")); !strings.Contains(got, "not mirrored here") {
 		t.Fatalf("a failed source: %s", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "e.kbundle")); err != nil {

@@ -1042,11 +1042,19 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		}
 		// spec 0053 phase 4b: its own matrix's DuckDB versions, registered by the section or on the
 		// server, a development build's for a repository upstream only
-		unknown, dev := "", ""
+		// sectionOnly: a version the section registers in this run, which the server has not yet: the
+		// upstream is checked by itself (CheckSource), not by CheckAddAll's trial insert, which reads the
+		// server's versions
+		unknown, dev, sectionOnly := "", "", false
 		for _, v := range ub.DuckDBVersions {
 			kind := ""
 			if i := slices.IndexFunc(b.Versions, func(x config.BootstrapVersion) bool { return x.Version == v }); i >= 0 {
 				kind = b.Versions[i].Kind
+				if on, err := d.Store.DuckDBVersionKind(ctx, v); err != nil {
+					return err
+				} else if on == "" {
+					sectionOnly = true
+				}
 			} else {
 				var err error
 				if kind, err = d.Store.DuckDBVersionKind(ctx, v); err != nil {
@@ -1070,6 +1078,18 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		}
 		if !readSources {
 			item("upstream", ub.Name, Create, "%s %s (not checked: the tenant needs -adopt)", ub.Kind, ub.Channel)
+			continue
+		}
+		if sectionOnly {
+			_, err := d.Upstreams.CheckSource(ctx, upstreamSpec(ub))
+			if cerr := classify(err, ub, item); cerr != nil {
+				return cerr
+			}
+			if err == nil {
+				if err := follow(ub, planned(ub), false); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		absent = append(absent, ub)
@@ -1100,12 +1120,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 				if err := classify(nil, ub, item); err != nil {
 					return err
 				}
-				u := store.Upstream{Kind: ub.Kind, Mode: cmp.Or(ub.Mode, store.ModeMirror), Visibility: cmp.Or(ub.Visibility, store.Private),
-					FetchMode: ub.Fetch}
-				if u.Mode == store.ModeMirror && u.FetchMode == "" {
-					u.FetchMode = store.FetchEager
-				}
-				if err := follow(ub, u, false); err != nil {
+				if err := follow(ub, planned(ub), false); err != nil {
 					return err
 				}
 			}
@@ -1117,6 +1132,16 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		absent = slices.Delete(absent, i, i+1)
 	}
 	return nil
+}
+
+// planned is a section's absent upstream as its follow's check reads it (store.PassthroughUpstream):
+// its kind, mode, visibility and fetch mode, defaulted as upstream add defaults them.
+func planned(ub config.BootstrapUpstream) store.Upstream {
+	u := store.Upstream{Kind: ub.Kind, Mode: cmp.Or(ub.Mode, store.ModeMirror), Visibility: cmp.Or(ub.Visibility, store.Private), FetchMode: ub.Fetch}
+	if u.Mode == store.ModeMirror && u.FetchMode == "" {
+		u.FetchMode = store.FetchEager
+	}
+	return u
 }
 
 // classify makes a check's answer a plan item: created, or refused; a source not reachable for now
