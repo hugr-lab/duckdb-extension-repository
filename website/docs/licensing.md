@@ -81,7 +81,10 @@ wherever a reading tenant still releases its build, as before the deletion, and 
 licences of `tenant:<the deleted tenant>` are still served there; a new import into that entry (a
 renewal) is accepted where the tenant still releases a build of it, and is `400` "is removed" elsewhere. Nothing new arrives
 from the source: the other tenants' follows of it, and their decisions of it, go when the deletion
-starts, and a follow or a placement by hand naming it is `400` ("… was removed").
+starts (each follower told, `follow.clear`), and a follow or a placement by hand naming it answers as
+an unknown name (`400`, "… is no source"). The renewal path names the entry to a tenant that releases
+a build of it or holds a licence of it: an import, `…/public` or `…/private` and a keys' read go
+through where it still releases a build of the name, else `400` "is removed".
 Yanking or blocking every build that declares a key, once newer versions declare another, takes
 that key out (a rotation). A key in `licenses.refuse_keys` counts nowhere.
 

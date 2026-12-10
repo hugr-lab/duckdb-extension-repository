@@ -766,7 +766,7 @@ kista admin -config /etc/kista/kista.yaml channel versions acme/autoload -add v1
 
 Over the API, `POST /api/v1/tenants/{t}/channels {"name": "autoload", "kind": "passthrough",
 "upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the tenant's own upstreams
-that fit, from the [sources list](catalogue.md#see-every-source) (`channel create -upstream` names one
+that fit, from the [sources list](catalogue.md#the-sources-a-tenant-reads) (`channel create -upstream` names one
 without reading it). The upstream is checked there:
 `duckdb-core`, an eager mirror or a bundle-mode one, public, the tenant's own until upstreams are the
 server's (`400` otherwise, another tenant's naming that, and for `upstream` on a signed channel).

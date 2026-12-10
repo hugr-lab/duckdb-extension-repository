@@ -104,8 +104,8 @@ A part:
   the first in byte order); the info answers at each. A [static repository](static-repository.md)
   with the same builds and metadata writes the same part, byte for byte.
 - `meta` and `icon` are the entry's metadata, of the source the channel serves the name from. A
-  write of it marks the name in every signed channel of the type, of any tenant, whose rule, follow
-  or release names that source and name (spec 0053 phase 5b-5), so its part is computed again.
+  write of it marks the name in every signed channel of the type, of any tenant, whose rule of the
+  name or release of it names that source (spec 0053 phase 5b-5), so its part is computed again.
 
 An info:
 

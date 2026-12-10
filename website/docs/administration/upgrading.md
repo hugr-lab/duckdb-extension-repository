@@ -215,7 +215,7 @@ own source as it takes its own.
     build and the tenant's own, marked `"own": true`; another source is still named by typing it.
   - Sources resolve server-wide wherever a caller names one: `tenant:<a tenant's name>` (any
     tenant's, a deleted one's too), `upstream:<name>` (a live upstream), `upstream-id:<id>` (any
-    upstream, a removed one too) ([See every source](../catalogue.md#see-every-source)).
+    upstream, a removed one too) ([The sources a tenant reads](../catalogue.md#the-sources-a-tenant-reads)).
   - The catalogue (`GET …/catalogue`, `kista admin catalogue list|show`), an entry's metadata and icon
     (another tenant's source's without `set_by`), a block's builds, the licence keys
     (`…/license-keys`), decisions and the attachment list's `?source=` take or show any source. The
@@ -225,11 +225,15 @@ own source as it takes its own.
   - A rule, a follow, a placement by hand take any tenant's own source; another tenant's upstream is
     `400` until upstreams are the server's (and as a passthrough channel's `upstream`, and as a
     licence import's entry).
-  - A removed source brings no new release: a follow of it (a removed upstream, a deleted tenant) and
-    a placement by hand of its build are `400` ("… was removed"), but a leftover of the channel's
-    tenant's own removed upstream.
-  - A tenant's deletion drops the other tenants' follows of its source and their decisions of it;
-    the releases they took stay, and its licence keys keep counting there.
+  - A removed source brings no new release: a follow of a removed upstream and a placement by hand
+    of a removed source's build are `400` ("… was removed"), but a leftover of the channel's
+    tenant's own removed upstream. A deleted tenant's name answers as an unknown one ("… is no
+    source"), but on the licence routes of a tenant that releases its build or holds a licence of it.
+  - A tenant's deletion drops the other tenants' follows of its source and their decisions of it,
+    each follower told (`follow.clear`); the releases they took stay, its licence keys keep counting
+    there, and a licence of it is renewed (imported, made public or private) where the tenant still
+    releases a build of it.
+  - `?source=` with an empty value on the catalogue names no source: every entry.
   - A release of another tenant's or of an upstream's build shows only `placed_by` and `placed` in
     its `provenance` (no upstream URL, credential, key or fingerprint); `placed_by` is masked as
     `created_by` is.

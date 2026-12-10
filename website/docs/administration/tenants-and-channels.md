@@ -143,10 +143,12 @@ From the moment of the delete the tenant is **closed**: DuckDB routes and every 
 re-signing stop. Its **sources** (the tenant's own, `tenant:<tenant>`, and each of its upstreams')
 are removed at that moment: nothing arrives from them any more; a publication or a fetch in flight
 gets the closed tenant's answer. Other tenants' follows of its own source, and their decisions of
-it, go then too (spec 0053 phase 5b-5); the versions their channels took stay, and so do its
-licence keys there: a licence another tenant imported for one keeps working
-([Licensing](../licensing.md#a-deleted-tenants-keys)). A follow or a placement by hand naming the
-source from then on is `400` ("… was removed"). Only server administrators still read its record
+it, go then too (spec 0053 phase 5b-5), each follower told with a `follow.clear` event ("its tenant
+was deleted") and the channels that followed it or whose rules name it read again; the versions
+their channels took stay, and so do its licence keys there: a licence another tenant imported for
+one keeps working, and is renewed where that tenant still releases a build of it
+([Licensing](../licensing.md#a-deleted-tenants-keys)). Elsewhere its name answers as an unknown one
+("… is no source"). Only server administrators still read its record
 (`GET /api/v1/tenants/{t}`, `ka tenant show`) and its events (`ka events list acme`). Its state
 shows as `deleting`.
 
