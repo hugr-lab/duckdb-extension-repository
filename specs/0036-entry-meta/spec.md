@@ -10,6 +10,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-5): a tenant's administrators read every source's entries' metadata and icons, another tenant's source's without `set_by`; a publisher key reads and writes its tenant's own source's only, as before; a write stays on the tenant's own sources until 5b-6 (another tenant's source `403` `forbidden`) and marks the name in every signed channel of the type, of any tenant, whose rule, follow or release names the entry's source.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): an upstream's entry's metadata is a server administrator's to write (`PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`, any source; told at the server, and in a tenant source's tenant); a tenant writes its own source's only.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-1): statistics grouped by `source` name a removed upstream `upstream-id:<id>` and a deleted tenant `tenant:<name>`; installers are keyed by the release's stored source, merging with its downloads.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-2): phase 2's read across tenants returns as a server administrator's `GET /api/v1/stats/downloads?source=…`: daily rows by any of a source's forms (no distributor, no weeks, no snapshots), `tenant` a dimension, no minimum of tenants and no public tenants: a reader that shows the figures applies its own anonymity floor (Enterest's).
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 
