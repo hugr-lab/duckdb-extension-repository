@@ -3,7 +3,8 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Badge, Button, Card, Chips, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table } from '../components/ui'
 import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
-import { type Client, seg } from '../lib/http'
+import { seg } from '../lib/http'
+import { type CatalogueSource, catalogueSources } from '../lib/sources'
 import { OrderDialog, Pipeline } from './Pipeline'
 import type { Upstream } from './Upstreams'
 
@@ -69,25 +70,11 @@ export function Channels() {
 
 type Candidate = Pick<Upstream, 'name' | 'kind' | 'mode' | 'fetch' | 'visibility'>
 
-/** A source as every tenant reads it (spec 0053 phase 5b-5: GET …/catalogue/sources): how routes name
- * it, its kind and name, whether it is removed, and a live upstream's kind, mode, fetch mode and
- * visibility. */
-export interface CatalogueSource {
-  source: string
-  kind: 'tenant' | 'upstream'
-  name: string
-  removed?: boolean
-  upstream?: { kind: string; mode: string; fetch?: 'eager' | 'lazy'; visibility: string }
-}
-
-/** Every source, removed ones included (the catalogue's readers: the tenant's administrators). */
-export async function catalogueSources(client: Client, api: string): Promise<CatalogueSource[]> {
-  return client.get<{ sources: CatalogueSource[] }>(`${api}/catalogue/sources`).then((r) => r.data.sources)
-}
-
-/** The live upstreams of the sources, as passthroughUnfit reads them. */
+/** The tenant's own live upstreams among the sources it reads (spec 0053 phase 5b-5, lib/sources;
+ * until upstreams are the server's, 5b-6, its channels take no other tenant's), as passthroughUnfit
+ * reads them. */
 export function upstreamCandidates(srcs: CatalogueSource[]): Candidate[] {
-  return srcs.filter((s) => s.kind === 'upstream' && !s.removed && s.upstream)
+  return srcs.filter((s) => s.kind === 'upstream' && s.own && !s.removed && s.upstream)
     .map((s) => ({ name: s.name, kind: s.upstream!.kind, mode: s.upstream!.mode, fetch: s.upstream!.fetch, visibility: s.upstream!.visibility }))
 }
 
@@ -117,7 +104,7 @@ export function channelBody(name: string, kind: string, upstream: string) {
 
 /** Creates a channel (spec 0007 phase 3): a signed one needs a key a server administrator adds; a
  * passthrough one follows a DuckDB core upstream (spec 0053; until upstreams are the server's, one of
- * the tenant's), chosen here or later from every source (spec 0053 phase 5b-5). */
+ * the tenant's: the sources it reads marked own, spec 0053 phase 5b-5), chosen here or later. */
 function NewChannel() {
   const { client, api, base } = useTenant()
   const nav = useNavigate()
@@ -162,7 +149,7 @@ function NewChannel() {
         {ups.error != null && <ErrorBox error={ups.error} />}
         {kind === 'passthrough' && ups.data && fit.length === 0 && (
           <Note>No upstream can be its follow: a passthrough channel follows a public DuckDB core upstream, an eager mirror or a
-            bundle-mode one{unfit.length > 0 ? <> ({unfit.join('; ')})</> : ', and the server has none'}. It is created following
+            bundle-mode one{unfit.length > 0 ? <> ({unfit.join('; ')})</> : ', and the tenant has none'}. It is created following
             nothing: one it follows from its Sources tab is its follow.</Note>
         )}
         <Note>A signed channel serves what its key signs: a server administrator adds the key. A passthrough channel serves DuckDB's core byte-identical: it

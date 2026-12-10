@@ -208,10 +208,13 @@ describe("an upstream's own DuckDB versions", () => {
 })
 
 describe('a new passthrough channel', () => {
-  // spec 0053 phase 5b-5: the upstreams read from every source (GET …/catalogue/sources)
+  // spec 0053 phase 5b-5: the upstreams read from the sources the tenant reads (GET …/catalogue/sources),
+  // its own (the owner's, 2026-12-10: another tenant's is not offered until upstreams are the server's)
   function channels(upstreams: { name: string; kind: string; mode: string; fetch?: string; visibility: string }[], status = 201) {
-    const sources = [{ source: 'tenant:acme', kind: 'tenant', name: 'acme' }, { source: 'upstream-id:0190', kind: 'upstream', name: 'gone', removed: true },
-      ...upstreams.map(({ name, ...u }) => ({ source: `upstream:${name}`, kind: 'upstream', name, upstream: u }))]
+    const sources = [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
+      { source: 'upstream-id:0190', kind: 'upstream', name: 'gone', removed: true, own: true },
+      { source: 'upstream:theirs', kind: 'upstream', name: 'theirs', upstream: { kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'public' } },
+      ...upstreams.map(({ name, ...u }) => ({ source: `upstream:${name}`, kind: 'upstream', name, own: true, upstream: u }))]
     return api((c) => (c.method === 'POST' ? (status === 201 ? json({ name: 'autoload', kind: 'passthrough' }, 201)
       : json({ status, title: 'Bad Request', detail: 'a passthrough channel\'s releases are public' }, status))
       : c.path.endsWith('/catalogue/sources') ? json({ sources }) : json({ channels: [] })))
@@ -282,21 +285,21 @@ describe('an upstream connected by a follow (spec 0053 phase 4d)', () => {
 
   // a channel's Sources tab: its rules (one naming upstream:old), follows, hold; every source (spec 0053
   // phase 5b-5: the tenants and the upstreams, a removed one among them)
-  const source = (u: ReturnType<typeof up>) => {
+  const source = (u: ReturnType<typeof up>, own = true) => {
     const { name, ...rest } = u
-    return { source: `upstream:${name}`, kind: 'upstream', name, upstream: rest }
+    return { source: `upstream:${name}`, kind: 'upstream', name, own, upstream: rest }
   }
   function sources(kind: string, perms?: Perms) {
     const calls = api((c) => (c.path.endsWith('/follows') ? json({ follows: [] }) : c.path.endsWith('/hold') ? json({ hold: '0s' })
-      : c.path.endsWith('/catalogue/sources') ? json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme' },
-        { source: 'tenant:beta', kind: 'tenant', name: 'beta' }, { source: 'upstream-id:0190', kind: 'upstream', name: 'gone', removed: true },
-        source(up('core')), source(up('lazy', { fetch: 'lazy' })), source(up('comm', { kind: 'duckdb-community' }))] })
+      : c.path.endsWith('/catalogue/sources') ? json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
+        { source: 'tenant:beta', kind: 'tenant', name: 'beta' }, { source: 'upstream-id:0190', kind: 'upstream', name: 'gone', removed: true, own: true },
+        source(up('core')), source(up('lazy', { fetch: 'lazy' })), source(up('comm', { kind: 'duckdb-community' })), source(up('theirs'), false)] })
         : json({ sources: [{ name: 'geo', source: 'upstream:old', mode: 'manual', available: { 'upstream:old': 1 } }] })))
     tenant(<Sources channel="prod" kind={kind} />, perms)
     return calls
   }
 
-  it('suggests every live source to follow, another tenant\'s too, with the sources its rules name (spec 0053 phase 5b-5)', async () => {
+  it('suggests the live tenants and its own upstreams to follow, not another tenant\'s upstream, with the sources its rules name (spec 0053 phase 5b-5)', async () => {
     sources('signed')
     await screen.findByLabelText('Follow a source')
     await waitFor(() => expect(choices()).toEqual(['tenant:acme', 'tenant:beta', 'upstream:comm', 'upstream:core', 'upstream:lazy', 'upstream:old']))
@@ -310,6 +313,7 @@ describe('an upstream connected by a follow (spec 0053 phase 4d)', () => {
     expect(choices()).not.toContain('upstream:comm')
     expect(choices()).not.toContain('tenant:acme')
     expect(choices()).not.toContain('upstream-id:0190')
+    expect(choices()).not.toContain('upstream:theirs')
   })
 
   it("reads the tenant's lists for a tenant administrator only", async () => {

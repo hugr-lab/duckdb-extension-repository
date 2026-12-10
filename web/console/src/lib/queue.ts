@@ -36,6 +36,8 @@ export interface HomeReads {
   decisions: Decision[]
   /** the channels' order of the default package type (spec 0043) */
   order: OrderEdge[]
+  /** the tenant's own sources' labels (spec 0053 phase 5b-5: lib/sources, ownSources) */
+  own?: string[]
 }
 
 /** The mode a channel's follow of a source has (spec 0053: auto or manual; a follow answered without

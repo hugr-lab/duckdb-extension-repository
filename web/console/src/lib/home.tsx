@@ -8,6 +8,7 @@ import { useLoad, useTenant } from './context'
 import { type Client, seg } from './http'
 import { type OrderEdge, inOrder } from './order'
 import { type ChannelReads, type Decision, type HomeReads, type Item, queue } from './queue'
+import { catalogueSources, ownSources } from './sources'
 
 interface ChannelRow {
   name: string
@@ -29,15 +30,28 @@ export async function allDecisions(client: Client, api: string): Promise<Decisio
   }
 }
 
+/** The sources the home reads the catalogue of (spec 0053 phase 5b-5, the coordinator's review; until
+ * 5c): the tenant's own (its source and its upstreams), and those its signed channels rule or follow,
+ * not every source the server has. A removed source a rule still names is read by none of its forms. */
+export function homeSources(own: string[], channels: Pick<ChannelReads, 'sources' | 'follows'>[]): string[] {
+  const out = new Set(own)
+  for (const c of channels) {
+    for (const r of c.sources) if (r.source && !r.source.endsWith('(removed)')) out.add(r.source)
+    for (const f of c.follows) out.add(f.source)
+  }
+  return [...out].sort()
+}
+
 /** The home's reads: the signed channels of the default package type (other types through the API,
- * as the Catalogue section does), one read of each's rules, follows and hold, and the channels'
- * order (spec 0043), whose sequence the channels are listed in. */
+ * as the Catalogue section does), one read of each's rules, follows and hold, the channels' order
+ * (spec 0043), whose sequence the channels are listed in, and the catalogue of the sources the
+ * tenant has to do with (homeSources). */
 export async function readHome(client: Client, api: string): Promise<HomeReads> {
-  const [cat, chs, decisions, order] = await Promise.all([
-    client.get<{ entries: CatalogueEntry[] }>(`${api}/catalogue`),
+  const [chs, decisions, order, srcs] = await Promise.all([
     client.get<{ channels: ChannelRow[] }>(`${api}/channels`),
     allDecisions(client, api),
     client.get<{ order: OrderEdge[] }>(`${api}/channel-order`),
+    catalogueSources(client, api),
   ])
   // spec 0043: the columns in the order's sequence, then the others by name
   const signed = inOrder(chs.data.channels.filter((c) => c.kind === 'signed' && !c.package_type).map((c) => c.name), order.data.order)
@@ -50,7 +64,11 @@ export async function readHome(client: Client, api: string): Promise<HomeReads> 
     ])
     return { name, hold: hold.data.hold, follows: fs.data.follows, sources: sources.data.sources }
   }))
-  return { entries: cat.data.entries, channels, decisions, order: order.data.order }
+  const own = ownSources(srcs)
+  const q = new URLSearchParams()
+  for (const s of homeSources(own, channels)) q.append('source', s)
+  const cat = await client.get<{ entries: CatalogueEntry[] }>(`${api}/catalogue?${q}`)
+  return { entries: cat.data.entries, channels, decisions, order: order.data.order, own }
 }
 
 export interface Home {

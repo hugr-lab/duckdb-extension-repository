@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
-import { HomeProvider } from '../lib/home'
+import { HomeProvider, homeSources } from '../lib/home'
 import { Client } from '../lib/http'
 import { type ChannelReads, type Decision, type HomeReads, cellOf, decisionBody, queue } from '../lib/queue'
 import type { CatalogueEntry } from './Catalogue'
@@ -210,6 +210,12 @@ function api(r: HomeReads, deleted = 204) {
       ds = ds.filter((d) => `/decisions/${d.id}` !== c.path)
       return new Response(null, { status: 204 })
     }
+    // spec 0053 phase 5b-5: the sources the tenant reads, its own marked (the home reads the catalogue
+    // by its own and those its channels rule or follow)
+    if (c.path === '/catalogue/sources') {
+      return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
+        { source: 'upstream:ci', kind: 'upstream', name: 'ci', own: true }, { source: 'upstream:community', kind: 'upstream', name: 'community', own: true }] })
+    }
     if (c.path === '/catalogue') return json({ entries: r.entries })
     if (c.path === '/licenses') return json({ licenses: [] })
     if (c.path === '/channels') return json({ channels: r.channels.map((x) => ({ name: x.name, kind: 'signed' })) })
@@ -234,6 +240,21 @@ function home(ui: React.ReactNode) {
 }
 
 describe('the pages', () => {
+  // spec 0053 phase 5b-5 (the coordinator's review; until 5c): the home reads the catalogue of the
+  // tenant's own sources and those its channels rule or follow, not of every source
+  it('reads the catalogue by the sources the tenant has to do with', async () => {
+    expect(homeSources(['tenant:acme', 'upstream:ci'], [
+      { sources: [{ name: 'a', source: 'tenant:beta', mode: 'manual', available: {} }, { name: 'b', source: 'upstream:(removed)', mode: 'manual', available: {} },
+        { name: 'c', available: {} }], follows: [{ source: 'tenant:gamma', set_by: 'x', set_at: '' }] },
+      { sources: [{ name: 'd', source: 'upstream:ci', mode: 'auto', available: {} }], follows: [] },
+    ] as Pick<ChannelReads, 'sources' | 'follows'>[])).toEqual(['tenant:acme', 'tenant:beta', 'tenant:gamma', 'upstream:ci'])
+    const calls = api(reads())
+    home(<Catalogue />)
+    await screen.findByRole('link', { name: 'acl' })
+    const read = calls.find((c) => c.method === 'GET' && c.path === '/catalogue')!
+    expect(new URLSearchParams(read.search).getAll('source')).toEqual(['tenant:acme', 'upstream:ci', 'upstream:community'])
+  })
+
   it("draws the matrix: a column per signed channel, its follows and hold, each entry's cells", async () => {
     api(reads())
     home(<Catalogue />)
