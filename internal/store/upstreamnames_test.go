@@ -47,7 +47,7 @@ func TestUpstreamNames(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		u := store.Upstream{TenantID: tid, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchLazy,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
@@ -141,7 +141,7 @@ func TestMigrationUpstreamNamesServerWide(t *testing.T) {
 		}
 
 		s, at, id = level73()
-		if err := s.Migrate(ctx); err != nil {
+		if err := store.MigrateTo(ctx, s, 74); err != nil { // sources keep tenant_id until 0075
 			t.Fatal(err)
 		}
 		if err := store.CheckAs(ctx, s, 73); !errors.Is(err, store.ErrSchemaTooNew) {

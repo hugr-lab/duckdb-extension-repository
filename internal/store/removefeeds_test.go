@@ -130,7 +130,7 @@ func TestMigrationRemoveFeeds(t *testing.T) {
 		const removed = "feeds are removed (spec 0053): upload again"
 		for n, want := range map[string]string{"p": "aborted", "q": "aborted", "r": "aborted", "s": "queued", "u": "imported", "v": "aborted"} {
 			var u store.BundleUpload
-			err := s.InTx(ctx, "", func(tx *store.Tx) (err error) { u, err = tx.GetBundleUpload(ctx, tid, id(n)); return err })
+			err := s.InTx(ctx, "", func(tx *store.Tx) (err error) { u, err = tx.GetBundleUpload(ctx, id(n)); return err })
 			if err != nil || u.State != want || (want == "aborted") != (u.Error == removed) {
 				t.Errorf("upload %s: %s %q %v, want %s", n, u.State, u.Error, err, want)
 			}
@@ -138,7 +138,7 @@ func TestMigrationRemoveFeeds(t *testing.T) {
 		// an aborted upload is not completed again, one that was queued or failed alike
 		for _, n := range []string{"p", "v"} {
 			err := s.InTx(ctx, "", func(tx *store.Tx) error {
-				u, err := tx.GetBundleUpload(ctx, tid, id(n))
+				u, err := tx.GetBundleUpload(ctx, id(n))
 				if err != nil {
 					return err
 				}

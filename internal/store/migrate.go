@@ -138,6 +138,9 @@ func liftClean(migration int) func(ctx context.Context, tx *Tx) error {
 		if migration == 73 { // 0073 drops tenant_credentials (spec 0053 phase 5b-4: credentials at the server)
 			held = append(held, [2]string{"tenant_credentials", "a tenant's credential"})
 		}
+		if migration >= 75 { // 0075 makes bundles the server's (spec 0053 phase 5b-6)
+			held = append(held, [][2]string{{"bundle_uploads", "a bundle's upload"}, {"bundle_imports", "a bundle's import"}}...)
+		}
 		for _, t := range held {
 			var n int
 			if err := tx.queryRow(ctx, "SELECT COUNT(*) FROM "+t[0]).Scan(&n); err != nil {

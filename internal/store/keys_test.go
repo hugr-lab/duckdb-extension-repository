@@ -14,7 +14,7 @@ import (
 // testUpstream adds a tenant's upstream (a source tests can remove, as the tenant's own cannot be).
 func testUpstream(t *testing.T, s *store.Store, tn store.Tenant, name string) store.Upstream {
 	t.Helper()
-	u := store.Upstream{TenantID: tn.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example",
+	u := store.Upstream{Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example",
 		Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager,
 		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}
 	inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })

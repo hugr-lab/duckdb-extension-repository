@@ -35,7 +35,7 @@ func TestTakeBack(t *testing.T) {
 		build := func(ver, hash, platform string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Platform, b.Origin = src, platform, store.OriginPublication
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 			return b
 		}
 		amd, arm, keep := build("1.0", "a", "linux_amd64"), build("1.0", "b", "linux_arm64"), build("1.1", "c", "linux_amd64")
@@ -91,7 +91,7 @@ func TestTakeBack(t *testing.T) {
 		}
 		late := cppBuild(tn, "geo", "9.9", "f")
 		late.Source, late.Origin = src, store.OriginPublication
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &late) }); !errors.Is(err, store.ErrWithdrawn) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(late.Source), &late) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("a build of a version taken back before it arrived: %v", err)
 		}
 		res, err := takeBackBy("1.0", "CVE-2026-0001", "principal:acme/dev", true)
@@ -225,11 +225,11 @@ func TestTakeBack(t *testing.T) {
 		// tombstone, the take-back's rows surviving it)
 		again := cppBuild(tn, "geo", "1.0", "b")
 		again.Source, again.Platform, again.Origin = src, "linux_arm64", store.OriginPublication
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) }); !errors.Is(err, store.ErrWithdrawn) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(again.Source), &again) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("the body again: %v", err)
 		}
 		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, arm.ID); return err })
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &again) }); !errors.Is(err, store.ErrWithdrawn) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(again.Source), &again) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Fatalf("the purged body again: %v", err)
 		}
 		// a tombstone is a build of its version: a tenant's route takes its version back
@@ -242,7 +242,7 @@ func TestTakeBack(t *testing.T) {
 		for _, platform := range []string{"linux_arm64", "osx_arm64"} {
 			other := cppBuild(tn, "geo", "1.0", "d")
 			other.Source, other.Platform = src, platform
-			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &other) }); !errors.Is(err, store.ErrWithdrawn) {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(other.Source), &other) }); !errors.Is(err, store.ErrWithdrawn) {
 				t.Fatalf("another build of the version (%s): %v", platform, err)
 			}
 		}
@@ -257,7 +257,7 @@ func TestTakeBack(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if n, err := s.SourceUsage(ctx, tn.ID, src); err != nil || n != 0 {
+		if n, err := s.SourceUsage(ctx, src); err != nil || n != 0 {
 			t.Fatalf("the source's usage: %d %v", n, err)
 		}
 	})
@@ -278,12 +278,12 @@ func TestTakenBackBuildRow(t *testing.T) {
 			return b
 		}
 		a := build("a", "linux_amd64")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &a) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(a.Source), &a) })
 		noErr(t, store.ExecRaw(ctx, s, "INSERT INTO taken_back (id, source, package_type, name, package_version, platform, body_hash, taken_by, "+
 			"reason, taken_at) VALUES (?, ?, 'duckdb_extension', 'geo', '1.0', 'linux_amd64', ?, 'system:upstream', "+
 			"'revoked', ?)", store.NewID(), src, a.BodyHash, store.TimeArg(s, time.Now())))
 		for _, b := range []store.Build{build("a", "linux_amd64")} {
-			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) }); !errors.Is(err, store.ErrWithdrawn) {
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) }); !errors.Is(err, store.ErrWithdrawn) {
 				t.Errorf("the build's own row: %v", err)
 			}
 			if taken, err := s.TakenBack(ctx, b); err != nil || !taken {
@@ -291,11 +291,11 @@ func TestTakenBackBuildRow(t *testing.T) {
 			}
 		}
 		arm := build("b", "linux_arm64")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &arm) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(arm.Source), &arm) })
 		// the build gone, its row stays, and so does the refusal
 		noErr(t, store.ExecRaw(ctx, s, "DELETE FROM builds WHERE id = ?", a.ID))
 		gone := build("a", "linux_amd64")
-		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &gone) }); !errors.Is(err, store.ErrWithdrawn) {
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(gone.Source), &gone) }); !errors.Is(err, store.ErrWithdrawn) {
 			t.Errorf("a taken-back body after its build went: %v", err)
 		}
 		if n, _ := store.CountRaw(ctx, s, "taken_back", "source = ?", src); n != 1 {
@@ -318,7 +318,7 @@ func TestLiftTakeBack(t *testing.T) {
 		src := store.TenantSource(tn.ID)
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = src
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		inTx(t, s, func(tx *store.Tx) error {
 			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: "geo", Source: src, PackageVersion: "1.0",
 				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
@@ -399,7 +399,7 @@ func TestLiftTakeBack(t *testing.T) {
 		}
 		late := cppBuild(tn, "geo", "1.0", "d")
 		late.Source, late.Platform = src, "linux_arm64"
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &late) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(late.Source), &late) })
 
 		// an upstream's: its cells of the name that refused the version, or name a lifted row's body,
 		// fetch it again (no ETag); another name's keep theirs, and so does a refusal of a body the
@@ -408,8 +408,8 @@ func TestLiftTakeBack(t *testing.T) {
 		up := store.UpstreamSource(u.ID)
 		ub, ob := cppBuild(tn, "geo", "1.0", "e"), cppBuild(tn, "geo", "0.9", "c")
 		ub.Source, ub.Origin, ob.Source, ob.Origin = up, store.OriginUpstream, up, store.OriginUpstream
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &ub) })
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &ob) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(ub.Source), &ub) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(ob.Source), &ob) })
 		cell := func(version, platform, name, body, outcome string) {
 			inTx(t, s, func(tx *store.Tx) error {
 				return tx.PutCell(ctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: version, Platform: platform, Name: name, ETag: `"e"`,
@@ -464,7 +464,7 @@ func TestTakeBackHolders(t *testing.T) {
 		c, cProd := holder("gamma")
 		src := store.TenantSource(a.ID)
 		g := cppBuild(a, "geo", "1.0", "a")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, a.ID, &g) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(g.Source), &g) })
 		// a's own release, and (as 5b-5 makes possible) b's and c's of a's build, written raw
 		for i, ch := range []store.Channel{aProd, bProd, cProd} {
 			noErr(t, store.ExecRaw(ctx, s, "INSERT INTO releases (id, tenant_id, channel_id, build_id, source, name, package_version, platform, slot, "+
@@ -516,8 +516,8 @@ func TestTakeBackHolders(t *testing.T) {
 		if rows, err := s.UnfannedTakeBacks(ctx, clock.Add(time.Second), 10); err != nil || len(rows) != 0 {
 			t.Fatalf("fanned: %+v %v", rows, err)
 		}
-		if owner, err := s.SourceOwner(ctx, src); err != nil || owner != a.ID {
-			t.Fatalf("the source's tenant: %q %v", owner, err)
+		if owner := store.SourceTenant(src); owner != a.ID {
+			t.Fatalf("the source's tenant: %q", owner)
 		}
 	})
 }
@@ -532,7 +532,9 @@ func TestServerSource(t *testing.T) {
 		u := testUpstream(t, s, tn, "core")
 		for label, want := range map[string]string{"tenant:acme": store.TenantSource(tn.ID), "upstream:core": store.UpstreamSource(u.ID),
 			"upstream-id:" + u.ID: store.UpstreamSource(u.ID)} {
-			if src, owner, err := s.ServerSource(ctx, label); err != nil || src != want || owner != tn.ID {
+			// the source's tenant: a tenant's own source's; an upstream's none, the server's (spec 0053
+			// phase 5b-6)
+			if src, owner, err := s.ServerSource(ctx, label); err != nil || src != want || owner != store.SourceTenant(want) {
 				t.Errorf("%s: %q %q %v", label, src, owner, err)
 			}
 		}
@@ -579,7 +581,7 @@ func TestTakeBackRace(t *testing.T) {
 		build := func(ver, hash string) store.Build {
 			b := cppBuild(tn, "geo", ver, hash)
 			b.Source, b.Origin = src, store.OriginPublication
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 			return b
 		}
 		takeBack := func(ver string) <-chan store.TakeBackResult {

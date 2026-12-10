@@ -21,12 +21,12 @@ func TestLicenseKeys(t *testing.T) {
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateChannel(ctx, &mirror) })
 		// the sources: the tenant itself (spec 0053 phase 5a-3) and an upstream
 		u1 := store.NewID()
-		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
-			"request_dry_run, created_at, created_by) VALUES (?, ?, 'u1', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-			u1, tn.ID, false, store.TimeArg(s, s.Now())); err != nil {
+		if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, name, kind, mode, visibility, state, version, "+
+			"request_dry_run, created_at, created_by) VALUES (?, 'u1', 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+			u1, false, store.TimeArg(s, s.Now())); err != nil {
 			t.Fatal(err)
 		}
-		rawSource(t, s, u1, "u1", tn.ID)
+		rawSource(t, s, u1, "u1")
 		ps, us := store.TenantSource(tn.ID), store.UpstreamSource(u1)
 		k1 := store.LicenseKey{Kid: "sha256:" + strings.Repeat("1", 64), PEM: "pem-1"}
 		k2 := store.LicenseKey{Kid: "sha256:" + strings.Repeat("2", 64), PEM: "pem-2"}
@@ -34,7 +34,7 @@ func TestLicenseKeys(t *testing.T) {
 			t.Helper()
 			b := cppBuild(tn, "tresor", ver, hash)
 			b.Source = src
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 			r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, Source: src, PackageVersion: b.PackageVersion,
 				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public}
 			inTx(t, s, func(tx *store.Tx) error {
@@ -111,7 +111,7 @@ func TestLicenseKeys(t *testing.T) {
 		})
 		b3 := cppBuild(tn, "tresor", "2.0", "c") // the tenant's newer version, without keys
 		b3.Source = ps
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b3) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b3.Source), &b3) })
 		if got := live(ps); got != "" {
 			t.Fatalf("live keys of a source the channel does not serve, its newest version declaring none: %q", got)
 		}

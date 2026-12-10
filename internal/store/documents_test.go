@@ -29,7 +29,7 @@ func TestDocumentRules(t *testing.T) {
 		ub := cppBuild(acme, "geo", "1.0", "b")
 		ub.Source = up
 		for _, b := range []*store.Build{&ob, &ub} {
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, acme.ID, b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), b) })
 		}
 		docOf := func(title, source, body, writer, kind, visibility, supersedes string) string {
 			a := store.Attachment{Source: source, PackageType: pkgtype.DuckDBExtension, Name: "geo", BodyHash: body, Kind: kind,
@@ -185,7 +185,7 @@ func TestPurgeDocuments(t *testing.T) {
 		tn, _ := fixture(t, s)
 		own := store.TenantSource(tn.ID)
 		b := cppBuild(tn, "tresor", "1.0", "a")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		doc := func(writer string) store.Attachment {
 			a := store.Attachment{Source: own, PackageType: pkgtype.DuckDBExtension, Name: "tresor", BodyHash: b.BodyHash, Kind: store.KindNotes,
 				MediaType: "text/markdown", Title: writer, Size: 1, ContentHash: strings.Repeat("0", 64), Summary: `{}`, WrittenBy: writer,

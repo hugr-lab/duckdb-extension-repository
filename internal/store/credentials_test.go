@@ -152,23 +152,22 @@ func TestCredentials(t *testing.T) {
 			t.Fatalf("a stale removal: %v", err)
 		}
 
-		// the upstreams that name a row, across tenants, by tenant and name; a file entry's name and an
-		// upstream of none are no row's
-		up := func(tenantID, name, cred string) {
-			u := store.Upstream{TenantID: tenantID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/" + name,
+		// the upstreams that name a row, by name (spec 0053 phase 5b-6: the server's); a file entry's
+		// name and an upstream of none are no row's
+		up := func(name, cred string) {
+			u := store.Upstream{Name: name, Kind: store.UpstreamRepo, Prefix: "https://source.example/" + name,
 				Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: cred,
 				Keys: []string{"sha256:" + strings.Repeat("a", 64)}, Platforms: []string{"linux_amd64"}}
 			inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
 		}
-		up(tn.ID, "b-up", "enterest")
-		up(tn.ID, "a-up", "enterest")
-		up(other.ID, "theirs", "enterest")
-		up(tn.ID, "file", "configured")
-		up(tn.ID, "open", "")
+		up("b-up", "enterest")
+		up("a-up", "enterest")
+		up("theirs", "enterest")
+		up("file", "configured")
+		up("open", "")
 		inTx(t, s, func(tx *store.Tx) error {
 			by, err := tx.UpstreamsNaming(ctx, "enterest")
-			if err != nil || !slices.Equal(by, []store.CredentialUse{{TenantID: tn.ID, Tenant: "acme", Upstream: "a-up"},
-				{TenantID: tn.ID, Tenant: "acme", Upstream: "b-up"}, {TenantID: other.ID, Tenant: "other", Upstream: "theirs"}}) {
+			if err != nil || !slices.Equal(by, []store.CredentialUse{{Upstream: "a-up"}, {Upstream: "b-up"}, {Upstream: "theirs"}}) {
 				t.Errorf("the upstreams naming a row: %v %v", by, err)
 			}
 			if by, err := tx.UpstreamsNaming(ctx, "second"); err != nil || len(by) != 0 {
@@ -181,22 +180,16 @@ func TestCredentials(t *testing.T) {
 			t.Fatalf("uses by row: %v %v", uses, err)
 		}
 		// the upstreams that name no row (a start warns about those no file entry has either)
-		if none, err := s.UpstreamsNamingNone(ctx); err != nil || len(none) != 1 || strings.Join(none["configured"], ",") != "acme/file" {
+		if none, err := s.UpstreamsNamingNone(ctx); err != nil || len(none) != 1 || strings.Join(none["configured"], ",") != "file" {
 			t.Fatalf("upstreams naming no row: %v %v", none, err)
 		}
-		// a tenant whose deletion started is left out
+		// a tenant's deletion changes nothing: the upstreams are the server's
 		if err := store.ExecRaw(ctx, s, "UPDATE tenants SET deleting_at = created_at WHERE name = 'other'"); err != nil {
 			t.Fatal(err)
 		}
-		if uses, err := s.CredentialUses(ctx); err != nil || len(uses["enterest"]) != 2 {
+		if uses, err := s.CredentialUses(ctx); err != nil || len(uses["enterest"]) != 3 {
 			t.Fatalf("with a tenant in deletion: %v %v", uses, err)
 		}
-		inTx(t, s, func(tx *store.Tx) error {
-			if by, err := tx.UpstreamsNaming(ctx, "enterest"); err != nil || len(by) != 2 {
-				t.Errorf("in use, with a tenant in deletion: %v %v", by, err)
-			}
-			return nil
-		})
 
 		// removal: compare-and-set
 		inTx(t, s, func(tx *store.Tx) error { return tx.DeleteCredential(ctx, got) })

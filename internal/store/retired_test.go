@@ -126,7 +126,7 @@ func TestRetentionRows(t *testing.T) {
 		// a body's uses: its releases in the tenant's channels, a landed build, its length
 		bd := cppBuild(tn, "tresor", "1.0", "a")
 		bd.BodyLen = 4096
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &bd) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(bd.Source), &bd) })
 		for _, c := range []store.Channel{ch, staging} {
 			r := store.Release{TenantID: tn.ID, ChannelID: c.ID, BuildID: bd.ID, Name: "tresor", PackageVersion: "1.0", Platform: bd.Platform,
 				Slot: bd.Slot(), State: store.ReleaseActive, Visibility: store.Public}
@@ -160,7 +160,7 @@ func TestRetiredRelease(t *testing.T) {
 		tn, ch := fixture(t, s)
 		k := addKey(t, s, ch, "sha256:"+strings.Repeat("a", 64), store.KeyActive)
 		b := cppBuild(tn, "tresor", "1.0", "a")
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: b.Name, PackageVersion: "1.0", Platform: b.Platform,
 			Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Seq: 1}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertRelease(ctx, &r, "os:1:t") })

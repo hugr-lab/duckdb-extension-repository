@@ -79,7 +79,7 @@ func TestMigrationUpstreamFollows(t *testing.T) {
 func TestMatrixVersions(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
-		tn, _ := fixture(t, s)
+		fixture(t, s)
 		inTx(t, s, func(tx *store.Tx) error {
 			for _, v := range []store.DuckDBVersion{{Name: "v2.1.0", Kind: "release"}, {Name: "v9.9.9-dev", Kind: "dev"}} {
 				if err := tx.AddDuckDBVersion(ctx, &v); err != nil {
@@ -94,7 +94,7 @@ func TestMatrixVersions(t *testing.T) {
 		}
 		registered := len(all) // the fixture's, and the two above
 		mk := func(name, kind string, own []string) store.Upstream {
-			u := store.Upstream{TenantID: tn.ID, Name: name, Kind: kind, Prefix: "https://r.example", Mode: store.ModeMirror,
+			u := store.Upstream{Name: name, Kind: kind, Prefix: "https://r.example", Mode: store.ModeMirror,
 				FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t",
 				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "geo"}}, DuckDBVersions: own}
 			if kind != store.UpstreamRepo {
@@ -123,11 +123,13 @@ func TestMatrixVersions(t *testing.T) {
 				t.Errorf("a core mirror's matrix holds a development build: %v", vs)
 			}
 		}
-		// the tenant's cells: one entry and one platform each, times its matrix
+		// an upstream's cells: one entry and one platform, times its matrix (spec 0053 phase 5b-6, P23:
+		// per upstream, no tenant's sum)
 		inTx(t, s, func(tx *store.Tx) error {
-			n, err := tx.TenantCells(ctx, tn.ID, "")
-			if err == nil && n != registered-1+registered+1 {
-				t.Errorf("the tenant's cells: %d", n)
+			for u, want := range map[string]int{core.ID: registered - 1, repo.ID: registered, own.ID: 1} {
+				if n, err := tx.UpstreamCells(ctx, u); err != nil || n != want {
+					t.Errorf("an upstream's cells: %d %v, want %d", n, err, want)
+				}
 			}
 			room, err := tx.DiscoveryRoom(ctx, got)
 			if err == nil && room != store.MaxDiscoveredNames {
@@ -165,12 +167,14 @@ func contains(xs []string, x string) bool {
 }
 
 // Spec 0053 phase 4b: an arrival reads the arriving names only: the channels taking a source's names
-// (its follows, and rules of those names), and a channel's rules of those names.
+// (its follows, and rules of those names), and a channel's rules of those names; phase 5b-6 (P22): an
+// upstream's arrival is placed at once in the asking channel only (and passthrough followers), every
+// other channel by the placement pass.
 func TestArrivalReads(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
-		u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror,
+		u := store.Upstream{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror,
 			FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
 		src := store.UpstreamSource(u.ID)
@@ -182,28 +186,42 @@ func TestArrivalReads(t *testing.T) {
 			}
 			return nil
 		})
-		var chans []string
-		inTx(t, s, func(tx *store.Tx) error {
-			var err error
-			chans, err = tx.SourceChannels(ctx, tn.ID, src, []string{"b", "zz"})
-			return err
-		})
-		if len(chans) != 1 || chans[0] != ch.ID {
-			t.Fatalf("the channels taking b: %v", chans)
+		channels := func(names []string, only string) []string {
+			t.Helper()
+			var chans []string
+			inTx(t, s, func(tx *store.Tx) error {
+				var err error
+				chans, err = tx.SourceChannels(ctx, src, names, only)
+				return err
+			})
+			return chans
 		}
-		inTx(t, s, func(tx *store.Tx) error {
-			var err error
-			chans, err = tx.SourceChannels(ctx, tn.ID, src, []string{"zz"})
-			return err
-		})
-		if len(chans) != 0 {
+		if chans := channels([]string{"b", "zz"}, ch.ID); len(chans) != 1 || chans[0] != ch.ID {
+			t.Fatalf("the asking channel taking b: %v", chans)
+		}
+		if chans := channels([]string{"b", "zz"}, ""); len(chans) != 0 {
+			t.Fatalf("a run's arrival in a signed channel, the pass's: %v", chans)
+		}
+		if chans := channels([]string{"zz"}, ch.ID); len(chans) != 0 {
 			t.Fatalf("the channels taking zz: %v", chans)
 		}
+		// the tenant's own source's publication: its channels
+		inTx(t, s, func(tx *store.Tx) error {
+			_, err := tx.SetChannelRule(ctx, ch.ID, "own", store.TenantSource(tn.ID), store.RuleAuto, "os:1:t")
+			return err
+		})
+		inTx(t, s, func(tx *store.Tx) error {
+			chans, err := tx.SourceChannels(ctx, store.TenantSource(tn.ID), []string{"own"}, "")
+			if err == nil && (len(chans) != 1 || chans[0] != ch.ID) {
+				t.Errorf("a publication's channels: %v", chans)
+			}
+			return err
+		})
 		sel, err := s.ChannelSources(ctx, ch.ID, "a", "c", "zz")
 		if err != nil || len(sel) != 2 || sel["a"].Source != src || sel["c"].Source != src {
 			t.Fatalf("the rules of a and c: %+v %v", sel, err)
 		}
-		if all, err := s.ChannelSources(ctx, ch.ID); err != nil || len(all) != 3 {
+		if all, err := s.ChannelSources(ctx, ch.ID); err != nil || len(all) != 4 {
 			t.Fatalf("every rule: %+v %v", all, err)
 		}
 	})

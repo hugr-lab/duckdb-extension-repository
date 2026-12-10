@@ -19,12 +19,12 @@ func TestReplacedBy(t *testing.T) {
 		ids := map[string]string{}
 		for _, name := range []string{"gone", "next"} {
 			ids[name] = store.NewID()
-			if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
-				"request_dry_run, created_at, created_by) VALUES (?, ?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-				ids[name], tn.ID, name, false, store.TimeArg(s, s.Now())); err != nil {
+			if err := store.ExecRaw(ctx, s, "INSERT INTO upstreams (id, name, kind, mode, visibility, state, version, "+
+				"request_dry_run, created_at, created_by) VALUES (?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+				ids[name], name, false, store.TimeArg(s, s.Now())); err != nil {
 				t.Fatal(err)
 			}
-			rawSource(t, s, ids[name], name, tn.ID)
+			rawSource(t, s, ids[name], name)
 		}
 		gone, next := store.UpstreamSource(ids["gone"]), store.UpstreamSource(ids["next"])
 		n := 0
@@ -34,7 +34,7 @@ func TestReplacedBy(t *testing.T) {
 			b := cppBuild(tn, "acl", "1."+string(rune('0'+n)), string(rune('a'+n)))
 			b.Source = source
 			inTx(t, s, func(tx *store.Tx) error {
-				if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
+				if err := tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b); err != nil {
 					return err
 				}
 				r := store.Release{TenantID: tn.ID, ChannelID: ch.ID, BuildID: b.ID, Name: "acl", Source: source, PackageVersion: b.PackageVersion,

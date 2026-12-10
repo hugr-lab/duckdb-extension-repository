@@ -113,7 +113,7 @@ func TestDecisions(t *testing.T) {
 		// the collector's last build of (upstream, geo) takes geo's decisions; acl's stay
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = pub
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		set(store.Decision{ChannelID: ch.ID, Kind: store.DecisionSkip, Source: pub, Name: "geo", PackageVersion: "1.0"})
 		if ok, err := s.DeleteBuild(ctx, b.ID, time.Now().Add(time.Hour)); err != nil || !ok {
 			t.Fatalf("collect: %v %v", ok, err)
@@ -125,14 +125,14 @@ func TestDecisions(t *testing.T) {
 		two := []store.Build{cppBuild(tn, "geo", "1.0", "b"), cppBuild(tn, "geo", "1.1", "c")}
 		for i := range two {
 			two[i].Source = pub
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &two[i]) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(two[i].Source), &two[i]) })
 		}
 		set(store.Decision{ChannelID: ch.ID, Kind: store.DecisionSkip, Source: pub, Name: "geo", PackageVersion: "1.1"})
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, two[0].ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, "", two[0].ID); return err }) // an upstream's: the server's
 		if n, err := store.CountRaw(ctx, s, "decisions", "name = ?", "geo"); err != nil || n != 1 {
 			t.Fatalf("geo's decision with a build left: %d %v", n, err)
 		}
-		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, tn.ID, two[1].ID); return err })
+		inTx(t, s, func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, "", two[1].ID); return err })
 		if n, err := store.CountRaw(ctx, s, "decisions", "name = ?", "geo"); err != nil || n != 0 {
 			t.Fatalf("geo's decision after a purge of its last build (its tombstones left): %d %v", n, err)
 		}
@@ -228,7 +228,7 @@ func TestBlockedBuilds(t *testing.T) {
 		for _, src := range []string{store.TenantSource(tn.ID), store.UpstreamSource(u.ID)} {
 			b := cppBuild(tn, "tresor", "1.3.0", "a")
 			b.Source = src
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		}
 		for _, h := range []string{"a", "f"} {
 			inTx(t, s, func(tx *store.Tx) error {
@@ -259,7 +259,7 @@ func TestDecisionWriteRaces(t *testing.T) {
 		pub := store.UpstreamSource(u.ID)
 		b := cppBuild(tn, "geo", "1.0", "a")
 		b.Source = pub
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		write := func(name string, check func(tx *store.Tx) error, remove func() error) {
 			t.Helper()
 			done := make(chan error, 1)
@@ -302,7 +302,7 @@ func TestDecisionWriteRaces(t *testing.T) {
 		// the source is removed
 		b2 := cppBuild(tn, "tiles", "1.0", "b")
 		b2.Source = pub
-		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b2) })
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b2.Source), &b2) })
 		write("tiles", func(tx *store.Tx) error {
 			live, err := tx.LiveSource(ctx, pub)
 			if err == nil && !live {
@@ -327,7 +327,7 @@ func TestChannelRuleReads(t *testing.T) {
 		for _, n := range []string{"json", "acl"} {
 			b := cppBuild(tn, n, "1.0", map[string]string{"json": "a", "acl": "b"}[n])
 			b.Source = store.TenantSource(tn.ID)
-			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b) })
+			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		}
 		inTx(t, s, func(tx *store.Tx) error {
 			if _, err := tx.SetChannelRule(ctx, ch.ID, "json", store.TenantSource(tn.ID), store.RuleManual, "os:1:t"); err != nil {
