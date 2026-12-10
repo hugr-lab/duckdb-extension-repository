@@ -66,6 +66,9 @@ func TestSingleTenantRefusal(t *testing.T) {
 			want: []string{"tenant acme holds this host's short prefixes", "serve.multi_tenant: true"}, wantNone: []string{"serve.default_tenant: acme"}},
 		"another live holds them": {ts: []store.Tenant{tn("acme", store.TenantActive, true)},
 			want: []string{"tenant acme holds this host's short prefixes", "serve.default_tenant: acme"}},
+		"the tenant deleted, holding them": {ts: []store.Tenant{tn("main", store.TenantDeleted, true), tn("acme", store.TenantActive, false)},
+			want:     []string{"tenant main, this single-tenant server's tenant, is deleted", "serve.multi_tenant: true"},
+			wantNone: []string{"serve.default_tenant: acme", "holds this host's short prefixes"}},
 	} {
 		why := SingleTenantRefusal(c.ts, "main")
 		if (why == "") != (len(c.want) == 0) {

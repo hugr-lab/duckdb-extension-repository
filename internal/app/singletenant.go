@@ -23,43 +23,48 @@ import (
 // 0051), naming the rows and the settings; "" when it may. T is the server's tenant.
 func SingleTenantRefusal(ts []store.Tenant, def string) string {
 	var live []string // another tenant, active or suspended
-	var marked string // another tenant's row with the short-prefix mark
+	holder := ""      // the row with the short-prefix mark, the tenant's own included
 	tPhase := ""      // T's phase, "" when there is no row
 	for _, t := range ts {
-		ph := t.Phase()
+		if !t.ShortPrefixAt.IsZero() && holder == "" {
+			holder = t.Name
+		}
 		if t.Name == def {
-			tPhase = ph
+			tPhase = t.Phase()
 			continue
 		}
-		if ph == store.TenantActive || ph == store.TenantSuspended {
+		if ph := t.Phase(); ph == store.TenantActive || ph == store.TenantSuspended {
 			live = append(live, t.Name)
 		}
-		if !t.ShortPrefixAt.IsZero() && marked == "" {
-			marked = t.Name
-		}
+	}
+	// another default tenant is a way out only for the one live tenant, and only when no other row
+	// holds the host's short prefixes
+	other := ""
+	if len(live) == 1 && (holder == "" || holder == live[0]) {
+		other = live[0]
 	}
 	tLive := tPhase == store.TenantActive || tPhase == store.TenantSuspended
 	var why []string
 	if len(live) > 0 {
 		s := fmt.Sprintf("tenant %s is active or suspended, and this server is single-tenant (its tenant is %s: serve.default_tenant, "+
 			"or main when it names none): set serve.multi_tenant: true for a server of several tenants", strings.Join(live, ", "), def)
-		if len(live) == 1 && !tLive {
-			s += fmt.Sprintf(", or serve.default_tenant: %s, its one tenant", live[0])
+		if other != "" && !tLive {
+			s += fmt.Sprintf(", or serve.default_tenant: %s, its one tenant", other)
 		}
 		why = append(why, s)
 	}
 	if tPhase == store.TenantDeleting || tPhase == store.TenantDeleted {
 		s := fmt.Sprintf("tenant %s, this single-tenant server's tenant, is %s: set serve.multi_tenant: true", def, tPhase)
-		if len(live) == 1 && marked == "" {
-			s += fmt.Sprintf(", or serve.default_tenant: %s", live[0])
+		if other != "" {
+			s += fmt.Sprintf(", or serve.default_tenant: %s", other)
 		}
 		why = append(why, s)
 	}
-	if marked != "" {
+	if holder != "" && holder != def {
 		s := fmt.Sprintf("tenant %s holds this host's short prefixes (a single-tenant server served it here first, and a short "+
-			"address names its channels for good): set serve.multi_tenant: true", marked)
-		if slices.Contains(live, marked) {
-			s += fmt.Sprintf(", or serve.default_tenant: %s", marked)
+			"address names its channels for good): set serve.multi_tenant: true", holder)
+		if slices.Contains(live, holder) {
+			s += fmt.Sprintf(", or serve.default_tenant: %s", holder)
 		}
 		why = append(why, s)
 	}

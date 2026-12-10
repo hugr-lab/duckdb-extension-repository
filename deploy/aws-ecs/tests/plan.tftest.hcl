@@ -52,7 +52,7 @@ run "own_vpc" {
     error_message = "the database: IAM authentication, private"
   }
   assert {
-    condition     = yamldecode(local.config).serve.multi_tenant == false
+    condition     = local.settings.serve.multi_tenant == false
     error_message = "a single-tenant server by default (spec 0051)"
   }
 }
@@ -63,7 +63,7 @@ run "multi_tenant" {
     multi_tenant = true
   }
   assert {
-    condition     = yamldecode(local.config).serve.multi_tenant == true
+    condition     = local.settings.serve.multi_tenant == true
     error_message = "serve.multi_tenant (spec 0051)"
   }
 }
