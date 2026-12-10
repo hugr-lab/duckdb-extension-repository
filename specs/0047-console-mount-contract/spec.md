@@ -1,6 +1,7 @@
 # Spec 0047: The console's mount contract: a tenant's sections in the host's menu
 
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; two reviews applied)
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, the plan of phase 5c, the owner's decision): a tenant has twelve sections: `upstreams` goes (an upstream is the server's), and the publisher keys are the section `publisher-keys`, listed only while `publishers.tenant_keys` is on or the tenant holds a key; spec 0053's phase 5c leaves `tenantSections` so before this spec's code freezes the ids.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -152,12 +153,13 @@ does not echo the move through `onNavigate` (`:255`, `:262`), and tells the list
 
 ### The sections and their ids
 
-A tenant has thirteen today (the router and `tenantSections`, `TenantArea.tsx:41-61`, `:70-95`):
+A tenant has twelve (the router and `tenantSections`, `TenantArea.tsx`; spec 0053's phase 5c, the
+owner's decision of 2026-12-10: thirteen before, with `upstreams` and `publishers`):
 
 | Group | Ids, in the console's order |
 | --- | --- |
-| none | `catalogue`, `decisions`, `channels`, `upstreams` |
-| `organisation` | `groups`, `access`, `identity`, `publishers`, `blocks`, `licenses`, `limits` |
+| none | `catalogue`, `decisions`, `channels` |
+| `organisation` | `groups`, `access`, `identity`, `publisher-keys`, `blocks`, `licenses`, `limits` |
 | `audit` | `events`, `stats` |
 
 - **The meaning of an id is frozen, not the set.** An id is never renamed and never given to
@@ -166,11 +168,9 @@ A tenant has thirteen today (the router and `tenantSections`, `TenantArea.tsx:41
 - An id is not a text (`licenses` is labelled "Licences") and not a path (these were taken from
   the routes' first segments, which is no rule). Ids are unique within one list; a host with
   keys of its own (Enterest has `licences`, `reports`) keeps kista's under a prefix.
-- **An id names a section, never a card inside one**, so the two accepted specs that change
-  these screens move no id: feeds are a block of the Upstreams screen
-  (`web/console/src/screens/Upstreams.tsx:10`, `:195`), which spec 0050 replaces with a list of
-  document issuers there, and spec 0049's Credentials card is on Upstreams too
-  (`specs/0049-tenant-credentials/spec.md:439-443`).
+- **An id names a section, never a card inside one.** `publisher-keys` is listed only while
+  `publishers.tenant_keys` is on or the tenant holds a key (spec 0053); a host draws what it is
+  told.
 
 ### Compatibility: `contract` stays 1
 
@@ -189,7 +189,7 @@ could not say this better: Enterest mounts only when `contract === 1`
 **Frozen from `v0.2.0`**: `menu`, its two values, the default and the two fallbacks to
 `'console'` (no `tenant`; `mountKista` without `onSections`); `onSections`, `kista-sections`,
 their one argument `{ sections }`; a section's members and their meanings; the rules of "When
-the host is told"; the meaning of each of the thirteen ids and of `organisation` and `audit`.
+the host is told"; the meaning of each of the twelve ids and of `organisation` and `audit`.
 
 **A later release may** add a section or a group, stop listing a section, change a label, the
 order or which grants show a section, give another section a badge, add a member to a section or
@@ -207,7 +207,7 @@ present; never reads the list as a permission.
   another section than the one shown (not to the path it is at, which is how a host echoes the
   console's own moves), the console focuses the page's `h1`, as it does after a dismissed warning
   (`web/console/src/components/ui.tsx:305-312`). Today no route change moves focus, which suited
-  tabs beside the content; a host's menu is far from it in the tab order. Each of the thirteen
+  tabs beside the content; a host's menu is far from it in the tab order. Each of the twelve
   pages has its `h1` checked (eleven use `PageTitle`, `ui.tsx:87-97`).
 
 ### A report's page fails closed
@@ -251,7 +251,7 @@ stays reserved; when it is implemented labels follow it and ids do not change.
   the list, group headings, the badge and its phrase; the Repository item no longer the current
   page while a section is. The title and the focus need nothing.
 - `app.go` and its test: `style-src` (the security fix above) and `data:` in `img-src`.
-- Two layout decisions: below `md` thirteen 44 px items stand above the page; and the items
+- Two layout decisions: below `md` twelve 44 px items stand above the page; and the items
   arrive after the console's reads on every entry, pushing the menu's later items down.
 
 ## Security
@@ -295,7 +295,7 @@ The mount docs assign:
   `menu`, `menu: 'host'` without `onSections`, and a server-level mount with both; `contract`
   is `1` (`:162`).
 - `mfe.test.tsx`, host mode: no `nav`, the page drawn; a tenant administrator's calls ending in
-  thirteen ids in order with `catalogue` current, each a new object; a channel administrator's
+  twelve ids in order with `catalogue` current, each a new object; a channel administrator's
   and an auditor's lists; a caller with nothing: no call; `current` by segment (`/channels/prod`
   yes, an unlisted route none); `update({ path })` to another section: the new `current`, no
   `onNavigate`, the focus on the `h1`; to the path already shown: no call, no focus move; the
@@ -304,7 +304,7 @@ The mount docs assign:
 - The element: `menu` attribute; `kista-sections` with `detail.sections`; the `onSections`
   property wins over the event and may be set before the element is defined (`mfe.tsx:366-373`
   gains the key); nothing dispatched after a disconnect; a moved element tells nothing again.
-- **The contract fixture**, beside the `contract` assertion: the thirteen ids and two group ids
+- **The contract fixture**, beside the `contract` assertion: the twelve ids and two group ids
   as a literal table; what `tenantSections` offers a tenant administrator has no id outside it
   and each known id at its section, so a rename fails and a new id must be added to the table.
 - The frame (`screens/k4.test.tsx:419-431`): a third case, the host's menu, draws no links.

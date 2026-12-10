@@ -40,7 +40,9 @@ The owner's:
   and remove its signing keys; with it off (Enterest) only a server administrator does, so
   nothing reaches the shared catalogue but what the operator's pipeline signs. There is no
   server-level publisher. An administrator's upload by hand is a publication by that tenant. A
-  server administrator posting a build names an existing source.
+  server administrator posting a build names an existing source *(owner, 2026-12-10: a tenant's, on
+  the tenant's route with the server token; an upstream's builds come by its fetch or a bundle only:
+  Design, "Sources")*.
 - Upstreams and their credentials are the server administrator's. Spec 0049 is simplified.
 - **Every key is per package type** (spec 0034; the owner, 2026-12-07: DuckDB extensions today,
   ADBC drivers later): a catalogue entry, a channel, a rule, a licence, a document, its
@@ -171,11 +173,15 @@ sources                          the catalogue (the server's)      a tenant
     holds no grant.
   - The signed statement names method, path and body, not the host (spec 0023). The tenant is
     in the path, so a request for one tenant is no request for another. Unchanged.
-- **A server administrator writes for any source, naming it**:
-  `POST /api/v1/catalogue/{source}/extensions/{ext}/builds`, `PUT …/{ext}/meta`,
-  `POST …/{ext}/attachments`, `POST …/{ext}/versions/{v}/take-back`, and lifts a take-back per
-  version, `DELETE /api/v1/catalogue/take-backs?source=&type=&name=&version=` *(coordinator, review
-  of 5b-1)*.
+- **A server administrator writes for any source, naming it**: `PUT
+  /api/v1/catalogue/{source}/extensions/{ext}/meta`, `POST …/{ext}/attachments`, `POST
+  …/{ext}/versions/{v}/take-back`, and lifts a take-back per version, `DELETE
+  /api/v1/catalogue/take-backs?source=&type=&name=&version=` *(coordinator, review of 5b-1)*. It
+  publishes a tenant's build on the tenant's route with the server token, `POST
+  /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds`: there is no second builds route, and an
+  upstream source gets builds only by its fetch or a bundle *(owner, 2026-12-10)*. Such a build
+  carries no key fingerprint, so a key's `take_back_since` never takes it back; the server takes its
+  version back by name.
 - **Visibility** stays per build: from the publish request, or the upstream's setting for
   mirrored builds. A release made private no longer narrows the build (`NarrowBuild`,
   `internal/store/releases.go:598-603`, goes). **A release may be public only if its build is
@@ -297,15 +303,20 @@ sources                          the catalogue (the server's)      a tenant
   live upstream `upstream:<name>`, its name unique among live upstreams, and a removed one by its
   id, `upstream-id:<id>` (5b-5; they named it `upstream:<id>` before).
 - **The server's**: `/api/v1/catalogue…`, `/upstreams…`, `/credentials…`.
-- **Statistics**: per tenant as today. One read by source for a server administrator:
-  `GET /api/v1/stats/downloads?source=`.
+- **Statistics**: per tenant as today. One read by source for server administrators only, over the
+  API only: `GET /api/v1/stats/downloads?source=`, aggregated in SQL by the asked dimensions before
+  the row bound, `source` omitted (grouped by source) or repeated, `tenant` a dimension; its day and
+  row bounds are the API's on one answer *(owner, 2026-12-10)*. Enterest applies its own anonymity
+  floor before a developer sees anything.
 - **Events.** A source's events (runs, publications, metadata, take-backs) are server events;
   a publishing tenant also sees its own source's in its own stream. A tenant gets one event per
   effect in its channels (one `catalogue.withdrawn` per affected tenant), naming no other
   tenant or principal. A server administrator's write into a tenant (a licence, visibility) is
   an event in that tenant.
-- **CLI**: `kista admin upstream`, `credential`, `catalogue` take no tenant; `publisher` becomes
-  `tenant publisher-key`.
+- **CLI**: `kista admin upstream`, `credential` and the server's `catalogue` commands (`meta`,
+  `take-back`, `take-backs`, `lift`, `purge`) take no tenant; `catalogue list|sources|show|add
+  <tenant>` are the tenant's view and keep it *(coordinator, review of the plan of 5c)*; `publisher`
+  becomes `tenant publisher-key`.
 
 ### Serving
 
@@ -351,7 +362,7 @@ channel's index shows its tenant. A plan's DuckDB versions are the server's. The
 | Bootstrap: `upstreams` with a channel, publishers, publish grants | `internal/config/bootstrap.go:31-33`, `:439-587` | rules, follows, the tenant's keys |
 | Deploy: every directory of `deploy/` (`helm` and its kind run, `azure`, `azure-marketplace`, `azure-container-apps`, `aws`, `aws-ecs`, `gcp`, `gcp-gke`, `docker`, `air-gapped`) | `deploy/` | the same, as rules |
 | CLI: `publisher`, `publisher key`, `publisher hold`, `license-keys`, `distributor`, `tenant holder`, `tenant distributor-hold`, `feed`, `attestation-key`, `client-key`, `upstream usage`, `upstream licenses`, `catalogue withdraw` per tenant, `release promote`, `bundle … -feed` | `cmd/kista/admin.go` | `tenant publisher-key`, `catalogue take-back`, `release place` |
-| Console: `Publishers.tsx`, `Holds.tsx` but the channel's, `Feeds.tsx`, `ClientKeys.tsx`, `AddBuild.tsx` into a channel, `Promote.tsx` as a copy; `Sources.tsx`, `Pipeline.tsx`, `Limits.tsx`, `Licenses.tsx`, `Upstreams.tsx` reworked; their tests; e2e `distribution.spec.ts`, `pipeline.spec.ts` | `web/console` | Upstreams and Credentials at the server; keys under Access |
+| Console: `Publishers.tsx`, `Holds.tsx` but the channel's, `Feeds.tsx`, `ClientKeys.tsx`, `AddBuild.tsx` into a channel, `Promote.tsx` as a copy; `Sources.tsx`, `Pipeline.tsx`, `Limits.tsx`, `Licenses.tsx`, `Upstreams.tsx` reworked; their tests; e2e `distribution.spec.ts`, `pipeline.spec.ts` | `web/console` | Upstreams and Credentials at the server; the keys a section of their own (`publisher-keys`), listed only while `publishers.tenant_keys` is on or the tenant holds a key *(owner, 2026-12-10)* |
 | Wire fixtures: `feed-*.json`, `attestation-keys.json`, `names.json`, `revocations.json`; `plan.json` and `bundle.kbundle` made again | `testdata/wire/1` | the index's |
 | E2E: `distributors_test.go`, `relay_test.go`, `names_test.go`, `revocations_test.go`, `licensesources_test.go`, `reserved_test.go`; `holds_test.go` and `publish_test.go` rewritten | `e2e/` | cases in Testing |
 | Docs: `getting-started.md`, `publishing.md`, `upstreams.md`, `catalogue.md`, `licensing.md`, `attachments.md`, `access.md`, `concepts.md`, `configuration.md`, `api.md`, `console.md`, `security.md`, `storage.md`, `observability.md`, `administration/commands.md`, `tenants-and-channels.md`, `upgrading.md`, `backup-restore.md`, `deployment/*` | `website/docs` | rewritten in the phase that changes them |
@@ -441,7 +452,7 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 4d | The removal, last: the home channel, the rule without a mode, `Add` and `Promote` with their routes, CLI and screens, source holds, `follow_skips`; the console's **Promote…** becomes the one control for a promote holder's placement from the previous channel (4c review). Lands only after the ci-tools and extension template switch to the catalogue's route is merged | 300 | 6,500 |
 | 5a | The lift of the catalogue, in four pull requests (Plan (phase 5a)): the settings (the pull-through and lazy shares, the host gates, `upstreams.negative_max`, `catalogue.keep_landed`; `catalogue.max_entries` removed); one domain and the limits (0067, with a domain check); the publishers become the tenant's keys, with the keys' smallest surface (`followLimit`'s grants check goes: spec 0033's, a follow of a publisher takes only the names it holds `publish` on); `sources`, `tenant_id` dropped from the catalogue's tables, the collector, the reaper, the deletion fence; 0068 and 0069 with the clean-store check | 3,100 | 5,100 |
 | 5b | Services: upstreams and credentials at the server, with their tables' `tenant_id` (the upstream family, bundles, credentials, `client_keys`; attachments with documents) and a clean-store check; a tenant as a source, `taken_back`, documents and visibility, server licence rows, the build's lifetime (the trim's scope), events; the `publishers.tenant_keys` setting; the `publish` verb removed for tenant principals; `sources.tenant_id` dropped. The relay is reworked onto server rows; the revocations read goes *(owner, 2026-12-09)* | 5,500 | 4,500 |
-| 5c | API, CLI, console, docs; the read by source; bootstrap, Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory rewritten once; nine pull requests, tests, console and docs counted (Plan (phase 5c), *(drafting)*) | 7,300 | 3,200 |
+| 5c | API, CLI, console, docs; the read by source; the bootstrap rewritten once; Helm, Bicep, the Marketplace form, Terraform, the recipes and every deploy directory in one pass with spec 0051's PRs 3 and 6, and the docs' history in its PR 6 *(owner, 2026-12-10)*; nine pull requests, tests, console and docs counted, recalibrated to 5b's record (Plan (phase 5c), *(coordinator, review)*), besides about 2,250 written and 2,200 removed in 0051's PRs 3 and 6 | 20,800 | 6,700 |
 | 6a | The index per view: licences in parts, documents in infos (token views) | 1,500 | 0 |
 | 6b | The index pass in every mode: names, metadata, icons, documents, licences, and the marks of a remote's take-backs with their reasons, shown to the mirror's administrators and never applied *(owner, 2026-12-09)*. `-/names`, `-/revocations`, the licence relay and their tables go. E2E: a kista mirroring a kista | 3,500 | 3,000 |
 | 6c | Bundles carry the index; fixtures made again. E2E: an own kista, a bundle, a site | 1,200 | 600 |
@@ -449,7 +460,7 @@ tests (11,700 lines) are built on a tenant's upstream with a home channel.
 | 6e | The skew test | 600 | 100 |
 | 7 | The docs sweep; the amendments below | 800 | 800 |
 
-About 36,400 written and 57,300 removed (5c's row from its plan).
+About 49,900 written and 60,800 removed (5c's row from its plan).
 
 - **Gaps, accepted.**
   - From phase 3 to 6b a mirror of a kista brings no documents, and a bundle carries none.
@@ -460,7 +471,9 @@ About 36,400 written and 57,300 removed (5c's row from its plan).
   - Spec 0050's phase 2 serving lands now without documents (root, parts with metadata, icon,
     revoked rows and builds, infos without documents, icon artifacts) and is re-keyed in 5.
   - Spec 0051's PRs 1 (DuckDB v2.0.1), 2 (the short form) and 5 (the host repository) are
-    independent and may land before; PRs 3, 4 and 6 after phase 5.
+    independent and may land before; PRs 3, 4 and 6 after phase 5. *(Owner, 2026-12-10: one pass)*:
+    its PR 2 lands before 5c's bootstrap pull requests, and its PRs 3 and 6 carry 5c's deploy and
+    the docs' history (Plan (phase 5c)).
   - Spec 0049's PR 3 is not built; its screens are 5c's.
   - Spec 0047 lands after 5c: it freezes the final menu's ids.
 - **Enterest stays pinned** to the kista commit before phase 1 until phase 5 lands, then moves
@@ -2877,7 +2890,8 @@ routes land with it (P2).
   administrators, their channels.
 
 **What 5c then does**: the server's builds route
-(`POST /api/v1/catalogue/{source}/extensions/{ext}/builds`); the CLI for the server's documents, visibility and credentials (the licence rows' landed in 5b-3); the read by
+(`POST /api/v1/catalogue/{source}/extensions/{ext}/builds`; *(owner, 2026-12-10: not built: the
+server token publishes on the tenant's route, Plan (phase 5c), P32)*); the CLI for the server's documents, visibility and credentials (the licence rows' landed in 5b-3); the read by
 source (`GET /api/v1/stats/downloads?source=`); the catalogue's reads for channel administrators; a
 removed source's name in place of `upstream:(removed)` (Q13); the console: the server's credentials
 forms (its Upstreams and Bundle uploads moved in 5b-6), take-backs, documents and visibility, the
@@ -3069,20 +3083,26 @@ take-backs.
 
 ### Plan (phase 5c)
 
-*(drafting, 2026-12-10, checked at `1845e6fc`, phase 5b-6's merge.)* The choices it makes are P29 to
-P52 at its end, for the coordinator: none is decided here, and none is the owner's alone.
+*(drafting, 2026-12-10, checked at `1845e6fc`, phase 5b-6's merge; revised the same day after three
+reviews and the owner's decisions, marked *(owner, 2026-12-10)* and *(coordinator, review)*.)* Its
+points are P29 to P54 at its end: each decided and marked, but P46, P53 and P54, still open.
 
-**What 5c does.** The surfaces and the deployment, once, over what 5b moved. No service moves and no
-migration: the read by source has its indexes since migration 0045 (`ix_download_counts_source` and
+**What 5c does.** The surfaces over what 5b moved. No service moves and no migration: the read by
+source has its indexes since migration 0045 (`ix_download_counts_source` and
 `ix_download_installers_source`, on `(source, day)`), and the bootstrap's record takes a section
-without a tenant (`bootstrap.tenant` is `NOT NULL` text: `''` passes). What is left for 5c, each
-item where it was left:
+without a tenant (`bootstrap.tenant` is `NOT NULL` text: `''` passes). **Spec 0051 is done in the same
+pass** *(owner, 2026-12-10)*: its PR 2 (the single-tenant core and the bootstrap's tenant rule) lands
+before 5c's bootstrap pull requests, and its recipe and docs pull requests (its PR 3 and PR 6) carry
+5c's deploy and the docs' history, so the deploy files and the docs' history and form are each
+rewritten in one pass. What is left for 5c, each item where it was left:
 
-- the server's builds route (Design, "Sources"; P2);
-- the read by source (Design, "API and what a tenant reads"; "For Enterest", install counts);
+- the read by source (Design, "API and what a tenant reads"; "For Enterest", install counts); the
+  server's builds route is not built *(owner, 2026-12-10, P32)*: Design, "Sources", is amended;
 - the catalogue's reads for a channel's administrators ("What a tenant reads"; spec 0041's row in
   "Changes to earlier specs");
-- Q13, with the two forms of a deleted tenant's label 5b-5 accepted "until 5c settles one";
+- Q13, with the two forms of a deleted tenant's label 5b-5 accepted "until 5c settles one", and a
+  deleted tenant's builds, which a server administrator cannot yet reach by its name (the reviews'
+  blocker);
 - the CLI for the server's documents, visibility and credentials (5b-2's CLI paragraph);
 - the console: the server's credential forms and spec 0049's PR 3 ("In flight"), take-backs (a
   server administrator's lift: 5b-1's console offers none), documents and visibility, the upstream
@@ -3091,7 +3111,8 @@ item where it was left:
 - the bootstrap: rules and follows with their modes and a passthrough channel following an upstream
   made elsewhere (4c), the end of a section's `upstreams` sugar (P27), the tenant's keys, server
   sections for upstreams and credentials (the owner's);
-- Helm, Bicep, the Marketplace form, Terraform, the recipes and every `deploy/` directory;
+- Helm, Bicep, the Marketplace form, Terraform, the recipes and every `deploy/` directory, in spec
+  0051's PRs 3 and 6; the docs' history, in its PR 6 *(owner, 2026-12-10)*;
 - the docs of these surfaces, and a tenant's final sections, whose ids spec 0047 freezes after 5c.
 
 **Checked done before 5c** (no work in 5c): the keys list as `publishers.tenant_keys` allows (5b-1:
@@ -3101,155 +3122,196 @@ where it may); the server's Licences screen (5b-3); Upstreams and Bundle uploads
 placement from the previous channel (4d); the members "What goes" named in `Sources.tsx`,
 `Pipeline.tsx`, `Licenses.tsx` and `Limits.tsx` (no `held`, `skips`, `revoked_at`, expected holder,
 licence manager or byte limit is read in `web/console/src`; the licence relay is the server's
-upstream page's, until 6b); e2e `distribution.spec.ts`, `pipeline.spec.ts`,
-`holds_test.go` and `publish_test.go` on the catalogue (4d to 5b-6); the live recipes' `admin` grants
-(5b-1) and the client key's recipe variables (5b-4). No `deploy/` file, docs page or console text
-defaults to our own domains, accounts or zones (only `enterest.example`, in `upstreams.md`).
+upstream page's, until 6b); e2e `distribution.spec.ts`, `pipeline.spec.ts`, `holds_test.go` and
+`publish_test.go` on the catalogue (4d to 5b-6); the live recipes' `admin` grants (5b-1) and the
+client key's recipe variables (5b-4). No `deploy/` file, docs page or console text defaults to our
+own domains, accounts or zones (only `enterest.example`, in `upstreams.md`).
 
 **Every pull request**: no migration; its docs pages, history in `upgrading.md` only (the owner's);
-its tests, and the DuckDB cases at the pin where it changes what DuckDB or a mirror sees (5c-4's
-`TestUpstreamBootstrap`; 5c-5's credential row, P52); CI's chart, Terraform, Bicep (with arm-ttk),
-kind, image smoke and air-gapped jobs green after it, each pull request naming the `deploy/` files
-it touches or why none; three reviews. No new test waits out a real timeout. A tenant has channels,
-rules, follows, licences, grants and keys, never "a catalogue": the pages and texts say "the
-catalogue, as the tenant reads it".
+its tests, and the DuckDB cases at the pin where it changes what DuckDB or a mirror sees (5c-5's
+`TestUpstreamBootstrap`, 5c-6's credential row); CI's chart, Terraform, Bicep (with arm-ttk), kind,
+image smoke and air-gapped jobs green after it; three reviews. No new test waits out a real timeout.
+A tenant has channels, rules, follows, licences, grants and keys, never "a catalogue": the pages and
+texts say "the catalogue, as the tenant reads it". Sizes are recalibrated to 5b's record, about three
+to four times the first estimates *(coordinator, review)*.
 
-1. **5c-1, one label for a source, and what kista says** (about 400 lines written, 450 removed).
-   - **Q13 settled (P30).** Every answer and event names a source by the form that reaches it: a live
-     upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's source `tenant:<name>`,
-     a deleted tenant's too (a tenant's name is never reused). `store.Label` and `sourceLabel`
-     (`internal/store/sources.go:447`, `:484`) lose `upstream:(removed)` and `tenant:(removed)`;
-     `SourceLabel` and `ServerLabel` are one (`SourceLabel`). `SourceLabelsOf` (`:398`) reads removed
-     rows too (`sources.name` keeps their names) and answers each source's label with whether it is
-     removed, so the callers that read liveness from the map's membership (the snapshot's live check,
-     a follow's look) read that flag. The catalogue's match of a label no form resolves
-     (`internal/release/catalogue.go:50`) goes: every label an answer gives resolves
-     (`ResolveAnySource` on the catalogue's `?source=`, so a removed source's entries are read by its
-     form, as the sources list already names it; the follow, rule and placement routes still refuse a
-     removed source, "was removed" or "is no source"). 5b-3's "deliberate exception to Q13" (a
-     tenant's licence answers' `upstream-id:<id>`) is the rule.
-   - **What kista says names no history (P31).** `serverForms`, `tenantForm` and `removedCommand`
-     (`cmd/kista/admin.go:412-523`) go with their call in `dispatch`: a removed command or flag is an
-     unknown one (usage, exit `2`). `internal/auth/server.go:111` (a `publisher:` principal) names
-     the principal kinds there are; `internal/config/publish.go:37` (`publish.providers`) goes, an
-     unknown key refused as any is; `purge_held` (`internal/api/holds.go:64-70`) and `?origin=`
-     (`internal/api/attachments.go:265`) stay refused, worded as what is ("`take_back_since=<RFC 3339
-     time>` takes back what the key published since then"; "`written_by` (`source` or `server`)
-     names a document's writer").
+1. **5c-1, one label for a source; a deleted tenant's builds; what kista says** (about 1,600 lines
+   written, 1,300 removed).
+   - **Q13 settled (P30)** *(coordinator, review)*. Every answer and event names a source by the
+     form that reaches it: a live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a
+     tenant's source `tenant:<name>`, a deleted tenant's too (a tenant's name is never reused).
+     `store.Label` and `sourceLabel` (`internal/store/sources.go:447`, `:484`) lose
+     `upstream:(removed)` and `tenant:(removed)`; `SourceLabel` and `ServerLabel` are one
+     (`SourceLabel`). `SourceLabelsOf` (`:398`) reads removed rows too (`sources.name` keeps their
+     names) and returns `map[string]store.SourceName{Label, Removed}`: a new type, so the compiler
+     finds every caller, and every site that read liveness from the map's membership reads `Removed`,
+     each mutation-tested: `internal/release/resolve.go:388`, `internal/store/sources.go:111`,
+     `internal/release/follows.go:356` and `:449`, `internal/release/sources.go:191`,
+     `internal/release/takeback.go:543`, `internal/licenses/licenses.go:150` and `:172`. The
+     catalogue's match of a label no form resolves (`internal/release/catalogue.go:50`) goes: every
+     label an answer gives resolves. 5b-3's "deliberate exception to Q13" (a tenant's licence
+     answers' `upstream-id:<id>`) is the rule.
+   - **Events' `source`** is labelled from the resolved source, never the stored or the typed form:
+     the install event (`internal/serve/handler.go:597`), `release.place`
+     (`internal/release/place.go:174`) and the decisions' (`internal/release/decisions.go:119`). An
+     event's label is written when the event is: a later removal does not relabel it
+     (`observability.md` says so) *(coordinator, review)*.
+   - **A deleted tenant's builds** *(coordinator, review: the reviews' blocker)*. For a server
+     administrator, `CatalogueVersions` (`internal/release/catalogue.go:156`), the metadata and
+     icon read (`internal/release/meta.go:294`) and the documents' `?source=`
+     (`internal/attachment/service.go:183`) resolve with `ResolveAnySource`, so a deleted tenant's
+     entry page reads in the server's view of any tenant and its builds are purged from there
+     (`DELETE /api/v1/catalogue/builds/{id}`). For a tenant's principals a deleted tenant resolves on
+     the catalogue's reads only while the sources list names it (it has a build). This amends 5b-5's
+     post-PR rule ("`ResolveSource` resolves no deleted tenant, which answers every tenant's route as
+     an unknown name"): the follow, rule and placement routes keep it ("is no source").
+   - **What kista says names no history (P31)** *(coordinator, review)*. `serverForms`, `tenantForm`
+     and `removedCommand` (`cmd/kista/admin.go:412-523`) go with their call in `dispatch`: a removed
+     command or flag is an unknown one (usage, exit `2`). `internal/auth/server.go:111` (a
+     `publisher:` principal) names the principal kinds there are; `internal/config/publish.go:37`
+     (`publish.providers`) goes, an unknown key refused as any is. `purge_held`'s own refusal goes
+     (`internal/api/holds.go:64-72`): the route's generic "the parameter is take_back_since, once"
+     answers it. `?origin=` keeps its refusal (`internal/api/attachments.go:265`), worded as what is
+     ("`written_by` (`source` or `server`) names a document's writer").
    - **`blocked` leaves the cells** (5b-6's *(drafting)*): `store.CellBlocked`
      (`internal/store/upstreams.go:43`), the outcomes' list (`internal/upstream/upstream.go:840`) and
      the run's `refusal` (`internal/upstream/run.go:623`); `?outcome=blocked` is `400`, naming the
      outcomes.
    - **Routes**: none added or removed. Changed: every `source` of a removed upstream or a deleted
      tenant in the catalogue's entries, rules, follows and a rule's `serving`, releases, decisions,
-     blocks' builds, the retention plan, statistics grouped by `source`, documents and take-backs,
-     and in the events; the cells filter.
+     blocks' builds, the retention plan, statistics grouped by `source`, documents, take-backs and the
+     events; a deleted tenant's entry, metadata and documents read as above; the cells filter.
    - **CLI**: the labels as answers give them; no removed-command hints.
    - **Console**: `removedSource` (`web/console/src/screens/Catalogue.tsx:258`), `Promote.tsx:60-63`,
      `sourceChoices` and the known sources (`Sources.tsx:57`, `:149`), `homeSources`' filter
      (`lib/home.tsx:39`) and `removedEntry` (`Licenses.tsx:122`) read the form (`upstream-id:`) or the
      sources list's `removed`; a removed source is shown as "`<name>` (removed)" by `lib/sources.ts`'
      new `sourceName` (from `GET …/catalogue/sources`; the form itself where the list has none); a
-     removed source's entry has a page now (its form reaches it), so the Catalogue's "listed without a
-     page" note goes; `Upstreams.tsx:98`'s `outcomes` lose `blocked`.
+     removed source's entry has a page now, so the Catalogue's "listed without a page" note goes;
+     `Upstreams.tsx:98`'s `outcomes` lose `blocked`.
    - **Bootstrap, deploy**: none (no recipe or script names a removed command: checked).
    - **Docs**: `api.md` (a source's forms, in one table), `catalogue.md#the-sources-a-tenant-reads`,
      `upstreams.md` (a removed upstream; take-backs), `licensing.md`, `attachments.md:306-319`,
-     `observability.md` (an event's `source`), `administration/commands.md` (no removed commands),
-     `upgrading.md` (the labels; the removed commands named there only).
+     `observability.md` (an event's `source`, written when the event is), `publishing.md` (`:761`,
+     `publish.providers` an unknown key; an upload with the server token or by `kista admin catalogue
+     add` carries no key fingerprint, so a key's `take_back_since` never takes it back: the server
+     takes such a version back by name, P32), `security.md:592` and
+     `administration/tenants-and-channels.md:186` (a deleted tenant's builds reached and purged by a
+     server administrator now; no "come with phase 5c"), `administration/commands.md` (no removed
+     commands), `upgrading.md` (the labels; the removed commands named there only).
    - **Tests**: the store's `TestSourceLabels` (three dialects: each form, a removed upstream whose
-     name a live one took, a deleted tenant, the removed flag); every test asserting `(removed)`
-     (`internal/store/sources_test.go`, `takenback_test.go`, `internal/attachment/service_test.go`,
-     `internal/api/types_test.go`, `credentials_test.go`, `internal/upstream/removedsource_test.go`,
-     and 14 console assertions); the catalogue read by a removed upstream's form and a deleted
-     tenant's name; `TestRemovedCommandValues` and `TestTenantFormRemoved` deleted, one case that a
-     removed command is a usage error; the cells filter's `400`.
+     name a live one took, a deleted tenant, `Removed`); a mutant per liveness site above; every
+     test asserting `(removed)` (`internal/store/sources_test.go`, `takenback_test.go`,
+     `internal/attachment/service_test.go`, `internal/api/types_test.go`, `credentials_test.go`,
+     `internal/upstream/removedsource_test.go`, and 14 console assertions); the events' labels (an
+     install, a placement, a decision); a deleted tenant's entry, metadata, documents and purge
+     through a server administrator's view, and a tenant principal's read of a deleted tenant listed
+     and not; `TestRemovedCommandValues` and `TestTenantFormRemoved` deleted with the removed hints'
+     cases (`cmd/kista/admin_test.go:473`, `:505`, `admin_bundle_test.go:89`, `:124`, `:127`), one
+     case that a removed command is a usage error; `internal/config/auth_test.go:134-135`
+     (`publish.providers` an unknown key); `internal/store/cells_test.go:25` and the cells filter's
+     `400`.
    - **Enterest**: a removed upstream is `upstream-id:<id>` and a deleted organisation's source
-     `tenant:<name>` in every answer and event; nothing names `(removed)`; `?outcome=blocked` is `400`.
-2. **5c-2, the server's catalogue routes, and the catalogue for a channel's administrators** (about
-   1,200 written, 150 removed).
+     `tenant:<name>` in every answer and event; `?outcome=blocked` is `400`; the removed-command hints
+     go (its e2e still runs `release add`, `publisher …` and `tenant distributor-hold`:
+     `upgrading.md` maps each).
+2. **5c-2, the server's reads: downloads by source, an upstream's followers** (about 1,900 written,
+   250 removed).
    - **Routes added**:
-     - `POST /api/v1/catalogue/{source}/extensions/{ext}/builds` (P32): `serverAdmin`, `raw`;
-       `{source}` a live tenant's `tenant:<name>`; `publishToCatalogue`
-       (`internal/api/catalogue.go:224`) with that tenant and the server as the writer:
-       `publishers.tenant_keys` is not asked, the build is placed at its arrival in that tenant's
-       channels (`PlaceBuild`), the answer and the events are the tenant route's (at the server and in
-       the tenant, P16). An upstream's source is `400` ("an upstream's builds come from its source, a
-       bundle-mode upstream's from an import"), a removed source `400` ("was removed: it brings no new
-       release"), a tenant's token `404`.
-     - `GET /api/v1/stats/downloads?source=&from=&to=&type=&group=` (P33): `serverAdmin`; the source
-       in any form (`ResolveAnySource`); every tenant's downloads of the source's releases, the
-       tenant's read's answer (`statsDownloads`, `internal/api/stats.go:243`) with the dimension
-       `tenant` (a `channel` grouped with its `tenant`); a new `store.SourceDownloadRows(ctx, source,
-       f, limit)` reads `download_counts` and `download_installers` by their `(source, day)` indexes;
-       `maxStatsDays` and `maxStatsRows` bound it; a deleting tenant's rows are left out; `takesType`
-       takes the route.
-     - `GET /api/v1/upstreams/{name}/followers?cursor=&limit=` (P35): `serverAdmin`; `{"followers":
-       [{"tenant", "channel", "follow": "auto"|"manual" (omitted without a follow), "rules",
-       "releases"}], "next"}` by channel id, the counts of the channel's rules naming the upstream and
-       of its releases of it: `Tx.ChannelsTaking`'s three clauses (`internal/store/upstreams.go:1155`)
-       with names and counts, a deleting tenant's left out (`store.UpstreamFollowers`).
-   - **Routes changed** (P34): `GET tenants/{t}/catalogue`, `…/catalogue/sources` and
-     `…/catalogue/{source}/extensions/{ext}` admit a channel's administrators (`{access: pathVerbs,
-     verbs: [admin], channelAdmins: true}`, as `tenants/{t}/events`). `release.Service.Catalogue`
-     (`internal/release/catalogue.go:52`), `CatalogueSources` (`:140`) and the entry's read take the
-     channels the actor administers (`authz.Allow(admin, Resource{Tenant, Channel})` per channel,
-     every channel for a tenant administrator) in place of their `Allow(VerbAdmin,
-     Resource{Tenant})`: every entry, source and build, and `rules` and "where released" of those
-     channels only; a caller administering no whole channel is `404` (an extension's administrator,
-     P34). The other catalogue routes (take-backs, the purge, the uploads) stay a tenant
-     administrator's.
-   - **CLI**: `upstream followers <name>` (`TENANT CHANNEL FOLLOW RULES RELEASES`). No statistics
-     command (P33).
-   - **Console, bootstrap, deploy**: none (5c-6 and 5c-7 read these routes).
-   - **Docs**: `api.md`, `catalogue.md` (who reads it), `publishing.md` (a server administrator's
-     upload), `observability.md` (downloads by source), `upstreams.md` (who follows an upstream),
-     `access.md` (a channel's administrators), `administration/commands.md`, `upgrading.md`.
-   - **Tests**: the API's `TestServerBuildsRoute` (a tenant's source placed in its channels with
-     `tenant_keys` off; an upstream's, a removed tenant's and a tenant token's answers; the events in
-     both streams), `TestDownloadsBySource` (two tenants' downloads of one source, grouped by `tenant`,
-     each form of the source, a tenant's token `404`, the bounds), `TestUpstreamFollowers` (each
-     clause, a deleting tenant, the pages), `TestCatalogueChannelAdmins` (a channel's administrator
-     reads every entry with its channels' rules only, an entry's placements narrowed, the sources
-     list; an extension's administrator `404`; mutation-checked on the narrowing); the store's
-     `TestSourceDownloadRows` and `TestUpstreamFollowers` (three dialects); the CLI's `upstream
-     followers`; the audit registry (three reads, read-only).
-   - **Enterest**: install counts from `GET /api/v1/stats/downloads?source=tenant:<organisation>`
-     (`group=…,tenant` per customer) in place of `DistributorDownloads`; a build posted with the server
-     token naming `tenant:<organisation>` publishes without the organisation's key (its choice, P32);
-     a customer's channel administrator reads the catalogue, with its own channels' rules.
-3. **5c-3, the CLI for the server's credentials, documents and visibility** (about 900 written, 350
-   removed). The OS acts as the server (P36).
+     - `GET /api/v1/stats/downloads?source=&from=&to=&type=&group=` *(owner, 2026-12-10, P33)*:
+       server administrators only, over the API only. `source` in any form (`ResolveAnySource`),
+       repeated for several, or omitted for every source, grouped by `source`; `tenant` is a
+       dimension (`group`: `day`, `tenant`, `channel` (with its `tenant`), `source`, `extension`,
+       `version`, `platform`, `duckdb_version`). Aggregated in SQL by the asked dimensions before the
+       row bound: a new `store.SourceDownloads(ctx, q)` groups `download_counts` and
+       `download_installers` by their `(source, day)` indexes (installers summed over tenants and
+       days, never distinct people); `maxStatsDays` and `maxStatsRows` are the API's bounds on one
+       answer, not limits on what is stored *(owner, 2026-12-10)*; a deleting tenant's rows are left
+       out; `takesType` takes the route. The tenant's own read is unchanged. Enterest applies its own
+       anonymity floor before a developer sees anything *(owner, 2026-12-10)*.
+     - `GET /api/v1/upstreams/{name}/followers?cursor=&limit=` (P35) *(coordinator, review)*:
+       `serverAdmin`; `{name}` a live upstream's name, or a removed one's `upstream-id:<id>` (its
+       rules and releases outlive it; its follows went with it); no `?type=` (`takesType` leaves the
+       route out); `{"followers": [{"tenant", "channel", "follow": "auto"|"manual" (omitted without a
+       follow), "rules", "releases"}], "next"}` by channel id, the counts of the channel's rules naming
+       the upstream and of its releases of it: `Tx.ChannelsTaking`'s three clauses
+       (`internal/store/upstreams.go:1155`) with names and counts, a deleting tenant's left out
+       (`store.UpstreamFollowers`).
+   - **CLI**: `upstream followers <name|upstream-id:<id>>` (`TENANT CHANNEL FOLLOW RULES RELEASES`).
+     No statistics command (P33).
+   - **Console, bootstrap, deploy**: none (5c-8 reads the followers).
+   - **Docs**: `api.md`, `observability.md` (downloads by source; the bounds as the API's),
+     `upstreams.md` (who follows an upstream), `administration/commands.md`, `upgrading.md`.
+   - **Tests**: the API's `TestDownloadsBySource` (two tenants' downloads of two sources; `source`
+     omitted, once and repeated, each form; grouped by `tenant`; more stored rows than `maxStatsRows`
+     answered aggregated under it; a tenant's token `404`; the day bound), the store's
+     `TestSourceDownloads` (three dialects: the `GROUP BY` per dimension), `TestUpstreamFollowers`
+     (each clause, a removed upstream by its id, a deleting tenant, the pages, `?type=` `400`); the
+     CLI's `upstream followers`; the audit registry (two reads, read-only).
+   - **Enterest**: `internal/worker/counts.go` and `internal/kista/distributorstats.go` are
+     rewritten on this read in place of `DistributorDownloads`: days summed to ISO weeks, public as
+     `count − authenticated`, its own anonymity floor *(owner, 2026-12-10)*.
+3. **5c-3, the catalogue for a channel's administrators** (about 1,700 written, 250 removed).
+   - **Routes changed** (P34) *(coordinator, review)*: `GET tenants/{t}/catalogue`,
+     `…/catalogue/sources` and `…/catalogue/{source}/extensions/{ext}` admit a channel's
+     administrators (`{access: pathVerbs, verbs: [admin], channelAdmins: true}`, as
+     `tenants/{t}/events`); `GET …/catalogue/{source}/extensions/{ext}/meta` and `…/icon` stay
+     `tenantCaller` with `manage: true`, their service's read (`mayAdminTenant` in
+     `internal/release/meta.go:291`) admitting a channel's administrator beside a tenant
+     administrator. `release.Service.Catalogue` (`internal/release/catalogue.go:52`),
+     `CatalogueSources` (`:140`) and the entry's read take the channels the actor administers
+     (`authz.Allow(admin, Resource{Tenant, Channel})` per channel, every channel for a tenant
+     administrator) in place of their `Allow(VerbAdmin, Resource{Tenant})`: every entry, source and
+     build, and `rules` and "where released" of those channels only. A caller administering no whole
+     channel is `404`: an install-only principal, an extension's administrator. The other catalogue
+     routes (take-backs, the purge, the uploads) stay a tenant administrator's.
+   - **CLI, console, bootstrap, deploy**: none (5c-9 gives a channel's administrators their choices).
+   - **Docs**: `catalogue.md` (who reads it), `access.md` (a channel's administrators), `api.md`,
+     `upgrading.md`.
+   - **Tests**: the API's `TestCatalogueChannelAdmins` (a channel's administrator reads every entry
+     with its channels' rules only, an entry's placements narrowed, the sources list, an entry's
+     metadata and icon; mutation-checked on the narrowing), and the `404` of each of the five reads
+     for an install-only principal and for an extension's administrator, each mutation-tested.
+   - **Enterest**: a customer's channel administrator reads the catalogue (its own channels' rules)
+     and entries' metadata and icons.
+4. **5c-4, the CLI for the server's credentials, documents and visibility** (about 2,700 written,
+   1,000 removed). The OS acts as the server (P36) *(coordinator, review)*.
    - **CLI**:
      - `credential list` (the file's entries, then the rows with their upstreams: today's `upstream
        credentials`, `cmd/kista/admin.go:1908`, which goes), `credential show <name>`, `credential add
        <name> -prefix <https://…> -token-url <url> -client-id <id> [-scope s] [-audience a]
-       [-allow-public]`, `credential set <name> …` (every member, as `PUT`, the version read first),
-       `credential remove <name>`, `credential check <name>` (the outcome's members as the API answers
-       them), `credential client-key` (its public key, fingerprint and protection, or that none is
-       set): `credential.Service`'s `List`, `Get`, `Add`, `Put`, `Remove`, `Check` and
-       `keys.ServerClientKey`. `upstream credential <name> <credential|->`, an upstream's, stays.
+       [-allow-public]`, `credential set <name> [-token-url …] [-client-id …] [-scope …] [-audience …]
+       [-allow-public=true|false]` (the row read first, a flag left out keeping its value, `-scope ''`
+       and `-audience ''` clearing them, then `PUT` with the version read; the name and prefix fixed,
+       as the route has them) *(drafting)*, `credential remove <name>`, `credential check <name>` (the
+       outcome's members as the API answers them), `credential client-key` (its public key,
+       fingerprint and protection, or that none is set): `credential.Service`'s `List`, `Get`, `Add`,
+       `Put`, `Remove` and `Check`, `keys.Service.ClientKeyConfigured` and `OpenClientKey`.
+       `upstream credential <name> <credential|->`, an upstream's, stays.
      - `attachment add|list|show|readers|administrators|remove <source> <extension> …`: the server's
        scope (`attachment.Scope{Source}`), any source by its form; the tenant's form goes (what the CLI
        writes is the server's already, 5b-2).
      - `documents list <tenant>`, `documents set <tenant> <source> <extension> [-type t]`, `documents
        clear <tenant> <source> <extension> [-type t]`: the visibility rows, as their routes and events
-       (`documents.set`, `documents.clear`).
+       (`documents.set`, `documents.clear`). The tenant is a positional until spec 0051's PR 3 makes
+       it `-tenant`, as its grammar table now lists *(coordinator, review)*.
      - `catalogue meta <source> <name>`: the server's route only; the tenant's form goes (a write there
        was the server's already, 5b-6).
    - **Routes, console, bootstrap, deploy**: none (no recipe, air-gapped `ci=` block or console e2e
      setup names a changed form: checked).
    - **Docs**: `administration/commands.md`, `upstreams.md#credential-rows`, `attachments.md` (the
-     CLI), `signing-keys.md#the-client-key`, `upgrading.md`.
+     CLI), `signing-keys.md#the-client-key`, `catalogue.md:354-359` (`catalogue meta tenant:acme
+     maps`), `administration/backup-restore.md:130` (`attachment show <source> …`),
+     `deployment/air-gapped.md:283-285` (the CLI's server form now, `documents set`), `upgrading.md`.
    - **Tests**: the CLI's `TestAdminCredential` (each command against the service; a file entry's
-     name `409`; no client key; a `set` that changes nothing), the attachment cases on sources (a
-     tenant's, an upstream's, a removed upstream's form), `TestAdminDocuments`, `catalogue meta`
-     without a tenant; the `upstream credentials` table's test moved to `credential list`.
-   - **Enterest**: none (it uses the API); a script of its naming `upstream credentials`, `attachment
-     <tenant> …` or `catalogue meta <tenant> …` takes the new forms.
-4. **5c-4, the bootstrap: what a channel takes** (about 1,100 written, 700 removed). The section is
-   rewritten once, in two pull requests (P29): this one a tenant's rules and follows, 5c-5 the rest.
-   The shape (P37, P40):
+     name `409`; no client key; a `set` that changes nothing; a flag left out kept), the attachment
+     cases on sources (a tenant's, an upstream's, a removed upstream's form), `TestAdminDocuments`,
+     `catalogue meta` without a tenant; the `upstream credentials` table's test moved to `credential
+     list`.
+   - **Enterest**: none (it uses the API).
+5. **5c-5, the bootstrap: what a channel takes** (about 3,400 written, 2,000 removed; after spec
+   0051's PR 2). The section is rewritten once, in two pull requests (P29): this one a tenant's rules
+   and follows, 5c-6 the rest. The shape (P37, P40):
 
    ```yaml
    bootstrap:
@@ -3271,55 +3333,67 @@ catalogue, as the tenant reads it".
    ```
 
    - **Configuration** (`internal/config/bootstrap.go`): `BootstrapUpstream` loses `Channel`, and its
-     visibility defaults to `private` whatever follows it (`Defaulted`'s passthrough default goes: a
-     passthrough channel's upstream says `public`, checked at load). `BootstrapChannel` gains
-     `Upstream`, `Hold`, `Follows []BootstrapFollow{Source, Mode}` and `Rules []BootstrapRule{Name,
-     Source, Mode}`. Checked at load: `upstream` a passthrough channel's only, naming one of the
-     section's upstreams (a public eager `duckdb-core` mirror: `validateBootstrapUpstreams`'
-     passthrough check, `:547-563`, moved to the channel) or a name the plan reads; `follows` and
-     `rules` a signed channel's only, each source `tenant:<name>` or `upstream:<name>`
-     (`store.SourceForm`; `upstream-id:` refused, a removed source bringing nothing), a source once in
-     a channel's follows, a name once in its rules, a mode `auto` or `manual`; `hold` as `channel hold`
-     takes it (`0`: none). `Defaulted` fills a follow's mode (`auto`) and a rule's (`manual`), as the
-     API does, so the digest is the defaulted section's.
+     visibility defaults to `private` whatever follows it (`Defaulted`'s passthrough default goes).
+     `BootstrapChannel` gains `Upstream`, `Hold`, `Follows []BootstrapFollow{Source, Mode}` and
+     `Rules []BootstrapRule{Name, Source, Mode}`, each `omitempty`. Checked at load: `upstream` a
+     passthrough channel's only, naming one of the section's upstreams (a public eager `duckdb-core`
+     mirror: `validateBootstrapUpstreams`' passthrough check, `:547-563`, moved to the channel; a
+     private one refused "a passthrough channel's upstream is public: add `visibility: public` to
+     upstream <name>" *(coordinator, review)*) or a name the plan reads; `follows` and `rules` a
+     signed channel's only, each source `tenant:<name>` or `upstream:<name>` (`store.SourceForm`;
+     `upstream-id:` refused, a removed source bringing nothing), a source once in a channel's
+     follows, a name once in its rules, a mode `auto` or `manual`; `hold` as `channel hold` takes it
+     (`0`: none). `Defaulted` fills a follow's mode (`auto`) and a rule's (`manual`), as the API does.
+   - **The digest** *(coordinator, review)*: the new members are `omitempty`, so a section that does
+     not use them keeps its digest; only a section with `upstreams` changes (its `channel` gone, its
+     visibility's default), and `upgrading.md` says so (`kista admin bootstrap -accept`, or a fresh
+     store).
    - **The plan and the apply** (`internal/bootstrap/bootstrap.go`): `checkUpstreams` (`:963`) plans
      the server's upstreams alone (5b-6's reuse, `upstreamDiff`, `CheckAddAll` and the ceiling
      unchanged; its `follow` closure, `followKey` and the channel in `classify`'s words go). A new
      `checkTakes` plans per channel: `passthrough <channel> upstream:<name>` (made by
      `tenants.Service.CreatePassthrough` when the channel is new, by `SetFollow` when it exists
      without a follow; refused when it follows another or `store.PassthroughUpstream` refuses:
-     `followRefusal`, `planned`), `follow <channel> <source>`, `rule <channel> <name>` (`SetSource`'s
-     checks; the source resolves, the section's tenant and upstreams counting as made) and `hold
-     <channel>`. One that exists the same is `same`; another mode, source or duration is `refused`
+     `followRefusal`, `planned`), `hold <channel>`, `follow <channel> <source>` and `rule <channel>
+     <name>` (`SetSource`'s checks; the source resolves, the section's tenant and upstreams counting
+     as made). One that exists the same is `same`; another mode, source or duration is `refused`
      ("its mode differs"), as every difference is (P37). `apply` makes the server's upstreams before
-     the channels (a passthrough channel is made following its upstream), and the follows, rules and
-     holds after the grants, through `release.Service.SetFollow`, `SetSource` and `SetChannelHold`;
-     `Deps` gains `Releases` (today reached as `d.Upstreams.Releases`), which `app.BootstrapDeps`
-     (`internal/app/app.go:521`) passes. The lease, `-adopt`, `-accept`, `-rearm` and the other items
-     are unchanged. Every section's digest changes (kista is unreleased: `upgrading.md` says
-     `-accept`, or a fresh store).
+     the channels (a passthrough channel is made following its upstream); after the grants, the holds
+     first, then the follows and the rules, so a follow's first placements wait for the channel's
+     delay *(coordinator, review)*, through `release.Service.SetChannelHold`, `SetFollow` and
+     `SetSource`; `Deps` gains `Releases` (today reached as `d.Upstreams.Releases`), which
+     `app.BootstrapDeps` (`internal/app/app.go:521`) passes. The lease, `-adopt`, `-accept`,
+     `-rearm` and the other items are unchanged.
    - **Routes, CLI, console**: none (`kista admin bootstrap -dry-run` prints the new items).
-   - **Deploy**: none touched. The Bicep template and the Marketplace form write `versions`, `tenant`,
-     `channels` (one signed, the template's key), `issuer` and `grants` only, all unchanged
+   - **Deploy**: none touched. The Bicep template and the Marketplace form write `versions`,
+     `tenant`, `channels` (one signed, the template's key), `issuer` and `grants` only, all unchanged
      (`deploy/azure-container-apps/main.bicep:344-355`,
-     `deploy/azure-marketplace/createUiDefinition.json:363`); no chart value, Terraform recipe or
-     script has a bootstrap (5c-8 gives them one).
+     `deploy/azure-marketplace/createUiDefinition.json:363`), and so does
+     `deploy/azure/managed-app-live.sh` (a tenant, one channel); no chart value or Terraform recipe has
+     a bootstrap (spec 0051's PR 6 gives Terraform one).
    - **Docs**: `configuration.md#bootstrap` (the example, the checks, "Upstreams"),
      `upstreams.md#from-the-bootstrap`, `administration/tenants-and-channels.md` (a passthrough
      channel from the bootstrap), `deployment/kubernetes.md:128`, `upgrading.md`.
    - **Tests**: the configuration's (`internal/config/bootstrap_test.go`: each new field's refusals,
-     the defaults); `internal/bootstrap/upstreams_test.go` rewritten as `takes_test.go` (an upstream
-     with no channel; a follow of the section's upstream and of the server's; a passthrough channel
-     following an upstream an administrator made before the section, and each refusal; a follow and a
-     rule of each mode, of the tenant's own source and of another tenant's; another mode, source or
-     hold refused with nothing written; the plan's items; the apply done twice making nothing more;
-     `-adopt`); `bootstrap_test.go`, `diff_test.go` and `egresshosts_test.go` adjusted,
-     `internal/app/bootstrap_test.go`; e2e `TestUpstreamBootstrap` (`e2e/upstream_test.go:111`: prod's
-     follow named in the channel).
-   - **Enterest**: a kista configuration of its with `bootstrap.upstreams[].channel` moves it to the
-     channel (`follows`, or `upstream` for a passthrough channel).
-5. **5c-5, the bootstrap: server credentials, the tenant's keys, a section without a tenant** (about
-   700 written, 150 removed). The shape's rest (P38, P39, P41):
+     the defaults, the digest of a section without upstreams unchanged;
+     `internal/config/egress_test.go:91-98`, its upstreams' `channel: prod` becoming prod's follows); `internal/bootstrap/upstreams_test.go`
+     rewritten as `takes_test.go` (an upstream with no channel; a follow of the section's upstream and
+     of the server's; a passthrough channel following an upstream an administrator made before the
+     section, and each refusal; a follow and a rule of each mode, of the tenant's own source and of
+     another tenant's; another mode, source or hold refused with nothing written; the hold applied
+     before the follow, the follow's first placement waiting for it; the plan's items; the apply done
+     twice making nothing more; `-adopt`); `bootstrap_test.go`, `diff_test.go` and
+     `egresshosts_test.go` adjusted, `internal/app/bootstrap_test.go`; `TestTemplateBootstraps`
+     (`internal/config`, *(coordinator, review)*): the section the Marketplace form writes for fixed
+     answers (its expression at `createUiDefinition.json:363`, read by the test's evaluator of the
+     functions it uses: `parse`, `concat`, `first`, `skip`, `split`, `if`, `or`, `equals`, `empty`),
+     Bicep's `bootstrapSection` over it (`main.bicep:345-355`: the channel's kind and key added) and
+     `configuration.md`'s example, each loaded through `config.Load` with the template's `serve`
+     settings; e2e `TestUpstreamBootstrap` (`e2e/upstream_test.go:111`: prod's follow named in the
+     channel).
+   - **Enterest**: none.
+6. **5c-6, the bootstrap: server credentials, the tenant's keys, a section without a tenant** (about
+   2,800 written, 400 removed). The shape's rest (P39, P41):
 
    ```yaml
    bootstrap:
@@ -3331,56 +3405,94 @@ catalogue, as the tenant reads it".
        - { public_key: "ssh-ed25519 AAAA… ci", expires: 365d }
    ```
 
-   - **Configuration**: `BootstrapCredential` (a row's members: `name`, `prefix`, `token_url`,
-     `client_id`, `scope`, `audience`, `allow_public`), checked at load as `credential.Service.Add`
-     checks a row (the name's grammar, not `client-key`, no file entry's name; `token_url` and `prefix`
-     https; `egress.hosts`), refused without `upstreams.client_key`; a section's upstream may name it,
-     its prefix and `allow_public` checked as a file entry's. `BootstrapPublisherKey{PublicKey,
-     Expires}`, checked as `tenant publisher-key add` checks a key (`ssh-ed25519` or
-     `ecdsa-sha2-nistp256`; `expires` a duration from the apply or an RFC 3339 time), a fingerprint
-     once. A section may name no tenant (P38): `Set()` is a tenant, or versions, upstreams or
-     credentials; `channels`, `issuer`, `grants` and `publisher_keys` need one.
-   - **The plan and the apply**: `credential <name>` (create; `same` when a row has the section's
-     members; refused when a row differs, or the name is a file entry's), made first (an upstream may
-     name it); `publisher-key <fingerprint>` (create; `same` when the tenant holds it unexpired;
-     refused when it holds it expired), made by `tenants.AuthAdmin.AddPublisherKey` after the tenant,
-     whatever `publishers.tenant_keys` says (the bootstrap is the server's act). A section without a
-     tenant records the tenant `''` and writes `bootstrap.apply` at the server; `-adopt` changes
-     nothing for it; `Accept` and `Rearm` (`tenantID`) write at the server likewise. `Deps` gains
-     `Credentials *credential.Service`, which `app.BootstrapDeps` passes.
-   - **Routes, CLI, console**: none.
-   - **Deploy**: none touched (5c-8).
-   - **Docs**: `configuration.md#bootstrap`, `upstreams.md#credential-rows`, `publishing.md` (a key
-     from the bootstrap), `signing-keys.md#the-client-key`, `upgrading.md`.
+   - **A section without a tenant** *(owner, 2026-12-10; replaces P38 and P51)*. On a single-tenant
+     server (spec 0051), a section without a tenant is `T`'s when it names `channels`, `issuer`,
+     `grants` or `publisher_keys`, and otherwise the server's. On a multi-tenant server it is the
+     server's, and one that names any of those without a tenant is refused at load. A server's
+     section (`versions`, `upstreams`, `credentials` alone) records the tenant `''`; `-adopt` changes
+     nothing for it; its `bootstrap.apply`, and `Accept`'s and `Rearm`'s events (`tenantID`), are
+     written at the server, the subject `bootstrap` *(drafting)*.
+   - **Credentials** (P39) *(coordinator, review)*: `BootstrapCredential` (a row's members: `name`,
+     `prefix`, `token_url`, `client_id`, `scope`, `audience`, `allow_public`), checked at load as
+     `credential.Service.Add` checks a row (the name's grammar, not `client-key`, no file entry's
+     name; `token_url` and `prefix` https; `egress.hosts`), refused without `upstreams.client_key`; a
+     section's upstream may name it, its prefix and `allow_public` checked as a file entry's. Planned
+     `credential <name>` (create; `same` when a row has the section's members; refused when a row
+     differs, or the name is a file entry's) and made first (an upstream may name it). **The trap**,
+     documented in `configuration.md#bootstrap`: a section is applied once, so changing its
+     credential later changes no row; `serve` only logs that the section changed, and the row stays
+     as made until the API or the console changes it.
+   - **Keys** (P41) *(coordinator, review)*: `BootstrapPublisherKey{PublicKey, Expires}`, checked as
+     `tenant publisher-key add` checks a key (`ssh-ed25519` or `ecdsa-sha2-nistp256`; `expires` the
+     CLI's `<days>d` form, `365d`, counted from the apply, not a duration, or an RFC 3339 time, one in
+     the past refused at load), a fingerprint once. Planned `publisher-key <fingerprint>` (create;
+     `same` when the tenant holds it unexpired; refused when it holds it expired), made by
+     `tenants.AuthAdmin.AddPublisherKey` after the tenant, whatever `publishers.tenant_keys` says (the
+     bootstrap is the server's act). `-rearm` then `-adopt` adds again a key removed since, as it
+     restores a revoked grant: `configuration.md` says so.
+   - `Deps` gains `Credentials *credential.Service`, which `app.BootstrapDeps` passes.
+   - **Routes, CLI, console**: none. **Deploy**: none touched (spec 0051's PRs 3 and 6).
+   - **Docs**: `configuration.md#bootstrap` (the rule, the trap, `-rearm`),
+     `upstreams.md#credential-rows`, `publishing.md` (a key from the bootstrap),
+     `signing-keys.md#the-client-key`, `upgrading.md`.
    - **Tests**: the configuration's (rows without `upstreams.client_key`, a file entry's name,
-     `client-key`, a key malformed or twice, a section without a tenant naming a channel); the
-     bootstrap's `credentials_test.go` (create, same, different, a file entry's name, the section's
-     upstream naming its row planned and made after it), `keys_test.go` (create, same, expired, the
-     apply with `tenant_keys` off), `TestBootstrapServerOnly` (applied, recorded, accepted and rearmed,
-     the events at the server); e2e `TestUpstreamCredentialRow` (P52: a bench token endpoint in the
+     `client-key`, a key malformed, twice or expired, the section without a tenant on both kinds of
+     server); the bootstrap's `credentials_test.go` (create, same, different, a file entry's name, the
+     section's upstream naming its row planned and made after it), `keys_test.go` (create, same,
+     expired, the apply with `tenant_keys` off, `-rearm` and `-adopt` adding a removed key again),
+     `TestBootstrapServerOnly` (applied, recorded, accepted and rearmed, the events at the server;
+     a single-tenant server's section naming a channel without a tenant applied as `T`'s); e2e
+     `TestUpstreamCredentialRow` (P52, hermetic *(coordinator, review)*: a bench token endpoint in the
      harness takes `private_key_jwt`; the section's row signed by the client key; an upstream of
      another kista naming it; the run's token; DuckDB at the pin installing from the mirror).
-   - **Enterest**: "Connect your own kista" may print a bootstrap section (`credentials`, `upstreams`,
-     a channel's `follows`) for an own kista's first start beside the row's block; a kista
-     configuration of its may make the server's upstreams with a section without a tenant.
-6. **5c-6, the console: the server's area** (about 1,300 written, 200 removed). Its menu
-   (`web/console/src/screens/Server.tsx:56-63`): Tenants, DuckDB versions, Upstreams, Bundle uploads,
-   Credentials, **Take-backs**, Licences, Server events (P42; spec 0047 covers a tenant's sections
-   only).
-   - **Credentials** (`ServerLists.tsx`' `Credentials`, `:49`, moved to `Credentials.tsx`):
-     **+ Credential** (`POST /api/v1/credentials`: name, prefix, token URL, client id, scope, audience,
-     **Allow public releases**; without a client key the card says so and offers none), a row's
-     **Change…** (`PUT …/{name}`, `If-Match`), **Remove…** (`DELETE`; a `409`'s upstreams named),
-     **Check now** (`POST …/{name}/check`: the outcome in words, with `checked_at`,
-     `retry_after_seconds`, `clock_skew_seconds`, `key_state` and `host`, as spec 0049's PR 3 lists);
-     a file entry offers none. The **Client key** card (`ServerClientKey`, `:81`) is unchanged.
-   - **New upstream** (`Upstreams.tsx`' `NewUpstream`, `:245`) takes a pasted block (spec 0049's PR 3,
-     P42): its prefix and key fill the form; with `token_url` and `client_id` and no credential
-     covering the prefix, one submit makes the row (named as the upstream), the upstream naming it and
-     a check, each outcome shown; the upstream's call failing leaves the row, and the form says so.
+   - **Enterest**: "Connect your own kista" may print a bootstrap section (`credentials`,
+     `upstreams`, a channel's `follows`) for an own kista's first start beside the paste block (5c-7).
+7. **5c-7, the console: credentials and the paste (spec 0049's PR 3)** (about 2,600 written, 400
+   removed).
+   - **Credentials** (`ServerLists.tsx`' `Credentials`, `:49`, moved to `Credentials.tsx`; its
+     import in `k4.test.tsx:13` moves with it): **+ Credential** (`POST /api/v1/credentials`: name,
+     prefix, token URL, client id, scope, audience, **Allow public releases**; without a client key
+     the card says so and offers none), a row's **Change…** (`PUT …/{name}`, `If-Match`),
+     **Remove…** (`DELETE`; a `409`'s upstreams named), **Check now** (`POST …/{name}/check`: the
+     outcome in words, with `checked_at`, `retry_after_seconds`, `clock_skew_seconds`, `key_state`
+     and `host`); a file entry offers none. The card shows this session's check only: a stored last
+     check and `state.md`'s per-replica token sources are out of 5c (P53). The **Client key** card
+     (`ServerClientKey`, `:81`) is unchanged.
+   - **The paste block** *(drafting, P54)*, the syntax a source prints and kista parses: a JSON object,
+     `{"prefix": "https://…/<tenant>/<channel>", "keys": ["sha256:…"], "token_url": "https://…",
+     "client_id": "…"}`; `prefix` and `keys` (one or more fingerprints: the channel's active and
+     trusted keys) required, `token_url` and `client_id` both or neither; any other member ignored,
+     so a later one may be added. Spec 0049's and 0050's paste-block sections are amended to it
+     (this revision), so Enterest's "Connect your own kista" prints what kista parses; kista's own
+     printers (a signed channel's card and `kista admin channel show`) are spec 0051's PR 5's.
+   - **New upstream** (`Upstreams.tsx`' `NewUpstream`, `:245`) takes a pasted block (P42): its prefix
+     and keys fill the form. With `token_url` and `client_id`: a row covering the prefix is named and
+     none made; otherwise one submit makes the row, the upstream naming it and a check, each outcome
+     shown. The row's name is the upstream's when it fits a credential's (`[a-z][a-z0-9-]{0,31}`)
+     and no row or file entry has it (`GET /api/v1/credentials` read first); otherwise the form asks
+     for one. `POST /api/v1/credentials`' `409` (a file entry's name, a row of the name, or
+     `ErrInUse`: upstreams naming the name already, listed) is shown and the form asks for another
+     name, nothing else made; the upstream's call failing leaves the row, and the form says so.
      Which channels follow the upstream is theirs (a channel's Sources tab), not this form's.
-   - **Take-backs** (`TakeBacks.tsx`, new): `GET /api/v1/catalogue/take-backs` by page, `?source=` and
-     `?name=`, a version's rows as one; **Lift…** (`DELETE
+   - **An upstream's last run** (`LastRun`, `Upstreams.tsx:396`) and its cells: a text per outcome
+     (the client refused, the clock, denied, the key, an egress host, no token), where the run's
+     reason and the cells' details carry the outcome in brackets (spec 0049's PR 3).
+   - **Routes, CLI, bootstrap, deploy**: none.
+   - **Docs**: `console.md` (the server's Credentials, the paste), `upstreams.md` (the journey through
+     the console; the paste block's syntax; "its forms for rows are to come" goes),
+     `signing-keys.md`, `upgrading.md`.
+   - **Tests**: unit `credentials.test.tsx` (the bodies, `If-Match`, each outcome's words),
+     `paste.test.tsx` (the block parsed, a member unknown ignored, one missing refused; the three
+     calls; a name that does not fit, taken by a row or a file entry, `ErrInUse`; the second call
+     failing), `lastrun.test.tsx`; Playwright `k4.spec.ts` (a row added, checked, its outcome shown,
+     changed and removed, with `web/console/e2e/run.sh`'s client key).
+   - **Enterest**: its "Connect your own kista" prints the block in this syntax.
+8. **5c-8, the console: take-backs, followers and the server's reports** (about 1,700 written, 300
+   removed). The server's menu (`web/console/src/screens/Server.tsx:56-63`): Tenants, DuckDB
+   versions, Upstreams, Bundle uploads, Credentials, **Take-backs**, Licences, Server events (spec
+   0047 covers a tenant's sections only).
+   - **Take-backs** (`TakeBacks.tsx`, new): `GET /api/v1/catalogue/take-backs` by page, `?source=`
+     and `?name=`, a version's rows as one; **Lift…** (`DELETE
      /api/v1/catalogue/take-backs?source=&type=&name=&version=`; the confirmation says the builds are
      served again, placed by the rules that never placed them, an upstream's version fetched again);
      **Take back…** (source, name, version, reason: `POST
@@ -3389,221 +3501,238 @@ catalogue, as the tenant reads it".
    - **An upstream's page** (`UpstreamView`, `:313`): **Followed by** (`GET …/followers`: tenant,
      channel, follow mode, rules and releases, each linking to the channel's Sources tab in the
      server's view of its tenant); the confirmations of its removal and of making it private or lazy
-     count them (`Upstreams.tsx:15`'s "not read here until 5c" goes).
+     count them (`Upstreams.tsx:15`'s "not read here until 5c" goes). Its embedded uploads stay gone
+     (Bundle uploads is the server's page).
+   - **The server's reports** (P42) *(coordinator, review)*: in the server's view of a tenant, the
+     Reports card (`Reports.tsx`' `ReportsBlock`) lets a server administrator attach on any source's
+     release, a report among the kinds (the tenant's route as the server's write, 5b-2).
    - **Routes, CLI, bootstrap, deploy**: none.
-   - **Docs**: `console.md` (the server's pages), `upstreams.md` (the journey through the console;
-     spec 0049's "the console's card is not in this build" sentences, where they remain, go),
-     `upgrading.md`.
-   - **Tests**: unit `credentials.test.tsx` (the bodies, `If-Match`, each outcome's words),
-     `paste.test.tsx` (the block read, the three calls, the second failing), `takebacks.test.tsx` (the
-     pages, a lift, a take-back), `followers.test.tsx`; Playwright `k4.spec.ts` (a row added, checked,
-     its outcome shown, changed and removed, with `web/console/e2e/run.sh`'s client key),
-     `takebacks.spec.ts` (a server administrator takes back acme's `hello_acme` 1.0 and lifts it; the
-     tenant's mark comes and goes), `distribution.spec.ts` (the followers card).
+   - **Docs**: `console.md` (Take-backs, Followed by, a server administrator's reports),
+     `upstreams.md#take-backs`, `attachments.md`, `upgrading.md`.
+   - **Tests**: unit `takebacks.test.tsx` (beside the tenant's `takeback.test.tsx`: the pages, a
+     lift, a take-back), `followers.test.tsx`, `reports.test.ts` (a server administrator attaching on
+     another source's release); Playwright `takebacks.spec.ts` on a fixture of its own that
+     `web/console/e2e/run.sh` makes (a version no other spec reads: a server administrator takes it
+     back and lifts it, the tenant's mark coming and going), `distribution.spec.ts` (the followers
+     card).
    - **Enterest**: none (its console mounts a tenant's scope).
-7. **5c-7, the console: a tenant's area and its final sections** (about 900 written, 400 removed).
-   - **Catalogue** (`Catalogue.tsx`' `Catalogue`, `:539`; P46): the home keeps reading the sources the
-     tenant has to do with (`homeSources`, `lib/home.tsx:36`: its own, and those its channels rule or
-     follow; "until 5c" goes), so "In no channel" covers those; the source choice lists every source
-     the tenant reads (`catalogueSources`), one the home did not read being read on demand (`GET
-     …/catalogue?source=`), its rows offering **+ Rule**; the page's title says so.
+9. **5c-9, the console: a tenant's area and its final sections** (about 2,400 written, 800 removed;
+   after 5c-2 and 5c-3).
+   - **Catalogue** (`Catalogue.tsx`' `Catalogue`, `:539`; P46, open): the home keeps reading the
+     sources the tenant has to do with (`homeSources`, `lib/home.tsx:36`: its own, and those its
+     channels rule or follow; "until 5c" goes), so "In no channel" covers those; the source choice
+     lists every source the tenant reads (`catalogueSources`), one the home did not read being read
+     on demand (`GET …/catalogue?source=`), its rows offering **+ Rule**; the page's title says so.
    - **Sources** (`Sources.tsx`): the Follow form's choices searchable (`followChoices`, a
      `SearchBox`) for a server of many tenants; a channel's administrator who is not a tenant
-     administrator gets **+ Rule** with a source's names from 5c-2's read (spec 0041, P34). The rest is
-     5c-1's labels.
-   - **Documents' visibility** (P43): on an entry's page (`CatalogueNamePage`, `SourceSection`,
-     `Catalogue.tsx:914`), a source not the tenant's own says whether its documents are shown in this
-     tenant (`GET …/documents`), with a server administrator's **Show its documents** and **Hide its
-     documents** (`PUT`, `DELETE /api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=`).
+     administrator gets **+ Rule**, with a source's names from 5c-3's read, and the Follow choices,
+     gated as **+ Rule** is (spec 0041, P34) *(coordinator, review)*.
+   - **Documents' visibility** (P43) *(coordinator, review)*: on an entry's page
+     (`CatalogueNamePage`, `SourceSection`, `Catalogue.tsx:914`), a source not the tenant's own says
+     whether its documents are shown in this tenant, with a server administrator's **Show its
+     documents** and **Hide its documents** (`PUT`, `DELETE
+     /api/v1/tenants/{t}/documents/{source}/extensions/{ext}?type=`).
    - **Licences** (`Licenses.tsx`' `Licenses`, `:187`): a **Package type** choice (`?type=`), as the
      server's Licences have.
-   - **Limits** (`Limits.tsx`; P45): the tenant's own source's backlog, "Catalogue bytes: used of
-     `catalogue.max_bytes`".
+   - **Limits** (`Limits.tsx`): unchanged, `channels` only (P45 dropped) *(coordinator, review)*.
    - **Pipeline** (`Pipeline.tsx`): nothing beyond 5c-1's labels (checked).
-   - **The sections** (P44): `tenantSections` (`TenantArea.tsx:66-90`) lists `catalogue`, `decisions`,
-     `channels`; `organisation`: `groups`, `access`, `identity`, `publisher-keys`, `blocks`,
-     `licenses`, `limits`; `audit`: `events`, `stats`. Spec 0047's table of ids is amended with it
-     (`upstreams` gone, `publishers` named `publisher-keys`) before its code freezes them.
-   - **Routes changed**: `GET tenants/{t}/limits` (`internal/api/limits.go:27`) gains
-     `"catalogue_bytes": {"limit", "used"}` (`store.SourceUsage` of the tenant's own source,
-     `internal/store/rules.go:534`, and the setting).
-   - **CLI**: `tenant limits` prints the backlog line. **Bootstrap, deploy**: none.
+   - **The sections** (P44) *(owner, 2026-12-10)*: twelve, as `tenantSections`
+     (`TenantArea.tsx:66-90`) lists them: `catalogue`, `decisions`, `channels`; `organisation`:
+     `groups`, `access`, `identity`, `publisher-keys`, `blocks`, `licenses`, `limits`; `audit`:
+     `events`, `stats`. `publisher-keys` is listed only while `publishers.tenant_keys` is on or the
+     tenant holds a key (`useTenantKeys` and the keys' list); no id changes. Spec 0047's count and
+     table are amended (this revision), and so is Design's "What goes" row of the console.
+   - **Routes changed**: `tenants/{t}/documents/{source}/extensions/{ext}` gains `GET` (one entry's
+     visibility row: the tenant's administrators and auditors, server administrators; `200` with the
+     row, `404` without one) *(coordinator, review)*.
+   - **CLI, bootstrap, deploy**: none.
    - **Docs**: `console.md`, `catalogue.md` (the home's sources), `attachments.md` (visibility in the
-     console), `licensing.md`, `administration/tenants-and-channels.md` (limits), `api.md`
-     (`catalogue_bytes`), `upgrading.md`; spec 0047's table.
-   - **Tests**: `home.test.tsx` (a source read on demand), `surfaces.test.tsx` (the search, a channel's
-     administrator's **+ Rule**), `visibility.test.tsx`, `licenses.test.ts` (the type),
-     `limits.test.tsx` (the backlog), the sections per grant (ids and order); Playwright
-     `documents.spec.ts` (a server administrator shows another source's documents to acme, whose
-     administrator reads the state) and `catalogue.spec.ts`; the API's `TestTenantLimitsAPI`
-     (`catalogue_bytes`), the CLI's `tenant limits`.
-   - **Enterest**: the sections its menu draws after spec 0047; the limits' `catalogue_bytes`; the
-     visibility it writes shows on the entry's page.
-8. **5c-8, deploy, once** (about 600 written, 450 removed; after 5c-4 and 5c-5, whose shape it uses).
-   - **Bicep** (`deploy/azure-container-apps/main.bicep:87-88`, `:344-355`; P49): `bootstrapSection`
-     passes `upstreams`, `credentials` and `publisher_keys` when present, and the channel's `follows`,
-     `rules` and `hold` (through `union`, as now); the parameter's description gives the shape, and
-     `clientKey`'s loses its phase.
-   - **The Marketplace package** (`deploy/azure-marketplace/createUiDefinition.json`, `build.sh`): the
-     form unchanged, its section valid (`bicep build`, arm-ttk); `deploy/azure/managed-app-live.sh`
-     unchanged (it checks the tenant, its channel and one `bootstrap.apply`).
-   - **Terraform** (`deploy/aws-ecs`, `deploy/gcp-gke`; P47): a `bootstrap` variable (YAML, empty by
-     default) rendered into the configuration as `client_key` is (`main.tf`'s `config` merge), each
-     `tests/plan.tftest.hcl` with and without it, `examples/trial.tfvars` showing a tenant whose prod
-     follows `tenant:acme`, the READMEs.
-   - **Helm** (`deploy/helm/kista`): `templates/NOTES.txt`'s first administration adds `ka channel
-     follow acme/prod tenant:acme`; no value (`config` passes a `bootstrap` through);
-     `tests/pass/bootstrap.yaml`, a configuration with the section, loaded by `chartcheck`.
-   - **kind** (`deploy/helm/kind/run.sh:277-300`, `values.yaml`; P48): the first administration is a
-     bootstrap section (the DuckDB version, tenant acme, prod signed with `bao:ext-prod:v1` following
-     `tenant:acme`, the k8s issuer, alice's install grant) in a values file `run.sh` writes with the
-     version it reads, applied by `kista serve` on two replicas under the lease; `place` becomes
-     `catalogue add` (the follow places at the arrival), the private build's placement by hand kept as
-     the manual case; the k8s channel's commands stay.
-   - **Live recipes** (`deploy/aws/recipe-live.sh:343-352`, `:485-490`,
-     `deploy/gcp/recipe-live.sh:197-201`, `deploy/azure/recipe-live.sh:203-207`; P48): prod follows
-     `tenant:acme`, and the `releases/place` calls go: a publication is placed at its arrival.
-   - **Docker smoke** (`deploy/docker/smoke.*`) and **air-gapped** (`deploy/air-gapped/test.sh`, the
-     page's `ci=` blocks): unchanged (checked: no bootstrap, no changed command).
-   - **Routes, CLI, console, bootstrap sections**: none.
-   - **Docs**: `deployment/index.md`, `kubernetes.md`, `aws.md`, `gcp.md`, `azure.md`,
-     `getting-started.md` (prod following the tenant's own source; a placement by hand as the manual
-     rule), `upgrading.md`.
-   - **Tests**: CI's chart (`chartcheck`'s new case), Terraform (`tests/plan.tftest.hcl`), Bicep with
-     arm-ttk, kind and image jobs.
-   - **Enterest**: none (its `deploy/` is its own).
-9. **5c-9, the docs say what is** (P50; about 150 written, 300 removed; the last). About 200 lines
-   naming spec 0053 or its phases in 22 pages outside `upgrading.md` (`grep -c 'spec 0053'` at
-   `1845e6fc`: `upstreams.md` 31, `api.md` 25, `observability.md` 21, `security.md` 17,
-   `administration/commands.md` 15, `catalogue.md` 13, `console.md` 12, `publishing.md` 10, the rest
-   fewer) say what is, with no phase, "since", "before" or "until"; `static-repository.md:16` and
-   `duckdb.md:38` ("a later phase of spec 0053") say what is now; `publishing.md:237`'s "the tenant's
-   catalogue" goes. A link to a spec stays where a page sends the reader to the design. **Routes, CLI,
-   console, bootstrap, deploy**: none. **Tests**: the docs build. **Enterest**: none.
+     console; the row's read), `licensing.md`, `api.md`, `upgrading.md`.
+   - **Tests**: `home.test.tsx` (a source read on demand), `surfaces.test.tsx` (the search; a
+     channel's administrator's **+ Rule** and Follow choices), `visibility.test.tsx`,
+     `licenses.test.ts` (the type), the sections per grant and per `tenant_keys` and keys
+     (`k4.test.tsx:515`, a tenant's navigation); Playwright `documents.spec.ts` (a server
+     administrator shows another source's documents to acme, whose administrator reads the state, on
+     a build of another tenant's own source that `web/console/e2e/run.sh` makes) and
+     `catalogue.spec.ts`; the API's `TestDocumentRoutes` (the row's `GET`).
+   - **Enterest**: the twelve sections its menu draws after spec 0047, `publisher-keys` absent while
+     `tenant_keys` is off and the organisation holds no key; the visibility it writes shows on the
+     entry's page.
 
-**Order and CI.** 5c-1 first (the labels every later screen shows), then 5c-2 (the routes 5c-6 and
-5c-7 read), 5c-3, 5c-4 and 5c-5 (the shape 5c-8 uses), 5c-6, 5c-7, 5c-8 and 5c-9; 5c-3 may land
-before or after the bootstrap's two. CI stays green after each: no pull request but 5c-8
-touches `deploy/` (5c-4 and 5c-5 change no member the Bicep template or the Marketplace form writes,
-and no chart value, Terraform recipe or script has a bootstrap until 5c-8); the kind job and the live
-recipes run commands until 5c-8, none of which 5c-1 or 5c-3 changes; the air-gapped page's `ci=`
-blocks name no changed command, and 5c-9 keeps them and `publishing.md`'s CI recipe (which
-`TestPublishRecipe` runs) as they are; the docs build refuses a broken anchor (`onBrokenAnchors:
-'throw'`), so a pull request renaming a section moves its links; the console's Playwright suite moves
-with each console change.
+**Into spec 0051's pull requests** *(owner, 2026-12-10)*. The `deploy/` files are rewritten in one
+pass, with 0051's own changes to them, and every docs page's history goes in one pass, with 0051's
+single-tenant form (its PR 6), beside the pages each 5c pull request changes for its behaviour:
 
-About 7,300 lines written and 3,200 removed, tests, console and docs counted: above the Delivery
-row's writing (each surface with its tests, as 5b's were), below its removals (4d to 5b-6 removed most
-of what the row counted: the console's members, client keys, the deploy's `publish` and home
-channels).
+- **0051's PR 2** (before 5c-5): the single-tenant core and the bootstrap's tenant rule. The CI
+  configurations that use several tenants or the long form declare `serve.multi_tenant: true`: the
+  kind job (`deploy/helm/kind/values.yaml`), `web/console/e2e/run.sh`'s configuration, the air-gapped
+  page's (`website/docs/deployment/air-gapped.md`, whose blocks `deploy/air-gapped/test.sh` runs),
+  Terraform's `examples/trial.tfvars` (`deploy/aws-ecs`, `deploy/gcp-gke`) and
+  `deploy/azure/managed-app-live.sh`; the Bicep template's configuration stays valid under the rule
+  (5c-5's `TestTemplateBootstraps` holds it from then on).
+- **0051's PR 3** (its grammar, the chart's notes and the scripts), with 5c's scripts:
+  - **Helm**: `deploy/helm/kista/templates/NOTES.txt`'s first administration adds `ka channel follow
+    prod tenant:acme` (in 0051's grammar); no value (`config` passes a `bootstrap` through);
+    `deploy/helm/tests/pass/bootstrap.yaml`, a configuration with the section, which `chartcheck`
+    loads.
+  - **kind** (`deploy/helm/kind/run.sh:277-300`, `values.yaml`; P48) *(coordinator, review)*: the
+    DuckDB version read before `helm install`; the first administration a bootstrap section in a
+    values file `run.sh` writes with it (the version, tenant acme, prod signed with
+    `bao:ext-prod:v1` following `tenant:acme` with `rules: [{name: loadable_extension_demo, source:
+    "tenant:acme", mode: manual}]`, the k8s issuer, alice's install grant), applied by `kista serve`
+    on two replicas under the lease; `catalogue add` then places httpfs by the follow, and the private
+    `loadable_extension_demo` is placed by hand under its manual rule; `release place acme/k8s …`
+    stays for the k8s channel.
+  - **The live recipes** (`deploy/aws/recipe-live.sh:343-352`, `:485-490`,
+    `deploy/gcp/recipe-live.sh:197-201`, `deploy/azure/recipe-live.sh:203-207`; P48): prod follows
+    `tenant:acme`, the `releases/place` calls go (a publication placed at its arrival), and a second
+    run finds what the first made (a follow set again, the same body published again: `200`); changed
+    once, with 0051's grammar, and run live once (the owner's leave for a live run is asked
+    separately).
+- **0051's PR 6** (the docs in the single-tenant form, the templates), with 5c's templates and the
+  docs' history:
+  - **Bicep** (`deploy/azure-container-apps/main.bicep:87-88`, `:344-355`; P49) *(coordinator,
+    review)*: `bootstrapSection` passes `upstreams`, `credentials` and `publisher_keys` when present,
+    and the channel's `follows`, `rules` and `hold` (through `union`, as now); `:351` passes `tenant`
+    only when the parameter has one, and `channels` only with a `channel`: a section without a tenant
+    naming the channel, the issuer and the grants is `T`'s on the single-tenant server the template
+    makes (0051's rule), as the Marketplace form writes it once its tenant-name field goes (0051's
+    own) *(drafting)*; the parameters' descriptions give the shape, without phases.
+  - **The Marketplace package** (`deploy/azure-marketplace/createUiDefinition.json`, `build.sh`):
+    unchanged by 5c; its section stays valid (`bicep build`, arm-ttk, `TestTemplateBootstraps`).
+  - **Terraform** (`deploy/aws-ecs`, `deploy/gcp-gke`; P47) *(coordinator, review)*: beside 0051's
+    `host_repository`, a `bootstrap` variable (YAML, empty by default) rendered into the
+    configuration as `client_key` is (`main.tf`'s `config` merge), the recipe's channel key put into
+    each signed channel that names none, as Bicep does (`main.bicep:345-347`); each
+    `tests/plan.tftest.hcl` with and without it; `examples/trial.tfvars` showing a tenant whose prod
+    follows `tenant:acme`; `deploy/aws-ecs/README.md` (`deploy/gcp-gke` has none).
+  - **Docker smoke** (`deploy/docker/smoke.*`) and **air-gapped** (`deploy/air-gapped/test.sh`):
+    unchanged but for 0051's own.
+  - **The docs' history** (P50): about 200 lines naming spec 0053 or its phases in 22 pages outside
+    `upgrading.md` (`grep -c 'spec 0053'` at `1845e6fc`: `upstreams.md` 31, `api.md` 25,
+    `observability.md` 21, `security.md` 17, `administration/commands.md` 15, `catalogue.md` 13,
+    `console.md` 12, `publishing.md` 10, the rest fewer), and the six split across lines
+    (`publishing.md:94`, `upstreams.md:542`, `security.md:294`, `:478`, `observability.md:215`,
+    `administration/tenants-and-channels.md:249`), say what is, with no phase, "since", "before" or
+    "until"; `upstreams.md:755`, `:761`, `static-repository.md:16` and `duckdb.md:38` ("a later
+    phase") say what is now; `publishing.md:237`'s "the tenant's catalogue" goes; the deployment
+    pages and `getting-started.md` (prod following the tenant's own source; a placement by hand as
+    the manual rule) with them. A link to a spec stays where a page sends the reader to the design.
+
+**Order and CI.** 5c-1, 5c-2, 5c-3 and 5c-4; spec 0051's PR 2; 5c-5 and 5c-6; 5c-7, 5c-8 and 5c-9
+(5c-8 after 5c-2, 5c-9 after 5c-2 and 5c-3); then 0051's PR 3, its PR 4 (after spec 0047's code) and
+PR 5, and its PR 6 last. CI stays green after each: no 5c pull request touches `deploy/` (5c-5 and
+5c-6 change no member the Bicep template, the Marketplace form or `managed-app-live.sh` writes, and
+`TestTemplateBootstraps` holds them to it; no chart value or Terraform recipe has a bootstrap until
+0051's PRs 3 and 6); the kind job and the live recipes run commands until 0051's PR 3, none of which
+5c-1 or 5c-4 changes; the air-gapped page's `ci=` blocks name no changed command, and 0051's PR 6
+keeps them and `publishing.md`'s CI recipe (`TestPublishRecipe`) runnable; the docs build refuses a
+broken anchor (`onBrokenAnchors: 'throw'`), so a pull request renaming a section moves its links; the
+console's Playwright suite moves with each console change.
+
+**Sizes** *(coordinator, review)*: about 20,800 lines written and 6,700 removed in 5c's nine, tests,
+console and docs counted; besides, about 1,800 written and 1,300 removed for the deploy files in
+0051's PRs 3 and 6, and 450 and 900 for the docs' history in its PR 6. The first estimates (7,300
+and 3,200) were a third to a quarter of 5b's record (5b-1: 2,200 planned, about 7,000 built).
 
 **What a tenant reads (from 5c)**: as from 5b-5, and a channel's administrators read every entry's
-names, summary, icon, versions and builds, with the rules and placements of their channels only
-(P34); a removed source is named by its form, `upstream-id:<id>` or `tenant:<name>` (P30).
+names, summary, icon, metadata, versions and builds, with the rules and placements of their channels
+only (P34); a removed source is named by its form, `upstream-id:<id>` or `tenant:<name>`, and a
+deleted tenant's entries are read while the sources list names it (P30, 5c-1).
 
 **Enterest's one-step move, from 5c** (adds to 5b's; its repository's, not a design): a removed
-upstream is `upstream-id:<id>` and a deleted organisation's source `tenant:<name>` in every answer and
-event, with no `(removed)` form, and `?outcome=blocked` is `400` *(5c-1)*; install counts from `GET
-/api/v1/stats/downloads?source=tenant:<organisation>&from=&to=&group=…,tenant` in place of
-`DistributorDownloads`; a build may be posted with the server token at `POST
-/api/v1/catalogue/tenant:<organisation>/extensions/{ext}/builds`, against registering each
-organisation's key (Enterest's choice, P32); an upstream's followers at `GET
-/api/v1/upstreams/{name}/followers`; a customer's channel administrator reads the catalogue with its
-own channels' rules *(5c-2)*; `kista admin` scripts take `credential …`, `attachment <source> …`,
-`documents set|clear` and `catalogue meta <source> <name>` *(5c-3)*; its kista configurations'
-`bootstrap` takes the new shape: no `upstreams[].channel` (an unknown field), a channel's `follows`,
-`rules`, `upstream` and `hold`, `credentials` (rows, with `upstreams.client_key`), `publisher_keys`,
-and a section without a tenant for the server's upstreams; "Connect your own kista" may print such a
-section for an own kista's first start *(5c-4, 5c-5)*; the tenant's sections its menu draws after
-spec 0047 (P44), and the limits' `catalogue_bytes` *(5c-7)*. In its repository, at the move: whatever
-reads a `source` ending in `(removed)`, and its kista configurations' bootstrap sections, if any.
+upstream is `upstream-id:<id>` and a deleted organisation's source `tenant:<name>` in every answer
+and event, so `internal/worker/watch.go:724-748`'s comparisons of `source` take those forms, and
+`?outcome=blocked` is `400` *(5c-1)*; the removed-command hints go while its e2e still runs `release
+add`, `publisher …` and `tenant distributor-hold` (`upgrading.md` maps each to what is) *(5c-1)*;
+`internal/worker/counts.go` and `internal/kista/distributorstats.go` are rewritten on `GET
+/api/v1/stats/downloads?source=…` in place of `DistributorDownloads` (days summed to ISO weeks, public
+as `count − authenticated`, its own anonymity floor) *(5c-2, owner)*; a build is published with the
+server token on the tenant route, `POST /api/v1/tenants/{organisation}/catalogue/extensions/{ext}/builds`,
+when Enterest does not sign with the organisation's key (no second route: P32, owner), and such a
+build carries no key fingerprint, so a key's `take_back_since` never takes it back; an upstream's
+followers at `GET /api/v1/upstreams/{name}/followers` *(5c-2)*; a customer's channel administrator
+reads the catalogue with its own channels' rules, and entries' metadata and icons *(5c-3)*; its
+"Connect your own kista" prints the paste block's syntax (5c-7) and may print a bootstrap section
+*(5c-6, 5c-7)*; the twelve sections its menu draws after spec 0047, `publisher-keys` listed only while
+`tenant_keys` is on or the organisation holds a key *(5c-9, owner)*. In its repository besides:
+`e2e/orgplans_test.go:18`'s limits pattern (the limits' answer names `channels` only); its kista pin is
+487 commits behind `1845e6fc`, so the move reads `upgrading.md` from the pin on.
 
 **For the developer kit**: nothing changes; `kista_publish.py`'s routes and answers stay.
 
 **Changes to earlier specs, as each pull request lands**: 0010 (the read by source), 0013 (the
-chart's notes), 0020 and 0024 (the bootstrap's shape; Terraform's variable, P47), 0041 (a channel's
-administrators read the catalogue), 0047 (the ids, P44), 0049 (PR 3's screens and end-to-end case;
-rows from the bootstrap), 0051 (a section without a tenant, P51).
+chart's notes), 0015 (the console's server pages and a tenant's sections), 0020 and 0024 (the
+bootstrap's shape; Terraform's variable), 0041 (a channel's administrators read the catalogue); and,
+amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's screens are 5c's),
+0050 (the paste block's printer), 0051 (its status, its grammar table, the bootstrap's rule, its PRs 2,
+3 and 6).
 
-**Points for the coordinator** *(drafting)*: the simplest choice consistent with the spec and the
-owner's constraints, then one alternative. None is decided.
+**The points** *(drafting)*, each with its decision or, for those still open, the simplest choice and
+one alternative:
 
-29. **P29** Nine pull requests in this order, each under about 2,000 changed lines: the bootstrap's
-    one rewrite in two (what a channel takes; then credentials, keys and a section without a tenant),
-    the console in two (the server's area; a tenant's). Alternative: seven, the bootstrap in one
-    (about 2,700 lines) and the console in one (about 2,800).
-30. **P30** Q13 in 5c-1: every answer and event names a source by the form that reaches it, a removed
-    upstream `upstream-id:<id>` and a deleted tenant `tenant:<name>`, on the server's routes and a
-    tenant's alike (`SourceLabel` and `ServerLabel` one); the console shows a removed source's name
-    from the sources list, the CLI prints the form. Alternative: `upstream:(removed)` stays in a tenant's
-    answers, which gain `source_name` beside a removed source's `source`.
-31. **P31** What kista says names no history: the CLI's removed-command hints go (a removed command
-    is an unknown one), and the API's and the configuration's refusals say what is. Alternative: the
-    hints stay until the tag, without their phases.
-32. **P32** The server's builds route takes a live tenant's source only: the tenant's publication,
-    written by the server whatever `publishers.tenant_keys` says; an upstream's source is `400`.
-    Alternative: no server builds route (a server administrator already uploads on the tenant's route;
-    the Design's sentence amended), or an upstream's source too, verified by its pinned keys (a build
-    no cell holds, trimmed unless released).
-33. **P33** The read by source is a server administrator's, over the API only, every tenant's
-    downloads of the source with a `tenant` dimension. Alternative: the source's own tenant reads its
-    totals across tenants without their names, and a `kista admin` command.
-34. **P34** The catalogue's three reads admit a channel's administrators (admin on a whole channel),
-    rules and placements narrowed to their channels; an extension's administrator stays `404`; the
-    console offers them rule choices on their channels' Sources tabs, their home staying Channels
-    (spec 0041). Alternative: a Catalogue section for them too.
-35. **P35** `GET /api/v1/upstreams/{name}/followers`, paged: each channel taking the upstream, with
-    its tenant, follow mode and counts of rules and releases; the CLI's `upstream followers`; the
-    upstream page's card. Alternative: a count of followers on the upstream's answer only.
-36. **P36** The CLI's server forms: a `credential` group (`upstream credentials` goes), `attachment`
-    naming a source (the tenant's form goes), a `documents` group for the visibility rows,
-    `catalogue meta` without a tenant. Alternative: the tenant forms kept beside, the credential
-    commands under `upstream`.
-37. **P37** The bootstrap's details: a channel names what it takes (`follows`, `rules`, a passthrough
-    channel's `upstream`), and `upstreams[].channel` goes; a follow's mode defaults to `auto` and a
-    rule's to `manual`, as the API's; an upstream's visibility defaults to `private` everywhere; a
-    follow, rule, hold or passthrough upstream that exists otherwise is refused, as every difference
-    is. Alternative: `upstreams[].channel` kept as sugar for an `auto` follow beside the new members.
-38. **P38** A section may name no tenant (versions, upstreams, credentials alone): recorded with an
-    empty tenant, its events at the server. Alternative: a tenant stays required.
-39. **P39** `bootstrap.credentials` makes credential rows, refused at load without
-    `upstreams.client_key`. Alternative: no section; a file entry gains a client authentication by the
-    server's client key, and a template names file entries.
-40. **P40** A channel's `hold` in the bootstrap. Alternative: none; `channel hold` or the API sets it.
-41. **P41** `publisher_keys` in the bootstrap, by the public key's line, `expires` a duration from the
-    apply or an RFC 3339 time, made whatever `publishers.tenant_keys` says. Alternative: keys by the
-    API only.
-42. **P42** The server's area gains credential forms with the paste on New upstream (a row, the
-    upstream, a check; no follow), Take-backs, and an upstream's followers; no server Catalogue page
-    (a server administrator reads it in any tenant's area). Alternative: a server Catalogue page over
-    a new `GET /api/v1/catalogue`.
-43. **P43** Documents' visibility on a tenant's entry page, per source, a server administrator's
-    switch. Alternative: a card on the server's tenant page listing the rows, with a form.
-44. **P44** A tenant's final sections, for spec 0047: `catalogue`, `decisions`, `channels`;
-    `organisation`: `groups`, `access`, `identity`, `publisher-keys`, `blocks`, `licenses`, `limits`;
-    `audit`: `events`, `stats` (`upstreams` gone; the keys a section of their own, by their route's
-    name). Alternative: the keys a card under Access, as "What goes" has it (eleven sections).
-45. **P45** Limits shows the tenant's own source's backlog against `catalogue.max_bytes`
-    (`catalogue_bytes` in the limits' answer). Alternative: `channels` only; or no Limits section, the
-    Channels page showing the count.
-46. **P46** The home reads the sources the tenant has to do with (`homeSources`), any other on demand;
-    "In no channel" covers the former. Alternative: every source's entries on the home (the catalogue
-    unfiltered, 83 ms at 900 sources in 5b-5's probe, at every home load).
-47. **P47** The Terraform recipes gain a `bootstrap` variable, as the Bicep template has.
-    Alternative: none; AWS and GCP make the first tenant by commands, as their live recipes do.
-48. **P48** The kind job's first administration is a bootstrap section, prod following `tenant:acme`,
-    and the live recipes follow `tenant:acme` in place of placing by hand. Alternative: their commands
-    as they are.
-49. **P49** The Bicep template passes the new sections through; the Marketplace form is unchanged.
-    Alternative: a form step adding a passthrough channel that follows a `duckdb-core` upstream.
-50. **P50** 5c-9 takes the phase history out of every page but `upgrading.md`; phase 7 keeps the
-    earlier specs' amendments. Alternative: the history stays until phase 7's sweep.
-51. **P51** 5c writes the long, multi-tenant form; spec 0051's pull requests 3, 4 and 6 convert after
-    it, and its "a fresh store gets `T`" covers a section without a tenant (P38). Alternative: 0051's
-    pull request 6 inside 5c-8 and 5c-9.
-52. **P52** Spec 0049's end-to-end case in 5c-5: a bench token endpoint in the e2e harness, a
-    credential row from the bootstrap, an upstream of another kista naming it, DuckDB at the pin
-    installing from the mirror. Alternative: not done, the unit tests covering a row, as 5b-4 left it.
+29. **P29** *(coordinator, review)* Nine pull requests in 5c, recalibrated to 5b's record: the server's
+    reads apart from the channel administrators', the bootstrap's one rewrite in two, the server's
+    console in two; the deploy files and the docs' history in spec 0051's PRs 3 and 6 *(owner,
+    2026-12-10)*.
+30. **P30** *(coordinator, review)* Q13 in 5c-1 as proposed: one routable label everywhere;
+    `SourceLabelsOf` returns `Removed`, so the compiler finds each caller that read liveness from the
+    map, each mutation-tested; events labelled from the resolved source when written; a deleted
+    tenant's builds reached by a server administrator, and by a tenant's principals while listed.
+31. **P31** *(coordinator, review)* The hints go; `?origin=` keeps its refusal; `purge_held`'s own
+    refusal goes, the generic one answering it.
+32. **P32** *(owner, 2026-12-10)* No second builds route: the server token publishes on
+    `tenants/{t}/catalogue/extensions/{ext}/builds`; an upstream source gets builds only by its fetch
+    or a bundle; such a build carries no key fingerprint, so `take_back_since` cannot take it back.
+    Design ("Sources") and the Decisions' sentence are amended.
+33. **P33** *(owner, 2026-12-10)* `GET /api/v1/stats/downloads` is the server administrators', API
+    only, aggregated in SQL by the asked dimensions before the row bound; `source` omitted (grouped by
+    source) or repeated; `tenant` a dimension; `maxStatsDays` and `maxStatsRows` the API's bounds;
+    Enterest's own anonymity floor.
+34. **P34** *(coordinator, review)* As proposed, with the metadata's `GET` and the icon opened to a
+    channel's administrators (`manage: true` kept), the `404`s of an install-only principal and an
+    extension's administrator mutation-tested, and the Follow choices gated as **+ Rule** is.
+35. **P35** *(coordinator, review)* As proposed, a removed upstream's followers by `upstream-id:<id>`,
+    no `?type=`.
+36. **P36** *(coordinator, review)* As proposed; `credential set` keeps what a flag left out names;
+    `documents <tenant>` in spec 0051's grammar table.
+37. **P37** *(coordinator, review)* As proposed; holds before follows and rules, tested; the
+    passthrough refusal says to add `visibility: public`; `omitempty` kept, so only a section with
+    upstreams changes its digest; `Accept` and `Rearm` of a server's section at the server.
+38. **P38** *(owner, 2026-12-10)* Replaced by spec 0051's rule for a section without a tenant (5c-6).
+39. **P39** *(coordinator, review)* Rows, as proposed; the trap of changing a credential after the
+    apply documented.
+40. **P40** *(coordinator, review)* A channel's `hold` in the bootstrap, applied before its follows and
+    rules.
+41. **P41** *(coordinator, review)* As proposed; `-rearm` adding a removed key again documented; an
+    `expires` in the past refused; `365d` the CLI's `<days>d` form.
+42. **P42** *(coordinator, review)* As proposed, and the Reports card lets a server administrator
+    attach on any source's release (5c-8).
+43. **P43** *(coordinator, review)* As proposed, with a `GET` of one entry's visibility row.
+44. **P44** *(owner, 2026-12-10)* Twelve sections, `publisher-keys` its own, listed only while
+    `tenant_keys` is on or the tenant holds a key; no id changes; Design's row and spec 0047 amended.
+45. **P45** *(coordinator, review)* Dropped: Limits stays `channels` only, no `catalogue_bytes`.
+46. **P46** *(open)* The home reads the sources the tenant has to do with (`homeSources`), any other
+    on demand; "In no channel" covers the former. Alternative: every source's entries on the home (the
+    catalogue unfiltered, 83 ms at 900 sources in 5b-5's probe, at every home load).
+47. **P47** *(coordinator, review)* A `bootstrap` variable in the Terraform recipes (0051's PR 6), the
+    recipe's channel key put into each signed channel that names none, as Bicep does.
+48. **P48** *(coordinator, review)* The kind job through a bootstrap, its private build under a manual
+    rule, `release place` kept for k8s, the version read before `helm install`; the live recipes
+    changed once in 0051's PR 3, re-runs guarded, run live once.
+49. **P49** *(coordinator, review)* The Marketplace form unchanged by 5c; Bicep (0051's PR 6) passes
+    the new sections, and a section without a tenant as 0051's rule reads it (`:351`, *(drafting)*).
+50. **P50** *(owner, 2026-12-10)* The docs' history in spec 0051's PR 6.
+51. **P51** *(owner, 2026-12-10)* Replaced: spec 0051 in the same pass (its PR 2 before 5c's
+    bootstrap; 5c's scripts in its PR 3, its templates and the docs' history in its PR 6).
+52. **P52** *(coordinator, review)* Spec 0049's end-to-end case in 5c-6, hermetic.
+53. **P53** *(open)* A credential row's stored last check and `state.md`'s per-replica token sources
+    are out of 5c: the card shows this session's check (no migration in 5c). Alternative: a migration
+    keeping a row's last check (`checked_at`, `outcome`) as members of its answer, before the API
+    freezes.
+54. **P54** *(open)* The paste block is a JSON object (`prefix`, `keys`, optional `token_url` and
+    `client_id`, other members ignored), which Enterest prints and kista parses. Alternative: lines of
+    `member: value`, as spec 0050's "one block to paste" reads.
 
 ## Security
 
