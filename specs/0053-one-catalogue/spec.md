@@ -3650,6 +3650,16 @@ to four times the first estimates *(coordinator, review)*.
        `home.test.tsx` holds it, `tenantSections`' comment says why); **+ Rule** for a channel's
        administrator stays 5c-9's.
      - **CLI, bootstrap, deploy**: none (the CLI acts as the OS, a tenant administrator).
+     - **Post-PR review** *(coordinator, post-PR review)*: `security.md` names the channels'
+       administrators among the catalogue's readers; an entry's page read without the home shows the
+       sources list's failure; `console.md`'s Entry page row says a channel's administrator reaches it
+       by its URL; a passthrough channel's note tells a caller who is no tenant administrator that its
+       upstream is a tenant administrator's choice; the API's test harness and the e2e's serve build
+       their authorizer with `app.APIAuthorizer`; the console's `Perms.tenantAdmin` counts no
+       tenant-wide grant of one type (`package_type`, which `whoami` answers for it: the API answers
+       its tenant reads `404`; it counted before), `lib.test.ts` holding it. A typed grant's
+       channels are not told to the console's `channelAdmin` (it does not know a channel's type): the
+       API decides.
      - **Docs**: `catalogue.md` (who reads it, the sources list, the console), `access.md` (a channel's
        administrator's reads with a fresh token, the `404`s; "Package types": an `admin` grant of one
        type), `api.md` (the three rows, the metadata's), `console.md` (the home, the Follow
