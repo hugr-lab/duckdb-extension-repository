@@ -28,6 +28,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/icon"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/licenses"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/serve"
@@ -153,6 +154,9 @@ type kistaOpts struct {
 	verifier *auth.Verifier
 	licensed bool
 	api      func(*api.Options)
+	// single serves acme as a single-tenant server's tenant (spec 0051): its channels also at
+	// https://<addr>/<channel>
+	single bool
 }
 
 // startKistaOpts starts kista serve with opts.
@@ -234,7 +238,11 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	apiH := api.New(apiOpts)
 	k.events = &writer.Writer{Store: st, Log: slog.New(slog.DiscardHandler)}
 	k.counts = stats.Downloads(st, slog.New(slog.DiscardHandler))
-	k.handler = serve.NewHandler(st, ks, bs, serve.Options{MaxDownloads: 16, MaxDownloadsPerClient: 16, MinRate: 1024,
+	var lay layout.Server // the long form alone: a multi-tenant server's
+	if opts.single {
+		lay = layout.New("https://"+k.addr).SingleTenant("acme", nil)
+	}
+	k.handler = serve.NewHandler(st, ks, bs, serve.Options{MaxDownloads: 16, MaxDownloadsPerClient: 16, MinRate: 1024, Layout: lay,
 		Events: k.events, Downloads: k.counts, Licenses: served, Usage: usage, Puller: k.puller,
 		WriteIdleTimeout: 30 * time.Second, Log: slog.New(slog.NewJSONHandler(&k.access, nil)), Verifier: verifier,
 		PublicURL: "https://" + k.addr, Auths: auths, Snapshots: snaps, API: apiH})
