@@ -3489,7 +3489,7 @@ to four times the first estimates *(coordinator, review)*.
        form's answer byte for byte the name's; by `tenant`, `channel` with its tenant, `version`,
        `duckdb_version`; a range with nothing; the bound at three on five stored rows answered, four
        rows refused; a removed upstream by its id, its name `404`, four more unresolved forms; a
-       deleting tenant; the day bounds and the grammar `400`; five callers refused; the tenant's
+       deleting tenant; the day bounds and the grammar `400`; six callers refused; the tenant's
        read unchanged) and `TestUpstreamFollowers` (a follow and a placement, a rule, a manual follow,
        another upstream's follow unlisted; pages of one; the id form's answer the name's; `?type=`,
        the limits and a bad cursor `400`; four unknown names `404`; five callers refused; a deleting
