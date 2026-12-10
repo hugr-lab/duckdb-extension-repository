@@ -113,10 +113,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if len(cfg.Licenses.Keys) > 0 { // spec 0021: refused in the next release
-		log.Warn("serve: licenses.keys is ignored: licences verify against the keys in the extensions' builds (spec 0021); remove it",
-			"keys", len(cfg.Licenses.Keys))
-	}
 	// spec 0004: a vault source's keys are software keys (acknowledged with software_keys outside dev), said at every start
 	for _, s := range cfg.Signers.Sources {
 		if s.Kind == "vault" {

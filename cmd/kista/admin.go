@@ -393,154 +393,9 @@ func flags(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-// catalogueValueFlags are the catalogue command's flags that take a value (the others are boolean).
-var catalogueValueFlags = append([]string{"source", "name", "type", "reason", "icon"}, metaTextFlags...)
-
-// positionals are args without their flags: a flag named in valued takes the next argument as its
-// value unless it is written -flag=value; any other flag is boolean.
-func positionals(args, valued []string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		f, ok := strings.CutPrefix(args[i], "-")
-		if !ok || f == "" {
-			out = append(out, args[i])
-			continue
-		}
-		f = strings.TrimPrefix(f, "-")
-		if !strings.Contains(f, "=") && slices.Contains(valued, f) {
-			i++ // its value
-		}
-	}
-	return out
-}
-
-// upstreamValueFlags and bundleValueFlags are the upstream and bundle commands' flags that take a
-// value.
-var (
-	upstreamValueFlags = []string{"kind", "platforms", "extensions", "prefix", "keys", "outcome", "mode", "credential", "fetch",
-		"duckdb-versions", "versions"}
-	bundleValueFlags = []string{"upstream", "o", "limit", "plan", "key", "license-holder", "private"}
-)
-
-// serverForms are the positionals each upstream and bundle command takes since spec 0053 phase 5b-6
-// (upstreams and bundles are the server's: no tenant), with its usage.
-var serverForms = map[string]struct {
-	n     int
-	usage string
-}{
-	"upstream add": {1, "upstream add <name> -kind ..."}, "upstream list": {0, "upstream list"},
-	"upstream show": {1, "upstream show <name>"}, "upstream remove": {1, "upstream remove <name>"},
-	"upstream pause": {1, "upstream pause <name>"}, "upstream resume": {1, "upstream resume <name>"},
-	"upstream public": {1, "upstream public <name>"}, "upstream private": {1, "upstream private <name>"},
-	"upstream names": {1, "upstream names <name>"}, "upstream sync": {1, "upstream sync <name>"},
-	"upstream cells": {1, "upstream cells <name>"}, "upstream licenses": {1, "upstream licenses <name>"},
-	"upstream credential": {2, "upstream credential <name> <credential|->"}, "upstream fetch": {2, "upstream fetch <name> eager|lazy"},
-	"upstream duckdb-versions": {2, "upstream duckdb-versions <name> <v,...|->"},
-	"upstream extension":       {3, "upstream extension add|remove <name> <extension>"},
-	"upstream platform":        {3, "upstream platform add|remove <name> <platform>"},
-	"upstream key":             {3, "upstream key add|remove <name> <fingerprint>"},
-	"bundle plan":              {0, "bundle plan"}, "bundle import": {1, "bundle import <file|-|blob:...>"},
-	"bundle export": {0, "bundle export -plan <plan.json> ..."}, "bundle list": {0, "bundle list"},
-	"bundle show": {1, "bundle show <import id>"}, "bundle reset": {1, "bundle reset <upstream>"},
-}
-
-// tenantForm names an upstream or bundle command given the tenant it took before spec 0053 phase 5b-6
-// (one positional more than its server form; and bundle import's -any-tenant); "" otherwise.
-func tenantForm(args []string) string {
-	sf, ok := serverForms[args[0]+" "+args[1]]
-	if !ok {
-		return ""
-	}
-	valued := upstreamValueFlags
-	if args[0] == "bundle" {
-		valued = bundleValueFlags
-		if slices.ContainsFunc(args[2:], func(f string) bool { return strings.TrimLeft(f, "-") == "any-tenant" }) {
-			return "bundle import -any-tenant was removed (spec 0053 phase 5b-6): an import is the server's, and a plan's tenant informs only"
-		}
-	}
-	if len(positionals(args[2:], valued)) != sf.n+1 {
-		return ""
-	}
-	return args[0] + " " + args[1] + " takes no tenant (spec 0053 phase 5b-6: upstreams and bundles are the server's): " + sf.usage
-}
-
-// removedCommand names what replaces a command or a flag spec 0053 phases 4d, 5a and 5b removed (a
-// usage error, that line first); "" when args name none.
-func removedCommand(args []string) string {
-	if len(args) == 1 && args[0] == "publisher" { // spec 0053 phase 5a-3
-		return "publisher was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
-			"tenant publisher-key add|list|remove <tenant>"
-	}
-	if len(args) >= 1 && args[0] == "client-key" { // spec 0053 phase 5b-4
-		return "client-key was removed (spec 0053 phase 5b-4): the server has one client key, the setting upstreams.client_key " +
-			"(a signer reference); its public key is GET /api/v1/credentials/client-key"
-	}
-	if len(args) < 2 {
-		return ""
-	}
-	if why := tenantForm(args); why != "" {
-		return why
-	}
-	switch args[0] + " " + args[1] {
-	case "catalogue purge": // spec 0053 phase 5b-1: a build's id names it server-wide
-		if len(positionals(args[2:], catalogueValueFlags)) == 2 {
-			return "catalogue purge <tenant> <build-id> was removed (spec 0053 phase 5b-1): catalogue purge <build-id> " +
-				"[-drop-releases] (a build's id names it server-wide)"
-		}
-	case "catalogue withdraw": // spec 0053 phase 5b-1
-		return "catalogue withdraw was removed (spec 0053 phase 5b-1): catalogue take-back <source> <name> <version> -reason <text> " +
-			"(source tenant:<tenant> or upstream:<name>); catalogue lift <source> <name> <version> lifts it"
-	case "upstream revocations", "upstream revocation": // spec 0053 phase 5b-1 (the owner's)
-		return args[0] + " " + args[1] + " was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied; " +
-			"catalogue take-back <source> <name> <version> -reason <text> takes a version back, catalogue lift <source> <name> <version> lifts it"
-	case "release add":
-		return "release add was removed (spec 0053 phase 4d): catalogue add <tenant> <file> -name <name>, " +
-			"then release place <tenant>/<channel> -name <name> -source tenant:<tenant> -version <v>"
-	case "release promote":
-		return "release promote was removed (spec 0053 phase 4d): release place <tenant>/<channel> -name <name> -source <source> -version <v> " +
-			"(a holder of promote places what the channel's previous channel in the order serves)"
-	case "upstream hold", "publisher hold":
-		return args[0] + " hold was removed (spec 0053 phase 4d): channel hold <tenant>/<channel> <duration>, the one delay"
-	}
-	if args[0] == "publisher" { // spec 0053 phase 5a-3: a tenant publishes as itself, signing with its keys
-		return "publisher " + args[1] + " was removed (spec 0053 phase 5a): the tenant publishes as itself; its keys are " +
-			"tenant publisher-key add|list|remove <tenant>"
-	}
-	flag := func(name string) bool { // a flag only: an argument that starts with "-" (a value may be "early")
-		return slices.ContainsFunc(args[2:], func(f string) bool {
-			if !strings.HasPrefix(f, "-") {
-				return false
-			}
-			f = strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
-			return f == name || strings.HasPrefix(f, name+"=")
-		})
-	}
-	switch {
-	case args[0] == "release" && args[1] == "place" && flag("early"):
-		return "release place -early was removed (spec 0053 phase 4d): a placement by hand never waits for the channel's delay"
-	case args[0] == "upstream" && args[1] == "add" && flag("channel"):
-		return "upstream add -channel was removed (spec 0053 phase 4d): add the upstream, then channel follow <tenant>/<channel> upstream:<name>"
-	case args[0] == "upstream" && args[1] == "add" && flag("revocations"):
-		return "upstream add -revocations was removed (spec 0053 phase 5b-1): a remote's revocations are never read or applied"
-	case args[0] == "tenant" && args[1] == "publisher-key" && flag("purge-held"):
-		return "tenant publisher-key remove -purge-held was removed (spec 0053 phase 5b-1): -take-back-since <RFC 3339 time> takes back " +
-			"every version the key published since then"
-	case (args[0] == "tenant" && args[1] == "create" || args[0] == "blob" && (args[1] == "verify" || args[1] == "gc")) && flag("domain"):
-		return args[0] + " " + args[1] + " -domain was removed (spec 0053 phase 5a): one storage domain, default"
-	case args[0] == "tenant" && args[1] == "limits" && (flag("bytes") || flag("upstreams") || flag("publishers")):
-		return "tenant limits -bytes, -upstreams and -publishers were removed (spec 0053 phase 5a): -channels is the one limit; " +
-			"the server's catalogue.max_bytes bounds each source's backlog, limits.ceilings.upstreams the upstreams any tenant " +
-			"holds, and limits.ceilings.publisher_keys its publisher keys (publishers are gone: spec 0053 phase 5a-3)"
-	}
-	return ""
-}
-
 func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 	if len(args) < 1 {
 		return errUsage
-	}
-	if why := removedCommand(args); why != "" {
-		return fmt.Errorf("%w: %s", errUsage, why)
 	}
 	cmd, sub := args[0], ""
 	if len(args) > 1 {
@@ -1445,7 +1300,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		if err != nil {
 			return err
 		}
-		labels, err := a.svc.Attachments.Labels(ctx, sc, all)
+		labels, err := a.svc.Attachments.Labels(ctx, all)
 		if err != nil {
 			return err
 		}
@@ -1478,7 +1333,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		if err != nil {
 			return err
 		}
-		labels, err := a.svc.Attachments.Labels(ctx, sc, []store.Attachment{x})
+		labels, err := a.svc.Attachments.Labels(ctx, []store.Attachment{x})
 		if err != nil {
 			return err
 		}

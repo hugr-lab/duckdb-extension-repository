@@ -148,8 +148,7 @@ licenses:
 ```
 
 These settings are file-only. A key in `refuse_keys` is never accepted on import or relay and never
-served. `licenses.keys`, the trusted keys of earlier releases, is accepted and ignored with a warning
-at start; the next release refuses it.
+served.
 
 ## Licences in a tenant
 
@@ -161,8 +160,9 @@ licences, a key is live per (type, name, kid), and the licence routes and comman
 `-type` (`duckdb_extension` by default; an import stores the licence under that type, a relay under
 its upstream's).
 
-A licence's entry shows as `entry` in the API (`upstream:<name>`, `tenant:<tenant>`, or a removed
-source's `upstream-id:<id>`); `source` stays how it arrived (`import` or
+A licence's entry shows as `entry` in the API by [its form](api.md#a-sources-forms) (`upstream:<name>`,
+`tenant:<tenant>`, a removed upstream's `upstream-id:<id>`, a deleted tenant's `tenant:<name>`, as
+every answer and event names a source); `source` stays how it arrived (`import` or
 `upstream`), `upstream` names the relaying upstream, and `level` is `tenant` or `server`. A
 tenant's list shows its own rows and the server rows of its sources' entries, an entry's two side by
 side, its own first; a server row's ETag is `"s<N>"`, its own `"v<N>"`. A read of one entry

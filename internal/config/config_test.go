@@ -152,16 +152,20 @@ func TestRefused(t *testing.T) {
 	}
 }
 
-// Spec 0021: licensing is on by default; licenses.keys is accepted (and ignored, with a warning).
+// Spec 0021: licensing is on by default; spec 0053 phase 5c-1 (the coordinator's review):
+// licenses.keys, spec 0012's trusted keys, is an unknown key, refused as any is.
 func TestLicenses(t *testing.T) {
 	cfg, err := Load(write(t, base), nil)
 	if err != nil || !cfg.Licenses.On() || len(cfg.Licenses.Refused()) != 0 {
 		t.Fatalf("defaults: %+v %v", cfg.Licenses, err)
 	}
 	kid := "sha256:" + strings.Repeat("ab", 32)
-	cfg, err = Load(write(t, base+"licenses: { enabled: false, refuse_keys: [ '"+kid+"' ], keys: [ 'old' ] }\n"), nil)
-	if err != nil || cfg.Licenses.On() || !cfg.Licenses.Refused()[kid] || len(cfg.Licenses.Keys) != 1 {
+	cfg, err = Load(write(t, base+"licenses: { enabled: false, refuse_keys: [ '"+kid+"' ] }\n"), nil)
+	if err != nil || cfg.Licenses.On() || !cfg.Licenses.Refused()[kid] {
 		t.Fatalf("set: %+v %v", cfg.Licenses, err)
+	}
+	if _, err := Load(write(t, base+"licenses: { keys: [ 'old' ] }\n"), nil); err == nil || !strings.Contains(err.Error(), "field keys not found") {
+		t.Fatalf("licenses.keys: %v", err)
 	}
 }
 

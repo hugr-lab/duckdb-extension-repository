@@ -45,15 +45,18 @@ const decision = (d: Partial<Decision>): Decision => ({ id: 'd1', kind: 'skip', 
 
 // prod: acl manual with 0.4.0 waiting, geo auto waiting for prod's delay, h3 from another source;
 // nightly follows ci; a failed placement of maps; the catalogue: acl, geo (taken by prod only), maps
-// (taken nowhere), a removed source's entry
+// (taken nowhere), a removed upstream's entry and a deleted tenant's (spec 0053 phase 5c-1: named
+// upstream-id:<id> and tenant:<name>, the sources list telling the latter removed)
 function reads(decisions: Decision[] = []): HomeReads {
   return {
     entries: [
       entry('upstream:ci', 'acl', { rules: { prod: 'manual', nightly: 'follow' } }),
       entry('upstream:ci', 'geo', { rules: { prod: 'auto' } }),
       entry('tenant:acme', 'maps'),
-      entry('upstream:(removed)', 'old'),
+      entry('upstream-id:u1', 'old'),
+      entry('tenant:gone', 'older'),
     ],
+    sources: [{ source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }],
     channels: [
       channel('nightly', {
         follows: [{ source: 'upstream:ci', set_by: 'x', set_at: '' }],
@@ -99,7 +102,7 @@ describe('the queue', () => {
 
   it('gathers what waits: manual rules, holds ending within a day, names in no channel, failures', () => {
     // nightly follows ci: its acl rule acts as auto; acl is taken by every channel; the removed
-    // source's entry is left out
+    // sources' entries are left out
     expect(keys(reads())).toEqual([
       'manual prod acl',
       'holds prod geo', // the rule's waits_until (prod's delay), within a day
@@ -214,7 +217,8 @@ function api(r: HomeReads, deleted = 204) {
     // by its own and those its channels rule or follow); phase 5b-6: an upstream is the server's
     if (c.path === '/catalogue/sources') {
       return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
-        { source: 'upstream:ci', kind: 'upstream', name: 'ci' }, { source: 'upstream:community', kind: 'upstream', name: 'community' }] })
+        { source: 'upstream:ci', kind: 'upstream', name: 'ci' }, { source: 'upstream:community', kind: 'upstream', name: 'community' },
+        { source: 'upstream-id:u1', kind: 'upstream', name: 'mirror', removed: true }, { source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }] })
     }
     if (c.path === '/catalogue') return json({ entries: r.entries })
     if (c.path === '/licenses') return json({ licenses: [] })
@@ -240,19 +244,37 @@ function home(ui: React.ReactNode) {
 }
 
 describe('the pages', () => {
-  // spec 0053 phase 5b-5 (the coordinator's review; until 5c): the home reads the catalogue of the
-  // tenant's own sources and those its channels rule or follow, not of every source
+  // spec 0053 phase 5b-5 (the coordinator's review): the home reads the catalogue of the tenant's own
+  // sources and those its channels rule or follow, not of every source, nor (phase 5c-1) a removed one
+  // a rule still names: by its form, or by the sources list
   it('reads the catalogue by the sources the tenant has to do with', async () => {
     expect(homeSources(['tenant:acme', 'upstream:ci'], [
-      { sources: [{ name: 'a', source: 'tenant:beta', mode: 'manual', available: {} }, { name: 'b', source: 'upstream:(removed)', mode: 'manual', available: {} },
-        { name: 'c', available: {} }], follows: [{ source: 'tenant:gamma', set_by: 'x', set_at: '' }] },
+      { sources: [{ name: 'a', source: 'tenant:beta', mode: 'manual', available: {} }, { name: 'b', source: 'upstream-id:u1', mode: 'manual', available: {} },
+        { name: 'c', available: {} }, { name: 'e', source: 'tenant:gone', mode: 'manual', available: {} }],
+      follows: [{ source: 'tenant:gamma', set_by: 'x', set_at: '' }] },
       { sources: [{ name: 'd', source: 'upstream:ci', mode: 'auto', available: {} }], follows: [] },
-    ] as Pick<ChannelReads, 'sources' | 'follows'>[])).toEqual(['tenant:acme', 'tenant:beta', 'tenant:gamma', 'upstream:ci'])
+    ] as Pick<ChannelReads, 'sources' | 'follows'>[], [{ source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }]))
+      .toEqual(['tenant:acme', 'tenant:beta', 'tenant:gamma', 'upstream:ci'])
     const calls = api(reads())
     home(<Catalogue />)
     await screen.findByRole('link', { name: 'acl' })
     const read = calls.find((c) => c.method === 'GET' && c.path === '/catalogue')!
     expect(new URLSearchParams(read.search).getAll('source')).toEqual(['tenant:acme', 'upstream:ci', 'upstream:community'])
+  })
+
+  // spec 0053 phase 5c-1: a removed source's entry has a page; its source is shown by its name, said
+  // removed, and offers no rule
+  it("names a removed source's entry by its name, with a page", async () => {
+    api(reads())
+    home(<Catalogue />)
+    for (const [name, shown] of [['old', 'mirror (removed)'], ['older', 'gone (removed)']]) {
+      const row = (await screen.findByRole('link', { name })).closest('tr')!
+      expect(within(row).getByText(shown)).toBeTruthy()
+      expect(within(row).queryByRole('button', { name: /rule/i })).toBeNull()
+    }
+    expect(within((await screen.findByRole('link', { name: 'maps' })).closest('tr')!).getAllByRole('button', { name: /rule/i }).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/listed without a page/)).toBeNull()
+    expect(screen.getByRole('option', { name: 'gone (removed)' }).getAttribute('value')).toBe('tenant:gone')
   })
 
   it("draws the matrix: a column per signed channel, its follows and hold, each entry's cells", async () => {
@@ -389,6 +411,73 @@ describe('the pages', () => {
       </MemoryRouter>)
     expect(await screen.findByText(/the sources could not be read/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Edit…' })).toBeNull()
+  })
+
+  // spec 0053 phase 5c-1 (the coordinator's review): an entry page's actions a removed source does not
+  // take wait for the sources list: while it is unknown (here, its read failed) no Place… and no
+  // licence panel; once read, the tenant's own source's are offered, and a tenant administrator's
+  // purge goes to the tenant's route
+  function entryPage(failSources: boolean, verbs: string[], source = 'tenant:acme', server = false) {
+    const r = reads()
+    r.entries = [entry(source, 'maps')]
+    api(r)
+    const inner = globalThis.fetch
+    const deletes: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const path = new URL(input).pathname
+      if (init?.method === 'DELETE') {
+        deletes.push(path)
+        return new Response(null, { status: 204 })
+      }
+      if (failSources && path.endsWith('/catalogue/sources')) return json({ status: 500, title: 'Internal Server Error', detail: 'the sources could not be read' }, 500)
+      if (path.endsWith(`/catalogue/${source}/extensions/maps`)) {
+        return json({ versions: [{ version: '1.0', builds: [{ id: 'b1', platform: 'linux_amd64', slot: 'v2.0.0', abi: 'CPP', body_hash: 'h',
+          visibility: 'public', origin: 'publish', checked: true, created_at: '2026-12-01T00:00:00Z', placed: [], state: 'available' }] }] })
+      }
+      return inner(input, init)
+    }))
+    // the server's view of a tenant reads with the server scope's client (prefix /)
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: server ? '/' : '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter initialEntries={['/t/acme/catalogue/maps']}>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(server, [{ principal: 'p', verbs }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <HomeProvider>
+            <Routes><Route path="/t/acme/catalogue/:name" element={<CatalogueNamePage />} /></Routes>
+          </HomeProvider>
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    return deletes
+  }
+
+  it('offers no Place… and no licence panel while the sources list is unknown', async () => {
+    entryPage(true, ['admin', 'promote'])
+    expect(await screen.findByText(/the sources could not be read/)).toBeTruthy()
+    await screen.findByRole('group', { name: '1.0 actions' })
+    expect(screen.queryByRole('button', { name: 'Place…' })).toBeNull()
+    expect(screen.queryByText(/No licence in this entry|Licence keys its builds declare|declare no licence key/)).toBeNull()
+  })
+
+  it("offers Place… and the licence panel once the sources list is read; a tenant administrator's purge goes to the tenant's route", async () => {
+    const deletes = entryPage(false, ['admin', 'promote'])
+    expect(await within(await screen.findByRole('group', { name: '1.0 actions' })).findByRole('button', { name: 'Place…' })).toBeTruthy()
+    expect(await screen.findByText('No licence in this entry.')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Purge…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Purge' }))
+    await waitFor(() => expect(deletes).toEqual(['/api/v1/tenants/acme/catalogue/builds/b1']))
+  })
+
+  // the coordinator's post-PR review: a deleted tenant's build (tenant:<name>, removed by the sources
+  // list) purged by a server administrator on the server's route; placed nowhere
+  it("lets a server administrator purge a deleted tenant's build on the server's route", async () => {
+    const deletes = entryPage(false, ['admin', 'promote'], 'tenant:gone', true)
+    expect(await screen.findByRole('heading', { name: 'gone (removed)' })).toBeTruthy()
+    const group = await screen.findByRole('group', { name: '1.0 actions' })
+    expect(within(group).queryByRole('button', { name: 'Place…' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Purge…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/kista admin catalogue take-back tenant:gone maps 1\.0/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Purge' }))
+    await waitFor(() => expect(deletes).toEqual(['/api/v1/catalogue/builds/b1']))
   })
 
   it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {

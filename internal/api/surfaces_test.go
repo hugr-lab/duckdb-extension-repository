@@ -339,7 +339,7 @@ func TestPassthroughRoute(t *testing.T) {
 }
 
 // Spec 0053 phase 4c: the cells filter takes the outcomes a cell records (and not_asked); one no
-// cell records any more is refused, naming them.
+// cell records any more is refused, naming them (phase 5c-1: blocked among them).
 func TestCellsOutcomeFilter(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["server admin"]
@@ -347,14 +347,14 @@ func TestCellsOutcomeFilter(t *testing.T) {
 	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}
-	for _, o := range []string{"", "landed", "unchanged", "conflict", "missing", "rejected", "blocked", "failed", "not_asked"} {
+	for _, o := range []string{"", "landed", "unchanged", "conflict", "missing", "rejected", "failed", "taken_back", "not_asked"} {
 		if r := m.call(t, "GET", U+"/core/cells?outcome="+o, ta, ""); r.status != 200 {
 			t.Errorf("outcome %q: %d %s", o, r.status, r.body)
 		}
 	}
-	for _, o := range []string{"released", "yanked", "retired", "held", "shadowed", "other_source", "would_land", "LANDED"} {
+	for _, o := range []string{"blocked", "released", "yanked", "retired", "held", "shadowed", "other_source", "would_land", "LANDED"} {
 		r := m.call(t, "GET", U+"/core/cells?outcome="+o, ta, "")
-		if r.status != 400 || !strings.Contains(r.json(t)["detail"].(string), "landed, unchanged") {
+		if d := r.json(t)["detail"].(string); r.status != 400 || !strings.Contains(d, "landed, unchanged") || strings.Contains(d, "blocked") {
 			t.Errorf("outcome %q: %d %s", o, r.status, r.body)
 		}
 	}

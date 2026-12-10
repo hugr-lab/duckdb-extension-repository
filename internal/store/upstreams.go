@@ -40,7 +40,6 @@ const (
 	CellConflict  = "conflict"
 	CellMissing   = "missing"
 	CellRejected  = "rejected"
-	CellBlocked   = "blocked"
 	CellFailed    = "failed" // the fetch failed (network, size, rate): retried by the next run
 	// CellTakenBack is a body the intake refused because its version or the body is taken back from
 	// the source (spec 0053 phase 5b-1): recorded with its ETag, so the next run asks conditionally

@@ -7,11 +7,12 @@ import { useHome } from '../lib/home'
 import { ApiError, type Client, seg } from '../lib/http'
 import { type IndexRelease, type OrderEdge, type PurgedRelease, type StageWait, cellWaits, chainsOf, orderBody, previousOf, slotOf, stageWait } from '../lib/order'
 import { type ChannelReads, type Decision, type HomeReads, actsManual, followMode } from '../lib/queue'
-import { SourceLicence, modeWords, removedSource } from './Catalogue'
+import { SourceLicence, modeWords } from './Catalogue'
 import { type Promoting, PromoteDialog, promote } from './Promote'
 import { Reports } from './Reports'
 import { followWords, holdWords } from './Sources'
 import { type ChannelRetention, type InForce, retentionWords } from '../lib/retention'
+import { isRemoved } from '../lib/sources'
 
 // The pipeline (spec 0043, the owner's mockup Catalogue-Pipeline): the channels' order drawn as
 // stages, each with what it follows, its rules by mode, its DuckDB versions, hold and retention (spec
@@ -67,7 +68,7 @@ export async function readPipeline(client: Client, api: string, reads: HomeReads
     if (!p || !s) return
     await Promise.all(s.sources.map(async (r) => {
       const pr = p.sources.find((x) => x.name === r.name)
-      if (!r.source || removedSource(r.source) || pr?.source !== r.source || !pr.current) return
+      if (!r.source || isRemoved(r.source, reads.sources) || pr?.source !== r.source || !pr.current) return
       const [prev, here] = await Promise.all([rows(from, r.name), rows(stage, r.name)])
       const cells = cellWaits(prev.releases, here.releases, versions.get(stage) ?? [], here.purged)
       if (cells.length > 0) waits.set(waitKey(stage, r.name), { from, source: r.source, cells, prev: prev.releases })

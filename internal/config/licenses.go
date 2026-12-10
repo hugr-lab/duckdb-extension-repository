@@ -15,9 +15,6 @@ type Licenses struct {
 	// RefuseKeys are key ids ("sha256:<hex>") that count nowhere: a leaked key while builds that
 	// declare it are still live.
 	RefuseKeys []string `yaml:"refuse_keys"`
-	// Keys is spec 0012's trusted keys, replaced by the keys in the builds (spec 0021): accepted and
-	// ignored, with a warning at start.
-	Keys []string `yaml:"keys"`
 	// Refresh is the time between an upstream's licence relay runs (default 6h, within 1h..24h).
 	Refresh time.Duration `yaml:"refresh"`
 }

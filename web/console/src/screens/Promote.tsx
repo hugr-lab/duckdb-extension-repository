@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { Button, Confirm, ErrorBox, Field, Mono, Note } from '../components/ui'
 import { useLoad, useTenant } from '../lib/context'
+import { useHome } from '../lib/home'
 import { useAction } from '../lib/action'
 import { ApiError, type Client, seg } from '../lib/http'
 import { type OrderEdge, previousOf } from '../lib/order'
+import { isRemoved } from '../lib/sources'
 import type { Release } from './types'
 
 // Promote… (spec 0053 phase 4d: a placement by hand, the promotion route gone): placing, in another
@@ -56,12 +58,6 @@ export function liveVersions(rs: Pick<Release, 'version'>[]) {
 }
 
 type Served = Pick<Release, 'version' | 'source'> & { selected?: boolean }
-
-/** Whether a source is a removed one, as the API labels it ("upstream:(removed)"): nothing names it,
- * so no one places its releases elsewhere (spec 0053 phase 4d). */
-export function removedSource(source?: string) {
-  return !!source && source.endsWith('(removed)')
-}
 
 /** The source a version of ext is placed from: the one this channel serves it from, as its newest
  * live release of the version selected by the channel's rule says, else its newest release of the
@@ -129,15 +125,20 @@ function Promote({ channel, ext }: { channel: string; ext: string }) {
   const targets = promoteTargets(all, channel, here?.package_type, (c) => perms.mayPromote(c, ext), (c) => perms.channelAdmin(c),
     chans.data?.order ?? null)
   // a removed source's releases (a rule that replaced it serves them until its source places) are
-  // promoted by no one: their source cannot be named
-  const placeable = (active.data ?? []).filter((r) => !removedSource(r.source))
+  // promoted by no one: a removed source brings no new release (spec 0053 phase 5b-5); told by its
+  // form, or by the sources list where the caller reads it (lib/sources, isRemoved), and nothing is
+  // offered while that list is unknown (being read, or failed: the coordinator's post-PR review); a
+  // caller who reads no home leaves it to the API
+  const home = useHome()
+  const srcs = home ? home.reads?.sources : null
+  const placeable = (active.data ?? []).filter((r) => !r.source || isRemoved(r.source, srcs) === false)
   const versions = liveVersions(placeable)
   const [open, setOpen] = useState(false)
   const [p, setP] = useState<Promoting>({ target: '', version: '', source: '', narrow: false, notCurrent: false })
   const [done, setDone] = useState('')
   const { busy, failure, act } = useAction('The promotion')
   if (chans.error || active.error) return <ErrorBox error={chans.error ?? active.error} />
-  if (here?.kind !== 'signed' || targets.length === 0 || (active.data ?? []).length === 0) return null
+  if (here?.kind !== 'signed' || targets.length === 0 || (active.data ?? []).length === 0 || srcs === undefined) return null
   if (versions.length === 0) {
     return (
       <Button disabled title="this channel serves a removed source's releases of it: they are promoted from nowhere; promote once the rule's source has placed its own">

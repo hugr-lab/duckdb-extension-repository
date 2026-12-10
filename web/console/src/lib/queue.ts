@@ -1,9 +1,10 @@
 // The catalogue as the tenant's home and the decision queue (spec 0041), computed in the console from
 // reads a tenant administrator has: the catalogue, each signed channel's rules, follows and hold, and
 // the decisions kept in kista. Nothing here is the server's: the queue is what the console shows.
-import { compareVersions, removedSource, type CatalogueEntry } from '../screens/Catalogue'
+import { compareVersions, type CatalogueEntry } from '../screens/Catalogue'
 import type { FollowRow, SourceRow } from '../screens/Sources'
 import type { OrderEdge } from './order'
+import { type CatalogueSource, isRemoved } from './sources'
 
 /** A decision as the API answers it: a skip of a channel's waiting version, or the tenant's dismissal
  * keyed to its situation (the channels taking a name). */
@@ -38,6 +39,9 @@ export interface HomeReads {
   order: OrderEdge[]
   /** the tenant's own sources' labels (spec 0053 phase 5b-5: lib/sources, ownSources) */
   own?: string[]
+  /** the sources the tenant reads (GET …/catalogue/sources): which are removed, and their names
+   * (spec 0053 phase 5c-1: lib/sources, isRemoved and sourceName) */
+  sources?: CatalogueSource[]
 }
 
 /** The mode a channel's follow of a source has (spec 0053: auto or manual; a follow answered without
@@ -128,7 +132,7 @@ export function queue(reads: HomeReads, now = Date.now()): Item[] {
   }
   for (const c of channels) {
     for (const r of c.sources) {
-      if (!r.source || removedSource(r.source)) continue
+      if (!r.source || isRemoved(r.source, reads.sources)) continue
       if (r.waiting && actsManual(c, r) && !skipped(ds, c.name, r.source, r.name, r.waiting)) {
         out.push({ group: 'manual', channel: c.name, source: r.source, name: r.name, waiting: r.waiting, current: r.current, mode: r.mode })
       }
@@ -137,7 +141,7 @@ export function queue(reads: HomeReads, now = Date.now()): Item[] {
     }
   }
   for (const e of entries) {
-    if (removedSource(e.source)) continue
+    if (isRemoved(e.source, reads.sources)) continue
     const t = taking(e)
     if (channels.some((c) => !(c.name in e.rules)) && !dismissed(ds, e.source, e.name, t)) {
       out.push({ group: 'nochannel', source: e.source, name: e.name, taking: t })

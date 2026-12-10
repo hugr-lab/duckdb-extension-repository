@@ -40,7 +40,7 @@ const row = (id: string, version: string, platform: string, reason: string, by =
 
 // tenant:acme's maps: 1.2 available, 1.1 taken back by the tenant, 1.0 by the server; upstream:ci's
 // maps 0.9 taken back. The tenant's own take-backs come in two pages.
-function api() {
+function api(channels: { name: string; kind: string }[] = []) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
@@ -55,9 +55,10 @@ function api() {
       return json({ entries: [
         { source: 'tenant:acme', name: 'maps', versions: ['1.2', '1.1', '1.0'], rules: {}, withdrawn: ['1.1', '1.0'] },
         { source: 'upstream:ci', name: 'maps', versions: ['0.9'], rules: {}, withdrawn: ['0.9'] },
+        { source: 'upstream-id:u1', name: 'maps', versions: ['0.8'], rules: {} },
       ] })
     }
-    if (c.path === '/channels') return json({ channels: [] })
+    if (c.path === '/channels') return json({ channels })
     if (c.path === '/catalogue/tenant:acme/extensions/maps') {
       return json({ source: 'tenant:acme', name: 'maps', versions: [
         { version: '1.2', builds: [build('b12')] },
@@ -66,6 +67,8 @@ function api() {
       ] })
     }
     if (c.path === '/catalogue/upstream:ci/extensions/maps') return json({ source: 'upstream:ci', name: 'maps', versions: [{ version: '0.9', builds: [build('b09', 'its key leaked')] }] })
+    // spec 0053 phase 5c-1: a removed upstream's entry, named by its id, has a page
+    if (c.path === '/catalogue/upstream-id:u1/extensions/maps') return json({ source: 'upstream-id:u1', name: 'maps', versions: [{ version: '0.8', builds: [build('b08')] }] })
     if (c.path === '/catalogue/take-backs') {
       return new URLSearchParams(c.search).get('cursor') === 'p2'
         ? json({ take_backs: [row('r3', '1.0', '', 'a court order', 'server'), row('r4', '1.0', 'linux_amd64', 'a court order', 'server')] })
@@ -78,7 +81,8 @@ function api() {
 }
 
 function page(perms: Perms) {
-  const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+  // the server's view of a tenant reads with the server scope's client (spec 0015: its prefix /)
+  const client = new Client({ base: 'https://k.example/api/v1', prefix: perms.server ? '/' : '/tenants/', getToken: async () => 'tok' })
   render(
     <MemoryRouter initialEntries={['/t/acme/catalogue/maps']}>
       <TenantContext.Provider value={{ client, tenant: 'acme', perms, api: '/tenants/acme', base: '/t/acme' }}>
@@ -147,6 +151,25 @@ describe("a tenant's take-backs", () => {
     await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/catalogue/extensions/maps/versions/1.2/take-back',
       search: '', body: { reason: 'CVE-2026-0002' } }))
     expect(calls.some((c) => c.method === 'DELETE' || c.path.endsWith('/withdraw'))).toBe(false)
+  })
+
+  // spec 0053 phase 5c-1 (the coordinator's review): a server administrator purges a removed source's
+  // build (a deleted tenant's, a removed upstream's) on the server's route, from the server's view of a
+  // tenant; a live source's build of another is not offered; a removed source's versions are placed
+  // nowhere, a live one's are
+  it("lets a server administrator purge a removed source's build, on the server's route", async () => {
+    const calls = api([{ name: 'prod', kind: 'signed' }])
+    page(new Perms(true, []))
+    expect(within(await group('tenant:acme 1.2 actions')).getByRole('button', { name: 'Place…' })).toBeTruthy()
+    const removed = (await group('upstream-id:u1 0.8 actions')).closest('section') as HTMLElement
+    expect(within(removed).queryByRole('button', { name: 'Place…' })).toBeNull()
+    const live = (await group('upstream:ci 0.9 actions')).closest('section') as HTMLElement
+    expect(within(live).queryByRole('button', { name: 'Purge…' })).toBeNull()
+    fireEvent.click(within(removed).getByRole('button', { name: 'Purge…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/kista admin catalogue purge b08 -drop-releases/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Purge' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/api/v1/catalogue/builds/b08' }))
   })
 
   it("offers an extension's administrator nothing, and reads no take-backs for it", async () => {

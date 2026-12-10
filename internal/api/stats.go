@@ -275,7 +275,7 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 		}
 		return ""
 	}
-	var labels map[string]string // spec 0036 phase 2: a source as answers name it
+	var labels map[string]store.SourceName // spec 0036 phase 2: a source as answers name it
 	if has("source") {
 		sources := make([]string, 0, len(rows))
 		for _, row := range rows {

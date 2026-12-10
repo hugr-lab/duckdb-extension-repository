@@ -135,9 +135,16 @@ func TestReportRoutes(t *testing.T) {
 	if got := ids(S, sa, "kind=report&head=true"); len(got) != 1 || got[0] != second {
 		t.Fatalf("the server's head: %v", got)
 	}
-	for _, q := range []string{"head=maybe", "source=upstream:nope", "source=elsewhere", "kind=nope", "version=" + strings.Repeat("9", 201)} {
+	for _, q := range []string{"head=maybe", "kind=nope", "version=" + strings.Repeat("9", 201)} {
 		if r := m.call(t, "GET", T+"/extensions/tresor/attachments?"+q, tom, ""); r.status != 400 {
 			t.Errorf("?%s: %d", q, r.status)
+		}
+	}
+	// spec 0053 phase 5c-1 (the coordinator's review): a source that names none the caller reads names
+	// no document, as the catalogue's ?source= does: an empty list, never an oracle of a name
+	for _, q := range []string{"source=upstream:nope", "source=elsewhere"} {
+		if got := ids(T, tom, q); len(got) != 0 {
+			t.Errorf("?%s: %v", q, got)
 		}
 	}
 	// a caller who cannot read documents gets none of it

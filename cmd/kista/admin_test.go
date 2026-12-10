@@ -217,24 +217,7 @@ func TestAdminCLI(t *testing.T) {
 	if err := os.WriteFile(junk, append(junkBody, make([]byte, extfile.SignatureSize)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// the removed commands and flags name their replacements (spec 0053 phase 4d)
-	for args, want := range map[string]string{
-		"release add acme/prod x -name tresor":                   "catalogue add",
-		"release promote acme/prod -name tresor":                 "release place",
-		"upstream hold acme core 2d":                             "channel hold",
-		"publisher hold acme ci 2d":                              "channel hold",
-		"publisher add acme ci":                                  "tenant publisher-key",
-		"publisher key add acme ci ci.pub":                       "tenant publisher-key",
-		"publisher list acme":                                    "tenant publisher-key",
-		"release place acme/prod -name tresor -early":            "never waits",
-		"upstream add acme core -kind duckdb-core -channel prod": "channel follow",
-	} {
-		var out, errw bytes.Buffer
-		if code := admin(append([]string{"-config", cfg}, strings.Fields(args)...), nil, &out, &errw); code != 2 ||
-			!strings.Contains(strings.SplitN(errw.String(), "usage: kista admin", 2)[0], want) {
-			t.Fatalf("%s: %d %q", args, code, errw.String())
-		}
-	}
+	// the removed commands and flags are usage errors (spec 0053 phase 5c-1: TestRemovedCommandsUsage)
 	run(2, "release", "add", "acme/prod", file, "-name", "tresor")                                      // removed: catalogue add, then release place
 	run(2, "release", "promote", "acme/prod", "-name", "tresor", "-from", "staging", "-version", "1.0") // removed: release place
 	run(1, "catalogue", "add", "acme", junk, "-name", "tresor")                                         // not a binary: spec 0008's checks refuse it
@@ -359,7 +342,7 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "two\nlines")
 	run(2, "catalogue", "add", "acme", file) // no -name
 	// spec 0053 phase 5b-1: the server's purge, a build's id naming it server-wide (the tenant's form is
-	// gone: TestRemovedCommandValues)
+	// a usage error)
 	run(1, "catalogue", "purge", "nothere")
 	run(2, "catalogue", "purge", "acme", bid)
 	run(2, "catalogue", "purge", bid, "-reason", "x")
@@ -422,12 +405,10 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "attachment", "unfeedable", "acme", "tresor", aid)
 	run(2, "attestation-key", "list", "acme")
 	run(2, "feed", "list", "acme")
-	// spec 0053 phase 5b-4: the client key is the server's setting; the command is gone, naming it
+	// spec 0053 phase 5b-4: the client key is the server's setting; the command is gone (an unknown one)
 	for _, args := range [][]string{{"client-key", "add", "acme", "file:client.pem"}, {"client-key", "list", "acme"},
 		{"client-key", "retire", "acme", "x"}, {"client-key"}} {
-		if got := runErr(2, args...); !strings.Contains(got, "upstreams.client_key") {
-			t.Errorf("%v: %q", args, got)
-		}
+		runErr(2, args...)
 	}
 	run(0, "attachment", "remove", "acme", "tresor", aid)
 	run(1, "attachment", "show", "acme", "tresor", aid)
@@ -468,11 +449,8 @@ func TestAdminCLI(t *testing.T) {
 	run(0, "block", "remove", "acme", f.Hash.String())
 	run(1, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0") // unblocked: the purged slot refuses it
 	// upstreams (spec 0009; spec 0053 phase 4d: made without a channel, which follows it; phase 5b-6:
-	// the server's, the commands naming no tenant: the tenant's form exits 2, naming the new one)
-	if got := runErr(2, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "json"); !strings.Contains(got,
-		"upstream add takes no tenant (spec 0053 phase 5b-6") {
-		t.Fatalf("upstream add with a tenant: %q", got)
-	}
+	// the server's, the commands naming no tenant: the tenant's form is a usage error)
+	runErr(2, "upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "json")
 	run(2, "upstream", "add", "core", "-kind", "duckdb-core", "-channel", "staging", "-platforms", "linux_amd64",
 		"-extensions", "json,parquet") // -channel removed: channel follow
 	run(0, "upstream", "add", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64,osx_arm64", "-extensions", "json,parquet")
@@ -502,9 +480,7 @@ func TestAdminCLI(t *testing.T) {
 	run(1, "upstream", "cells", "nope")                           // an unknown upstream fails, before any table
 	for _, args := range [][]string{{"upstream", "cells", "acme", "core"}, {"upstream", "show", "acme", "core"}, {"upstream", "list", "acme"},
 		{"upstream", "extension", "add", "acme", "core", "httpfs"}, {"upstream", "fetch", "acme", "core", "lazy"}} {
-		if got := runErr(2, args...); !strings.Contains(got, "takes no tenant") {
-			t.Fatalf("%v: %q", args, got)
-		}
+		runErr(2, args...)
 	}
 	run(2, "upstream", "hold", "acme", "core", "2d") // removed: the channel's hold (spec 0053 phase 4d)
 	// the server's credentials (spec 0053 phase 5b-4): the file's entries, then the rows, each with the
@@ -676,7 +652,7 @@ func TestAdminCLI(t *testing.T) {
 	// a key removed with -take-back-since takes back what it published since then (spec 0053 phase
 	// 5b-1); -purge-held is gone, naming it
 	run(2, "tenant", "publisher-key", "list", "acme", "-take-back-since", "2026-12-01T00:00:00Z")
-	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held") // its message: TestRemovedCommandValues
+	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-purge-held") // an unknown flag
 	run(2, "tenant", "publisher-key", "remove", "acme", keyID, "-take-back-since", "yesterday")
 	if got := run(0, "tenant", "publisher-key", "remove", "acme", keyID, "-take-back-since", "2026-12-01T00:00:00Z"); !strings.Contains(got, "TYPE") ||
 		strings.Contains(got, "duckdb_extension") {
@@ -1002,104 +978,46 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5b-6: upstreams and bundles are the server's: each upstream and bundle command
-// given the tenant it took before (one positional more than its form, a flag's value no positional)
-// is a usage error naming its form; the server's form is no removed command; bundle import's
-// -any-tenant is gone.
-func TestTenantFormRemoved(t *testing.T) {
-	for _, c := range []struct{ old, now []string }{
-		{[]string{"upstream", "add", "acme", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
-			[]string{"upstream", "add", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64"}},
-		{[]string{"upstream", "list", "acme"}, []string{"upstream", "list"}},
-		{[]string{"upstream", "show", "acme", "core"}, []string{"upstream", "show", "core"}},
-		{[]string{"upstream", "remove", "acme", "core"}, []string{"upstream", "remove", "core"}},
-		{[]string{"upstream", "pause", "acme", "core"}, []string{"upstream", "pause", "core"}},
-		{[]string{"upstream", "public", "acme", "core"}, []string{"upstream", "public", "core"}},
-		{[]string{"upstream", "sync", "acme", "core", "-dry-run"}, []string{"upstream", "sync", "core", "-dry-run"}},
-		{[]string{"upstream", "cells", "acme", "core", "-outcome", "landed"}, []string{"upstream", "cells", "core", "-outcome", "landed"}},
-		{[]string{"upstream", "licenses", "acme", "core", "-sync"}, []string{"upstream", "licenses", "core", "-sync"}},
-		{[]string{"upstream", "names", "acme", "core"}, []string{"upstream", "names", "core"}},
-		{[]string{"upstream", "credential", "acme", "core", "-"}, []string{"upstream", "credential", "core", "-"}},
-		{[]string{"upstream", "fetch", "acme", "core", "lazy"}, []string{"upstream", "fetch", "core", "lazy"}},
-		{[]string{"upstream", "duckdb-versions", "acme", "core", "v2.0.0"}, []string{"upstream", "duckdb-versions", "core", "v2.0.0"}},
-		{[]string{"upstream", "extension", "add", "acme", "core", "json", "-versions", "1.0"}, []string{"upstream", "extension", "add", "core", "json", "-versions", "1.0"}},
-		{[]string{"upstream", "platform", "remove", "acme", "core", "osx_arm64"}, []string{"upstream", "platform", "remove", "core", "osx_arm64"}},
-		{[]string{"upstream", "key", "add", "acme", "r", "sha256:x"}, []string{"upstream", "key", "add", "r", "sha256:x"}},
-		{[]string{"bundle", "plan", "acme", "-o", "p.json"}, []string{"bundle", "plan", "-o", "p.json"}},
-		{[]string{"bundle", "import", "acme", "b.kbundle", "-upstream", "air"}, []string{"bundle", "import", "b.kbundle", "-upstream", "air"}},
-		{[]string{"bundle", "export", "acme", "-plan", "p.json", "-unsigned", "-o", "o"}, []string{"bundle", "export", "-plan", "p.json", "-unsigned", "-o", "o"}},
-		{[]string{"bundle", "list", "acme", "-limit", "5"}, []string{"bundle", "list", "-limit", "5"}},
-		{[]string{"bundle", "show", "acme", "id"}, []string{"bundle", "show", "id"}},
-		{[]string{"bundle", "reset", "acme", "air"}, []string{"bundle", "reset", "air"}},
-	} {
-		if why := removedCommand(c.old); !strings.Contains(why, c.old[0]+" "+c.old[1]+" takes no tenant (spec 0053 phase 5b-6") {
-			t.Errorf("%v: %q", c.old, why)
-		}
-		if why := removedCommand(c.now); why != "" {
-			t.Errorf("%v refused as removed: %s", c.now, why)
-		}
+// Spec 0053 phase 5c-1 (P31): what kista says names no history: a removed command, a removed flag or
+// a command's removed form (the tenant an upstream or bundle command took) is an unknown one, a usage
+// error (exit 2) naming nothing that was.
+func TestRemovedCommandsUsage(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "kista.yaml")
+	if err := os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
+		"serve: { multi_tenant: true }\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"bundle", "import", "b.kbundle", "-any-tenant"}, {"bundle", "import", "acme", "b.kbundle", "--any-tenant"}} {
-		if why := removedCommand(args); !strings.Contains(why, "-any-tenant was removed") {
-			t.Errorf("%v: %q", args, why)
+	run := func(want int, args ...string) string {
+		t.Helper()
+		var out, errw bytes.Buffer
+		if code := admin(append([]string{"-config", cfg}, args...), nil, &out, &errw); code != want {
+			t.Fatalf("%v: exit %d, want %d\n%s%s", args, code, want, out.String(), errw.String())
 		}
+		return out.String() + errw.String()
 	}
-	// upstream credentials takes no argument, as before
-	if why := removedCommand([]string{"upstream", "credentials"}); why != "" {
-		t.Errorf("upstream credentials: %q", why)
-	}
-}
-
-// Spec 0053 phase 4d (post-PR review): a removed flag is an argument that starts with "-"; a value
-// named like one is no flag.
-func TestRemovedCommandValues(t *testing.T) {
+	run(0, "migrate")
+	run(0, "tenant", "create", "acme")
 	for _, args := range [][]string{
-		{"release", "place", "acme/prod", "-name", "early", "-source", "tenant:acme", "-version", "1.0"},
-		{"upstream", "add", "channel", "-kind", "duckdb-core", "-platforms", "linux_amd64"},
-		{"catalogue", "purge", "b"}, {"catalogue", "purge", "b", "-drop-releases"}, // spec 0053 phase 5b-1: the server's form
-		// a flag's value is no argument (the purge's usage error is the command's own)
-		{"catalogue", "purge", "b", "-type", "duckdb_extension"}, {"catalogue", "purge", "-type", "duckdb_extension", "b"},
-		{"catalogue", "purge", "b", "--type=duckdb_extension", "-drop-releases"},
+		{"publisher"}, {"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"client-key", "list"},
+		{"release", "add", "acme/prod", "x.duckdb_extension"}, {"release", "promote", "acme/prod", "-name", "x"},
+		{"release", "place", "acme/prod", "-name", "x", "-source", "tenant:acme", "-version", "1.0", "--early"},
+		{"upstream", "hold", "core", "2d"}, {"publisher", "hold", "acme", "ci", "2d"},
+		{"upstream", "add", "x", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-channel=prod"},
+		{"upstream", "add", "x", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-revocations"},
+		{"upstream", "revocations", "core"}, {"upstream", "revocation", "lift", "core", "b"},
+		{"upstream", "list", "acme"}, {"upstream", "show", "acme", "core"}, {"upstream", "credential", "acme", "core", "-"},
+		{"bundle", "list", "acme"}, {"bundle", "import", "b.kbundle", "-any-tenant"},
+		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"}, {"catalogue", "purge", "acme", "b"},
+		{"tenant", "publisher-key", "remove", "acme", "k", "-purge-held"}, {"tenant", "create", "beta", "-domain", "default"},
+		{"blob", "gc", "-domain=default"}, {"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
+		// the destructive old forms (the coordinator's review): a tenant more, never taken as the name
+		{"upstream", "remove", "acme", "core"}, {"bundle", "reset", "acme", "core"},
+		{"upstream", "extension", "remove", "acme", "core", "x"}, {"upstream", "platform", "remove", "acme", "core", "linux_amd64"},
+		{"upstream", "key", "remove", "acme", "core", "sha256:x"}, {"catalogue", "purge", "acme", "b", "-drop-releases"},
 	} {
-		if why := removedCommand(args); why != "" {
-			t.Errorf("%v refused as removed: %s", args, why)
+		if got, _, _ := strings.Cut(run(2, args...), "usage:"); strings.Contains(got, "was removed") || strings.Contains(got, "takes no tenant") {
+			t.Errorf("%v names its history: %q", args, got)
 		}
-	}
-	for _, args := range [][]string{{"release", "place", "acme/prod", "--early"}, {"upstream", "add", "acme", "x", "-channel=prod"},
-		{"upstream", "add", "x", "-channel=prod"},
-		{"publisher", "add", "acme", "ci"}, {"publisher", "key", "list", "acme", "ci"}, {"publisher", "show", "acme", "ci"},
-		{"tenant", "create", "acme", "-domain", "default"}, {"blob", "gc", "-domain=default"}, {"blob", "verify", "--domain", "default"},
-		{"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
-		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"},
-		// spec 0053 phase 5b-1
-		{"catalogue", "purge", "acme", "b"}, {"catalogue", "purge", "acme", "b", "-drop-releases"},
-		{"catalogue", "purge", "acme", "-type", "duckdb_extension", "b"},
-		{"upstream", "revocations", "acme", "core"}, {"upstream", "revocation", "lift", "acme", "core", "b"},
-		{"upstream", "add", "acme", "x", "-revocations"}, {"tenant", "publisher-key", "remove", "acme", "k", "-purge-held"}} {
-		if removedCommand(args) == "" {
-			t.Errorf("%v not refused", args)
-		}
-	}
-	// spec 0053 phase 5a-3: publisher, with or without a subcommand, names the tenant's keys
-	for _, args := range [][]string{{"publisher"}, {"publisher", "list", "acme"}} {
-		if why := removedCommand(args); !strings.Contains(why, "tenant publisher-key add|list|remove") {
-			t.Errorf("%v: %q", args, why)
-		}
-	}
-	// spec 0053 phase 5b-1: catalogue withdraw names the take-back and its lift; so do the upstream's
-	// revocations, which are never read or applied; -purge-held names -take-back-since
-	for _, args := range [][]string{{"catalogue", "withdraw"}, {"upstream", "revocations"}, {"upstream", "revocation", "lift"}} {
-		if why := removedCommand(args); !strings.Contains(why, "catalogue take-back <source> <name> <version>") ||
-			!strings.Contains(why, "catalogue lift") {
-			t.Errorf("%v: %q", args, why)
-		}
-	}
-	if why := removedCommand([]string{"tenant", "publisher-key", "remove", "acme", "k", "--purge-held"}); !strings.Contains(why, "-take-back-since") {
-		t.Errorf("-purge-held: %q", why)
-	}
-	// the removed limits name what replaces them
-	if why := removedCommand([]string{"tenant", "limits", "acme", "-upstreams", "3"}); !strings.Contains(why, "catalogue.max_bytes") ||
-		!strings.Contains(why, "limits.ceilings.upstreams") || !strings.Contains(why, "limits.ceilings.publisher_keys") {
-		t.Errorf("the replacements of the removed limits: %s", why)
 	}
 }

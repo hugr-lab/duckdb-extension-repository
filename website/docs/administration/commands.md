@@ -350,19 +350,8 @@ The protection tier is the source's: `file`, `kubesecret` (a Kubernetes Secret, 
 | `release place <tenant>/<channel> -name <name> -source <source> -version <v> [-private] [-not-current] [-type <package type>]` | releases a version's builds from the catalogue here ([placing from the catalogue](../publishing.md#placing-from-the-catalogue)), at once (the channel's delay holds automatic placements only), writing the name's `manual` rule where it has none or one naming a removed source (spec 0053); a taken-back version is refused; its later builds follow; `-type` names the builds' [package type](../concepts.md#packages-and-package-types) (the channel's when left out; another is refused) | the new release ids |
 
 A build reaches a channel from the catalogue: put it there with `catalogue add`, then `release
-place` it (or let a rule or a follow take it). A removed command or flag exits `2` and prints one
-line naming its replacement before the usage: `release add` (`catalogue add`, then `release
-place`), `release promote` (`release place`), `upstream hold` and `publisher hold` (`channel
-hold`), `release place -early` (a placement by hand never waits), `upstream add -channel`
-(`channel follow`), `publisher` and every `publisher …` command (`tenant publisher-key add|list|remove`),
-`catalogue withdraw` (`catalogue take-back`, `catalogue lift`),
-`catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream revocations` and
-`upstream revocation lift` (a remote's revocations are never read or applied: `catalogue take-back`),
-`upstream add -revocations`, `tenant publisher-key remove -purge-held` (`-take-back-since`),
-`client-key` (the setting `upstreams.client_key`: the server's one
-[client key](../signing-keys.md#the-client-key), its public key at `GET /api/v1/credentials/client-key`),
-every `upstream …` and `bundle …` command given a tenant (the same command without it: upstreams
-and bundles are the server's), and `bundle import -any-tenant` (a plan's tenant informs only).
+place` it (or let a rule or a follow take it). A command or flag this page does not list is unknown:
+a usage error (exit `2`). [Upgrading](upgrading.md) maps what an older kista had to what is.
 Details are in [Publishing](../publishing.md).
 
 ## Blocks

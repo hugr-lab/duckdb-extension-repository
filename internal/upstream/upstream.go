@@ -642,7 +642,10 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expect
 		if err := tx.DeleteUpstream(ctx, u, expected); err != nil {
 			return err
 		}
-		if err := tx.Event(ctx, "", a.String(), "upstream.remove", "upstream:"+u.Name, map[string]any{"name": u.Name}); err != nil {
+		// the upstream's id names its source from now on (upstream-id:<id>): told with its removal,
+		// and in each follower's follow.clear (spec 0053 phase 5c-1: an event names a source by the
+		// form that reaches it when written)
+		if err := tx.Event(ctx, "", a.String(), "upstream.remove", "upstream:"+u.Name, map[string]any{"name": u.Name, "id": u.ID}); err != nil {
 			return err
 		}
 		for _, ch := range followers {
@@ -651,7 +654,7 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expect
 				reason = "its upstream was removed: the passthrough channel serves nothing until it follows another duckdb-core upstream"
 			}
 			if err := tx.Event(ctx, ch.TenantID, a.String(), "follow.clear", "channel:"+ch.Name,
-				map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "reason": reason}); err != nil {
+				map[string]any{"source": store.SourceUpstreamIDPrefix + u.ID, "reason": reason}); err != nil {
 				return err
 			}
 		}
@@ -835,9 +838,10 @@ func (s *Service) Sync(ctx context.Context, a authz.Actor, name string, dryRun b
 	return out, err
 }
 
-// cellOutcomes are the outcomes a cell records (spec 0053 phase 4b: the catalogue's).
+// cellOutcomes are the outcomes a cell records (spec 0053 phase 4b: the catalogue's; phase 5c-1: no
+// intake consults a tenant's block, so none records blocked).
 var cellOutcomes = []string{store.CellLanded, store.CellUnchanged, store.CellConflict, store.CellMissing, store.CellRejected,
-	store.CellBlocked, store.CellFailed, store.CellTakenBack}
+	store.CellFailed, store.CellTakenBack}
 
 // CellOutcomes are the outcomes a cell records, which the cells filter takes besides NotAsked.
 func CellOutcomes() []string { return slices.Clone(cellOutcomes) }

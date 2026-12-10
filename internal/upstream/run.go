@@ -271,7 +271,7 @@ const atLimit = "skipped_at_limit"
 
 // holds reports whether a cell's record holds a body (spec 0038): one it took (a conditional
 // outcome), or a failed record that kept the body it held (import.go's rule). A refusal's record
-// (rejected, blocked, conflict, taken back) names a body it did not take.
+// (rejected, conflict, taken back) names a body it did not take.
 func holds(c store.UpstreamCell) bool {
 	return c.BodyHash != "" && c.Outcome != store.CellConflict && c.Outcome != store.CellTakenBack &&
 		(conditional[c.Outcome] || c.Outcome == store.CellFailed)
@@ -620,7 +620,7 @@ func (s *Service) recordCell(ctx context.Context, rec, prev store.UpstreamCell, 
 }
 
 // refusal outcomes: a cell turning into one is an upstream.rejected event.
-var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellBlocked: true, store.CellTakenBack: true}
+var refusal = map[string]bool{store.CellRejected: true, store.CellConflict: true, store.CellTakenBack: true}
 
 // conditional outcomes: the same answer changes nothing, so the last ETag is sent (spec 0053 phase
 // 5b-1: a taken-back body is not downloaded again while the source answers the same).

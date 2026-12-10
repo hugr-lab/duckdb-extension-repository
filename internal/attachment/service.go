@@ -148,7 +148,9 @@ func (s *Service) reads(ctx context.Context, a authz.Actor, tenant string, pkg p
 // resolve authorises a read (write false) of ext's documents, or resolves a write the caller
 // authorised, and resolves the scope: on a tenant's routes ext's readers (its administrators and the
 // tenant's auditors), the narrowing source any (spec 0053 phase 5b-5: the three rules decide what it
-// shows); on the server's a server administrator, the source any existing one.
+// shows), a deleted tenant's while the catalogue's sources list names it, every caller alike (phase
+// 5c-1, the coordinator's review: one resolution on a tenant's routes); on the server's a server
+// administrator, the source any existing one.
 func (s *Service) resolve(ctx context.Context, a authz.Actor, sc Scope, pkg pkgtype.Key, write bool) (scope, error) {
 	if sc.Tenant == "" {
 		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
@@ -180,7 +182,7 @@ func (s *Service) resolve(ctx context.Context, a authz.Actor, sc Scope, pkg pkgt
 	if write {
 		out.source = out.own()
 	} else if sc.Source != "" {
-		if out.source, err = s.Store.ResolveSource(ctx, sc.Source); err != nil { // any source (spec 0053 phase 5b-5)
+		if out.source, err = s.Store.ResolveListedSource(ctx, sc.Source); err != nil { // any source (spec 0053 phase 5b-5)
 			return scope{}, err
 		}
 	}
@@ -427,52 +429,15 @@ func (s *Service) list(ctx context.Context, sco scope, pkg pkgtype.Key, version 
 	return out, nil
 }
 
-// labeler names sources as a caller does, reading each source once (spec 0053 phase 5b-2; phase
-// 5b-5: upstreams by their names, unique among live ones): for a tenant, a tenant's source by its
-// name and a live upstream by its name, a removed one upstream:(removed) (store.SourceLabel); for the
-// server, a removed upstream by its id, upstream-id:<id>, the form its routes reach it by
-// (store.ServerLabel).
-type labeler struct {
-	s      *store.Store
-	server bool
-	cache  map[string]string
-}
-
-// labeler names sources as a tenant does, or as the server does for tenant "".
-func (s *Service) labeler(tenant string) *labeler {
-	return &labeler{s: s.Store, server: tenant == "", cache: map[string]string{}}
-}
-
-func (l *labeler) label(ctx context.Context, source string) (string, error) {
-	if v, ok := l.cache[source]; ok {
-		return v, nil
+// Labels name the documents' sources by the form that reaches them (store.SourceLabelsOf; spec 0053
+// phase 5c-1: one form for every caller, a removed upstream's upstream-id:<id>, a deleted tenant's
+// tenant:<name>), each source read once.
+func (s *Service) Labels(ctx context.Context, docs []store.Attachment) (map[string]store.SourceName, error) {
+	sources := make([]string, len(docs))
+	for i, d := range docs {
+		sources[i] = d.Source
 	}
-	read := l.s.SourceLabel
-	if l.server {
-		read = l.s.ServerLabel
-	}
-	v, err := read(ctx, source)
-	if err != nil {
-		return "", err
-	}
-	l.cache[source] = v
-	return v, nil
-}
-
-// Labels name the documents' sources as the scope's caller names them (labeler).
-func (s *Service) Labels(ctx context.Context, sc Scope, docs []store.Attachment) (map[string]string, error) {
-	out := map[string]string{}
-	if len(docs) == 0 {
-		return out, nil
-	}
-	l := s.labeler(sc.Tenant)
-	for _, d := range docs {
-		var err error
-		if out[d.Source], err = l.label(ctx, d.Source); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return s.Store.SourceLabelsOf(ctx, sources...)
 }
 
 // Get answers one of ext's documents (management), as List would list it.
@@ -578,7 +543,7 @@ func (s *Service) writable(ctx context.Context, a authz.Actor, sc Scope, pkg pkg
 	if sco.asServer && !sco.onServer() {
 		// a server administrator's change on a tenant's route is the server's act about the document's
 		// own source: told as on the server's routes (at the server, and in that source's tenant), the
-		// source named as the server names it
+		// source by the form that reaches it
 		if sco, err = s.serverScope(ctx, rec.Source); err != nil {
 			return scope{}, store.Attachment{}, err
 		}
@@ -586,11 +551,11 @@ func (s *Service) writable(ctx context.Context, a authz.Actor, sc Scope, pkg pkg
 	return sco, rec, nil
 }
 
-// serverScope is the server's routes' scope of a source (stored form): its label as the server names
-// it (tenant:<name>, upstream:<name>, a removed upstream's upstream-id:<id>) and, for a tenant's own
-// source, that tenant.
+// serverScope is the server's routes' scope of a source (stored form): its label, the form that
+// reaches it (tenant:<name>, upstream:<name>, a removed upstream's upstream-id:<id>) and, for a tenant's
+// own source, that tenant.
 func (s *Service) serverScope(ctx context.Context, source string) (scope, error) {
-	label, err := s.Store.ServerLabel(ctx, source)
+	label, err := s.Store.SourceLabel(ctx, source)
 	if err != nil {
 		return scope{}, err
 	}
@@ -696,7 +661,7 @@ func Readable(all []store.Attachment, bodies map[Body]bool) []store.Attachment {
 
 // --- a tenant's visibility of an entry's documents (spec 0053 phase 5b-2) ---
 
-// Visibility is a tenant's row of an entry, its source as its caller names it (labeler).
+// Visibility is a tenant's row of an entry, its source by the form that reaches it.
 type Visibility struct {
 	store.TenantDocuments
 	Label string
@@ -721,7 +686,7 @@ func (s *Service) SetTenantDocuments(ctx context.Context, a authz.Actor, tenant,
 		}
 		return vs.tell(ctx, tx, a.String(), "documents.set", pkg)
 	})
-	return Visibility{TenantDocuments: d, Label: vs.named}, created, err // a server administrator's answer: the server's naming
+	return Visibility{TenantDocuments: d, Label: vs.label}, created, err
 }
 
 // ClearTenantDocuments removes a tenant's visibility of an entry's documents (a server
@@ -741,12 +706,11 @@ func (s *Service) ClearTenantDocuments(ctx context.Context, a authz.Actor, tenan
 
 func documentsLock(t store.Tenant) string { return "kista/documents/" + t.ID }
 
-// visibility is a resolved write of a tenant's row: the tenant, the source (stored form), and the
-// source as the tenant, the server and the source's own tenant name it.
+// visibility is a resolved write of a tenant's row: the tenant, the source (stored form), the source
+// by the form that reaches it (store.SourceLabel), and the source's own tenant ("" for an upstream).
 type visibility struct {
-	tenant        store.Tenant
-	source, label string // the stored form; as the tenant names it
-	named, owner  string // as the server's routes name it; the source's own tenant ("" for an upstream)
+	tenant               store.Tenant
+	source, label, owner string
 }
 
 // tell writes a row's event in the tenant, at the server (naming the tenant), and in the source's
@@ -766,7 +730,7 @@ func (vs visibility) tell(ctx context.Context, tx *store.Tx, actor string, kind 
 	if err := tx.Event(ctx, vs.tenant.ID, actor, kind, subj, f(vs.label, false)); err != nil {
 		return err
 	}
-	if err := tx.Event(ctx, "", actor, kind, subj, f(vs.named, true)); err != nil {
+	if err := tx.Event(ctx, "", actor, kind, subj, f(vs.label, true)); err != nil {
 		return err
 	}
 	if vs.owner == "" || vs.owner == vs.tenant.ID {
@@ -775,12 +739,12 @@ func (vs visibility) tell(ctx context.Context, tx *store.Tx, actor string, kind 
 	if ok, err := writableTenant(ctx, tx, vs.owner); err != nil || !ok {
 		return err
 	}
-	return tx.Event(ctx, vs.owner, actor, kind, subj, f(vs.named, true))
+	return tx.Event(ctx, vs.owner, actor, kind, subj, f(vs.label, true))
 }
 
 // visibilityScope authorises a server administrator's write of a tenant's row and resolves the
-// tenant and the source (any existing one, as the server's routes name it, a removed one too: its
-// rows stay bound to its id).
+// tenant and the source (any existing one, in any form, a removed one too: its rows stay bound to its
+// id).
 func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, source string, pkg pkgtype.Key) (visibility, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return visibility{}, err
@@ -799,25 +763,20 @@ func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, so
 	if err != nil {
 		return visibility{}, err
 	}
-	label, err := s.labeler(tenant).label(ctx, src)
+	label, err := s.Store.SourceLabel(ctx, src) // the form that reaches it, whichever form the caller used
 	if err != nil {
 		return visibility{}, err
 	}
-	named, err := s.Store.ServerLabel(ctx, src) // spec 0053 phase 5b-5: whichever form the caller used
-	if err != nil {
-		return visibility{}, err
-	}
-	vs := visibility{tenant: t, source: src, label: label, named: named}
+	vs := visibility{tenant: t, source: src, label: label}
 	if owner, ok := strings.CutPrefix(src, store.SourceTenantPrefix); ok {
-		vs.owner = owner // its own source, named tenant:<its name> as the server's routes name it
+		vs.owner = owner // a tenant's own source: that tenant, told of its rows too
 	}
 	return vs, nil
 }
 
 // TenantDocuments lists a tenant's visibility rows after a position, at most limit (0: every one):
-// a server administrator's, and the tenant's auditors' (P14); each row's source as the caller names
-// it (a server administrator as the server's routes do, a removed upstream by upstream-id:<id>, so its row
-// clears by its id; the tenant's auditors as the tenant does), each source read once.
+// a server administrator's, and the tenant's auditors' (P14); each row's source by the form that
+// reaches it (a removed upstream's upstream-id:<id>, so its row clears by its id).
 func (s *Service) TenantDocuments(ctx context.Context, a authz.Actor, tenant string, after store.TenantDocumentsAfter, limit int) ([]Visibility, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAudit, authz.Resource{Tenant: tenant}); err != nil {
 		return nil, err
@@ -826,22 +785,21 @@ func (s *Service) TenantDocuments(ctx context.Context, a authz.Actor, tenant str
 	if err != nil {
 		return nil, err
 	}
-	naming := tenant
-	if asServer(a) {
-		naming = ""
-	}
-	l := s.labeler(naming)
 	rows, err := s.Store.ListTenantDocuments(ctx, t.ID, after, limit)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Visibility, 0, len(rows))
-	for _, r := range rows {
-		label, err := l.label(ctx, r.Source)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, Visibility{TenantDocuments: r, Label: label})
+	sources := make([]string, len(rows))
+	for i, r := range rows {
+		sources[i] = r.Source
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Visibility, len(rows))
+	for i, r := range rows {
+		out[i] = Visibility{TenantDocuments: r, Label: store.Label(labels, r.Source)}
 	}
 	return out, nil
 }

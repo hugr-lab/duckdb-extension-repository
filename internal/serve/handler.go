@@ -550,7 +550,7 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 		if v == viewAll {
 			installer = actor // an install event is a principal holding install's
 		}
-		w = &countWriter{ResponseWriter: w, counted: func() { h.downloaded(r, sc, rt, res.cand, actor != "", installer) }}
+		w = &countWriter{ResponseWriter: w, counted: func() { h.downloaded(r, sc, rt, res.cand, res.label, actor != "", installer) }}
 	}
 	out := h.rateWriter(&errHeaders{ResponseWriter: w})
 	if rt.gz {
@@ -574,8 +574,9 @@ func (h *Handler) binary(w http.ResponseWriter, r *http.Request, rt route) {
 
 // downloaded counts a download whose headers were sent (spec 0010 phase 2a), and records the first
 // install of its (principal, release, client network, day) on this replica as an event, for a
-// principal holding install (actor; "" for none).
-func (h *Handler) downloaded(r *http.Request, sc store.ServeChannel, rt route, c store.Candidate, authenticated bool, actor string) {
+// principal holding install (actor; "" for none), its source by label (the snapshot's; spec 0053
+// phase 5c-1), omitted when the snapshot knows none.
+func (h *Handler) downloaded(r *http.Request, sc store.ServeChannel, rt route, c store.Candidate, label string, authenticated bool, actor string) {
 	day := store.DayOf(h.st.Now())
 	if h.o.Downloads != nil {
 		h.o.Downloads.Add(store.DownloadKey{TenantID: sc.Tenant.ID, ChannelID: sc.Channel.ID, Source: c.Source, Name: c.Name,
@@ -597,9 +598,12 @@ func (h *Handler) downloaded(r *http.Request, sc store.ServeChannel, rt route, c
 		ua = ua[:200]
 	}
 	ua = strings.ToValidUTF8(ua, "")
-	h.o.Events.Event(r.Context(), sc.Tenant.ID, actor, "install", "channel:"+sc.Channel.Name+"/ext:"+c.Name+"/release:"+c.ID,
-		map[string]any{"release": c.ID, "source": c.Source, "name": c.Name, "version": c.PackageVersion, "platform": c.Platform,
-			"duckdb_version": rt.duckdbVersion, "body_hash": c.BodyHash, "user_agent": ua})
+	f := map[string]any{"release": c.ID, "name": c.Name, "version": c.PackageVersion, "platform": c.Platform,
+		"duckdb_version": rt.duckdbVersion, "body_hash": c.BodyHash, "user_agent": ua}
+	if label != "" { // the source as answers name it (spec 0053 phase 5c-1), never the stored form
+		f["source"] = label
+	}
+	h.o.Events.Event(r.Context(), sc.Tenant.ID, actor, "install", "channel:"+sc.Channel.Name+"/ext:"+c.Name+"/release:"+c.ID, f)
 }
 
 // countWriter calls counted once when a download's headers are sent: 200, or 206 for a range

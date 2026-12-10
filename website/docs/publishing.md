@@ -397,6 +397,12 @@ served nowhere at once, wherever it was placed, and never published again
 version that should stay. An upload in flight when its key is removed is refused (`401`). A
 rotation without `take_back_since` keeps everything (`204`).
 
+A build uploaded without a key, a tenant administrator's upload by hand, one with the server token
+on the tenant's route or by `kista admin catalogue add`, carries no key fingerprint, so a key's
+`take_back_since` never takes it back: take such a version back by name
+([Take-backs](upstreams.md#take-backs): the tenant's administrators their own source's, a server
+administrator any).
+
 ## An entry's icon and summary
 
 A publisher key sets the metadata of the tenant's own source's entries: the icon and the summary
@@ -757,8 +763,7 @@ needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 A publication keeps no statement, on the build or on a release: the source is trusted. The build
 records the key in its provenance (`key:<fingerprint>`), and a placement records who placed it.
 
-GitHub Actions trusted publishing and API keys (before spec 0023) are removed: a configuration with
-`publish.providers` is refused at startup. An issuer record cannot have a CI token issuer's URL
+CI signs its requests with the tenant's publisher keys. An issuer record cannot have a CI token issuer's URL
 (GitHub Actions', GitHub Enterprise's), since any workflow there can request a token for any
 audience; records that had one stay unused.
 

@@ -103,6 +103,17 @@ func TestCatalogueSources(t *testing.T) {
 			t.Fatalf("%s's list: %v", c.tenant, srcs)
 		}
 	}
+	// the removed upstream's entry: named by the form that reaches it, and read by it (spec 0053 phase
+	// 5c-1: one label)
+	for _, q := range []string{"", "?source=upstream-id:" + gone} {
+		es := call(200, "GET", "/api/v1/tenants/acme/catalogue"+q, ta, "").json(t)["entries"].([]any)
+		if !slices.ContainsFunc(es, func(x any) bool { return x.(map[string]any)["source"] == "upstream-id:"+gone }) {
+			t.Fatalf("the catalogue%s names the removed upstream otherwise: %v", q, es)
+		}
+	}
+	if v := call(200, "GET", "/api/v1/tenants/acme/catalogue/upstream-id:"+gone+"/extensions/geo", ta, "").json(t); len(v["versions"].([]any)) != 1 {
+		t.Fatalf("the removed upstream's entry: %v", v)
+	}
 	// a build lands from the upstream: listed as before
 	landed(store.UpstreamSource(up), "json", "6")
 	if srcs := sources(oa, "other"); len(srcs) != 4 || srcs["upstream:repo"] == nil || srcs["upstream:repo"]["own"] != nil {
@@ -264,7 +275,8 @@ func TestCatalogueSources(t *testing.T) {
 	for _, tok := range []string{ta, oa} {
 		call(404, "GET", "/api/v1"+umeta, tok, "")
 	}
-	// and names a deleted tenant's source, which a tenant's route answers as no source
+	// and names a deleted tenant's source, which a tenant's route reads while the sources list names it
+	// (spec 0053 phase 5c-1: TestDeletedTenantBuilds)
 	gt, err := m.env.ten.CreateTenant(ctx, admin, "gone", "")
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +301,9 @@ func TestCatalogueSources(t *testing.T) {
 	if r := call(200, "GET", "/api/v1"+gmeta, sa, "").json(t); r["summary"] != "Kept" {
 		t.Fatalf("the server reads a deleted tenant's: %v", r)
 	}
-	call(404, "GET", "/api/v1/tenants/acme"+gmeta, ta, "")
+	if r := call(200, "GET", "/api/v1/tenants/acme"+gmeta, ta, "").json(t); r["summary"] != "Kept" || r["source"] != "tenant:gone" || r["set_by"] != nil {
+		t.Fatalf("acme reads a deleted tenant's listed entry: %v", r)
+	}
 	evs, err := m.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "catalogue.meta", Limit: 10})
 	if err != nil || !slices.ContainsFunc(evs, func(e store.Event) bool { return strings.Contains(e.Data, `"source":"upstream:repo"`) }) {
 		t.Fatalf("the server's catalogue.meta: %+v %v", evs, err)

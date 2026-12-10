@@ -571,7 +571,6 @@ Publication limits. The whole block is file-only. See
 | --- | --- | --- | --- |
 | `publish.max_per_principal` | integer | `2` | Uploads at once per principal (each publisher key is one; an attachment takes one too); `1..64`, not above `max_per_tenant` (each at its default when left out: `max_per_principal: 16` alone is refused, as is `max_per_tenant: 1` alone). |
 | `publish.max_per_tenant` | integer | `8` | Uploads at once per tenant; `1..256`. |
-| `publish.providers` | | | Removed with trusted publishing (spec 0023): a configuration that sets it, even to `[]`, is refused. CI signs its requests with one of the tenant's publisher keys. |
 
 ## publishers
 
@@ -908,7 +907,6 @@ declare, never a key configured here. See [Licensing](licensing.md).
 | --- | --- | --- | --- |
 | `licenses.enabled` | boolean | `true` | Off: the routes extensions read (`<prefix>/-/licenses`) answer as a missing path; imports and relay requests answer `409`, and no relay runs. |
 | `licenses.refuse_keys` | list of key ids | none | Key ids (`sha256:<64 lowercase hex>`, as `kista ext inspect` prints) that count nowhere: on import, relay or serving. For a leaked key while builds that declare it are live. |
-| `licenses.keys` | list of strings | none | Spec 0012's trusted keys. Accepted and ignored, with a warning at start; the next release refuses it. |
 | `licenses.refresh` | duration | `6h` | Between an upstream's licence relay runs; `1h..24h`. |
 
 ## bundles

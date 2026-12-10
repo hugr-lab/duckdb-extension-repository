@@ -7,7 +7,7 @@ import { useHome } from '../lib/home'
 import { ApiError, ownSource, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
 import { sizeText } from '../lib/size'
-import type { Owns } from '../lib/sources'
+import { type Owns, isRemoved, sourceName } from '../lib/sources'
 import { bytesOf } from '../lib/upload'
 import { AddBuildButton } from './AddBuild'
 import { PromoteButton } from './Promote'
@@ -130,18 +130,19 @@ export function linkOf(value: string | undefined): { href: string; host: string 
   return { href: u.href, host: u.host }
 }
 
-/** Whether a live source is not the reading tenant's own (spec 0053 phase 5b-5: every tenant reads
- * every source, and writes its own only): another tenant's source, or an upstream (phase 5b-6: the
- * server's, written by a server administrator). own: its own sources' labels (the home's
- * reads.own). Any source is taken: followed, ruled, placed and licensed. */
+/** Whether a source is not the reading tenant's own (spec 0053 phase 5b-5: every tenant reads every
+ * source, and writes its own only): another tenant's source, a deleted one's too, or an upstream, a
+ * removed one's too (phase 5b-6: the server's, written by a server administrator). own: its own
+ * sources' labels (the home's reads.own). Any live source is taken: followed, ruled, placed and
+ * licensed. */
 export function anotherTenant(source: string, own: string[]) {
-  return !removedSource(source) && !own.includes(source)
+  return !own.includes(source)
 }
 
-/** Whether the console offers to edit an entry's metadata: the tenant's administrators, on a live
- * entry of its own sources (the API decides anyway: another tenant's is refused there, 403). */
+/** Whether the console offers to edit an entry's metadata: the tenant's administrators, on an entry
+ * of its own sources (the API decides anyway: another tenant's is refused there, 403). */
 export function mayEditMeta(e: Pick<CatalogueEntry, 'source'> | undefined, tenantAdmin: boolean, own: string[]) {
-  return !!e && tenantAdmin && !removedSource(e.source) && !anotherTenant(e.source, own)
+  return !!e && tenantAdmin && !anotherTenant(e.source, own)
 }
 
 /** An entry's summary as the server counts it: code points. */
@@ -252,10 +253,6 @@ export function takenBackMark(builds: Pick<CatalogueBuild, 'state' | 'withdrawn_
   const b = builds.find((x) => x.state === 'withdrawn')
   return b ? { at: b.withdrawn_at, reason: b.withdrawn_reason ?? '' } : null
 }
-
-/** Whether a source is a removed one, as answers name it ("upstream:(removed)"): its entries are not
- * read by name. */
-export const removedSource = (s: string) => s.endsWith('(removed)')
 
 /** Orders versions as the server does (store.CompareVersions): digit runs as numbers ("1.9" before
  * "1.10"), the rest bytewise, a shorter rest first. */
@@ -544,8 +541,7 @@ export function Catalogue() {
   const [ruling, setRuling] = useState<{ e: CatalogueEntry; channel: string } | null>(null)
   if (!home) return <Empty>The catalogue is its tenant administrators' view.</Empty>
   const reads = home.reads
-  // keyed by position too: two removed sources of one name answer the same label
-  const all = (reads?.entries ?? []).map((e, i) => ({ ...e, key: `${e.source} ${e.name} ${i}` }))
+  const all = (reads?.entries ?? []).map((e) => ({ ...e, key: `${e.source} ${e.name}` }))
   const sources = [...new Set(all.map((e) => e.source))].sort()
   const rows = all.filter((e) => e.name.startsWith(prefix) && (!source || e.source === source))
   const waiting = home.items.length
@@ -564,7 +560,7 @@ export function Catalogue() {
         <SearchBox label="Find an extension in the catalogue" value={prefix} onChange={setPrefix} />
         <select aria-label="source" className="field py-1 text-[13px]" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="">Every source</option>
-          {sources.map((s) => <option key={s}>{s}</option>)}
+          {sources.map((s) => <option key={s} value={s}>{sourceName(s, reads?.sources)}</option>)}
         </select>
         <span className="ml-auto"><Button onClick={home.reload}>Refresh</Button></span>
       </div>
@@ -572,9 +568,6 @@ export function Catalogue() {
         <Empty>{prefix || source ? 'Nothing matches.' : 'The catalogue is empty.'}</Empty>
       ) : (
         <Matrix rows={rows} reads={reads} onRule={(e, channel) => setRuling({ e, channel })} />
-      )}
-      {rows.some((e) => removedSource(e.source)) && (
-        <Note>A removed source's entries are listed without a page: they are not read by name, and their releases stay where they are.</Note>
       )}
       <RuleDialog open={ruling !== null} channel={ruling?.channel ?? ''} name={ruling?.e.name ?? ''} source={ruling?.e.source ?? ''}
         entry={ruling?.e} rule={ruling ? reads?.channels.find((c) => c.name === ruling.channel)?.sources.find((s) => s.name === ruling.e.name && s.source) : undefined}
@@ -611,12 +604,10 @@ function Matrix({ rows, reads, onRule }: { rows: (CatalogueEntry & { key: string
             <tr key={e.key} className="border-t border-line hover:bg-row">
               <td className="td pl-4">
                 <span className="flex items-start gap-2">
-                  {removedSource(e.source) ? <EntryIcon path="" size={24} /> : <EntryIcon path={entryPath(api, e.source, e.name)} icon={e.icon} size={24} />}
+                  <EntryIcon path={entryPath(api, e.source, e.name)} icon={e.icon} size={24} />
                   <span className="flex flex-col">
-                    {removedSource(e.source)
-                      ? <span className="font-mono" title="a removed source's entries are not read by name; its releases stay where they are">{e.name}</span>
-                      : <Link className="font-mono font-medium no-underline" to={`${base}/catalogue/${seg(e.name)}`}>{e.name}</Link>}
-                    <span className="text-[12px]"><Mono>{e.source}</Mono></span>
+                    <Link className="font-mono font-medium no-underline" to={`${base}/catalogue/${seg(e.name)}`}>{e.name}</Link>
+                    <span className="text-[12px]"><Mono>{sourceName(e.source, reads.sources)}</Mono></span>
                     <EntrySummary summary={e.summary} />
                   </span>
                 </span>
@@ -625,7 +616,7 @@ function Matrix({ rows, reads, onRule }: { rows: (CatalogueEntry & { key: string
               {reads.channels.map((c) => (
                 <td key={c.name} className="td">
                   <CellView cell={cellOf(e, c, reads.decisions)} name={e.name} channel={c.name}
-                    onRule={!removedSource(e.source) && perms.channelAdmin(c.name) ? () => onRule(e, c.name) : undefined} />
+                    onRule={!isRemoved(e.source, reads.sources) && perms.channelAdmin(c.name) ? () => onRule(e, c.name) : undefined} />
                 </td>
               ))}
             </tr>
@@ -772,7 +763,7 @@ export function CatalogueNamePage() {
     <>
       <PageTitle eyebrow={<Link to={`${base}/catalogue`} className="no-underline">Catalogue</Link>}
         title={<span className="flex items-center gap-3">
-          {meta && !removedSource(meta.source) ? <EntryIcon path={entryPath(api, meta.source, name)} icon={meta.icon} size={64} /> : <EntryIcon path="" size={64} />}
+          {meta ? <EntryIcon path={entryPath(api, meta.source, name)} icon={meta.icon} size={64} /> : <EntryIcon path="" size={64} />}
           <span className="font-mono">{name}</span></span>}>
         {list.length > 1 && <span className="pb-1 text-ink-muted">from {list.length} sources</span>}
       </PageTitle>
@@ -782,10 +773,8 @@ export function CatalogueNamePage() {
       {home?.error != null && <ErrorBox error={home.error} />}
       {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
-        list.map((e, i) => (
-          removedSource(e.source)
-            ? <Note key={`${e.source} ${i}`}>From <Mono>{e.source}</Mono>: a removed source's entry is not read by name; its releases stay where they are.</Note>
-            : <SourceSection key={`${e.source} ${i}`} entry={e} many={list.length > 1} targets={targets} owns={owns} onChanged={reload} />
+        list.map((e) => (
+          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} onChanged={reload} />
         ))
       )}
       {list.length > 0 && <Reports ext={name} />}
@@ -827,7 +816,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
   const rules: Record<string, SourceRow | undefined> = {}
   for (const c of reads.channels) rules[c.name] = c.sources.find((s) => s.name === name && s.source)
   const draft = (c: string): Draft => drafts[c] ?? { source: rules[c]?.source ?? '', mode: rules[c]?.mode ?? 'manual' }
-  const sources = [...new Set(entries.map((e) => e.source).filter((s) => !removedSource(s)))].sort()
+  const sources = [...new Set(entries.map((e) => e.source).filter((s) => !isRemoved(s, reads.sources)))].sort()
   const changes = ruleChanges(rules, drafts)
   const save = () => {
     act(async () => {
@@ -859,7 +848,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
               <select aria-label={`${c} takes it from`} className="field py-1 font-mono text-[13px]" value={d.source} disabled={!perms.channelAdmin(c)}
                 onChange={(e) => setDrafts({ ...drafts, [c]: { source: e.target.value, mode: d.mode } })}>
                 {!rules[c] && <option value="">no rule</option>}
-                {choices.map((s) => <option key={s} value={s} disabled={removedSource(s)}>{s}</option>)}
+                {choices.map((s) => <option key={s} value={s} disabled={isRemoved(s, reads.sources)}>{sourceName(s, reads.sources)}</option>)}
               </select>
             )
           }],
@@ -906,16 +895,25 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
   )
 }
 
-/** A source's builds of a name (spec 0053 phase 5b-5: any source's, another tenant's too): its
- * versions with their builds and where each is placed in the tenant; placing a version; taking back a
- * version of the tenant's own source (its administrators, spec 0053 phase 5b-1) and its take-backs'
- * rows, each taken-back version of any source with its reason; purging a build no release holds, of
- * the tenant's sources; its licence. */
+/** A source's builds of a name (spec 0053 phase 5b-5: any source's, another tenant's too; phase 5c-1:
+ * a removed one's, named "<name> (removed)"): its versions with their builds and where each is placed
+ * in the tenant; placing a version; taking back a version of the tenant's own source (its
+ * administrators, spec 0053 phase 5b-1) and its take-backs' rows, each taken-back version of any
+ * source with its reason; purging a build no release holds, of the tenant's own source (its
+ * administrators, on the tenant's route) or of a removed source (a server administrator, on the
+ * server's route: a deleted tenant's builds, a removed upstream's; the coordinator's review); its
+ * licence. While the sources list is unknown (read, or failed) what a removed source does not take is
+ * hidden: Place, the licence panel, the purge of a removed source's build. */
 function SourceSection({ entry: e, many, targets, owns, onChanged }: {
   entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; onChanged: () => void
 }) {
   const { client, api, perms, tenant } = useTenant()
+  const home = useHome()
+  const srcs = home ? home.reads?.sources : null // null: a caller who reads no home (the API decides)
   const { source, name } = e
+  // a removed source brings no new release (spec 0053 phase 5b-5): none of its versions is placed;
+  // undefined while the sources list is unknown: what it gates is hidden
+  const removed = isRemoved(source, srcs)
   const path = entryPath(api, source, name)
   const versions = useLoad(() => client.get<{ versions: CatalogueVersion[] }>(path), [path])
   // the tenant's own source: its administrators take back, and read its take-backs' rows page by page
@@ -940,7 +938,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h2 className="m-0 text-[18px] font-bold leading-[26px]"><Mono>{source}</Mono></h2>
+        <h2 className="m-0 text-[18px] font-bold leading-[26px]"><Mono>{sourceName(source, srcs)}</Mono></h2>
         <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} source={source} /></span>
         {mayEditMeta(e, perms.tenantAdmin, owns ?? []) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
@@ -956,7 +954,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
             <Card key={v.version} title={<span className="flex items-center gap-2"><span className="font-mono">{v.version}</span> <Badge>{st}</Badge></span>}
               actions={(
                 <span role="group" aria-label={actions(v.version)} className="flex gap-1.5">
-                  {st === 'available' && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
+                  {st === 'available' && removed === false && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
                   {st === 'available' && own && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setTakingBack(v.version) }}>Take back…</Button>
                   )}
@@ -977,7 +975,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
                     </span>
                   ))],
                   ['Arrived', (b) => <span className="text-[13px] text-ink-muted">{when(b.created_at)}</span>],
-                  ['', (b) => (perms.tenantAdmin && purgeable(b) && !anotherTenant(source, owns ?? [])
+                  ['', (b) => (purgeable(b) && (perms.server && removed === true || perms.tenantAdmin && !anotherTenant(source, owns ?? []))
                     ? <Button tone="danger-outline" disabled={busy} onClick={() => setPurging({ b, version: v.version })}>Purge…</Button> : '')],
                 ]}
               />
@@ -1023,14 +1021,16 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
         onConfirm={() => {
           const { b } = purging!
           setPurging(null)
-          act(() => client.del(`${api}/catalogue/builds/${seg(b.id)}`)).then(done)
+          // a removed source's build: the server's route, a server administrator's (spec 0053 phase 5c-1)
+          act(() => client.del(`${removed ? '' : api}/catalogue/builds/${seg(b.id)}`)).then(done)
         }}
         onClose={() => setPurging(null)}>
         <p><Mono>{name} {purging?.version}</Mono> for <Mono>{purging?.b.platform}</Mono>, body <Mono>{purging?.b.body_hash}</Mono></p>
         <p>No release of the tenant's holds it: its body is deleted. The version stays as it was: another body of it is refused, and the same body arriving
           again (published, or fetched by the mirror that brought it) brings it back.</p>
         <p className="text-[13px] text-ink-muted">A release in another tenant's channel holds it? Then it is refused: take the version back, after which a
-          server administrator drops its releases.</p>
+          server administrator drops its releases{perms.server && <> (<Mono>kista admin catalogue take-back {source} {name} {purging?.version} -reason …</Mono>,
+          then <Mono>kista admin catalogue purge {purging?.b.id} -drop-releases</Mono>)</>}.</p>
       </Confirm>
     </div>
   )
@@ -1050,10 +1050,15 @@ export function SourceLicence({ source, name }: { source: string; name: string }
   const { client, api } = useTenant()
   const list = useLoad(() => client.get<{ licenses: { name: string; entry: string; plan: string; holder?: string; holder_id: string; expires_at: string;
     status: string; visibility: string; key: string; level: 'tenant' | 'server' }[] }>(`${api}/licenses`), [api])
-  // the licence keys the entry's live builds declare (spec 0035): what an import into it accepts
-  const keys = useLoad(() => (removedSource(source) ? Promise.resolve(null)
+  // the licence keys the entry's live builds declare (spec 0035): what an import into it accepts; a
+  // removed source's keys count for nothing (spec 0053 phase 5b-5): not read, nor while the sources
+  // list is unknown, the panel hidden then (the coordinator's review)
+  const home = useHome()
+  const removed = isRemoved(source, home ? home.reads?.sources : null)
+  const keys = useLoad(() => (removed !== false ? Promise.resolve(null)
     : client.get<{ names: { name: string; keys: { kid: string; sources: { builds: number }[] }[] }[] }>(
-      `${api}/license-keys/${seg(name)}?${new URLSearchParams({ source })}`)), [api, name, source])
+      `${api}/license-keys/${seg(name)}?${new URLSearchParams({ source })}`)), [api, name, source, removed])
+  if (removed === undefined) return null
   if (list.error) return <ErrorBox error={list.error} />
   if (!list.data) return null
   const ls = list.data.data.licenses.filter((l) => l.name === name && l.entry === source)

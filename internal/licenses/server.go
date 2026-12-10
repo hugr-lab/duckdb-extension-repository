@@ -25,7 +25,7 @@ import (
 // the entry (phase 5b-6: store.Tx.TenantsServing, a deleting tenant left out), its entry as both name
 // it (spec 0053 phase 5b-5: upstream:<name>, or a removed upstream's upstream-id:<id>).
 func tellServerRow(ctx context.Context, tx *store.Tx, actor string, kind audit.Kind, l store.License, f map[string]any) error {
-	label, err := tx.ServerLabel(ctx, l.Entry)
+	label, err := tx.SourceLabel(ctx, l.Entry)
 	if err != nil {
 		return err
 	}

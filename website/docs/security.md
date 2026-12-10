@@ -587,10 +587,11 @@ The trust comes from the site:
   metadata and icons) stays after the deletion, with the identifiers those rows record: a
   publication's actor and provenance (`created_by`, `provenance`: a principal's issuer and subject,
   or a publisher key's fingerprint), the metadata's writer (`set_by`), a take-back's reason and
-  actor. Server administrators purge its builds (`DELETE /api/v1/catalogue/builds/{id}`) and take
-  them back; a purge keeps the build's row as a tombstone (its identifiers stay), and the server's
-  other catalogue routes come with spec 0053's phase 5c. A privacy request about a deleted tenant
-  covers them.
+  actor. Server administrators read its entries' metadata and documents on the server's routes by
+  `tenant:<name>`, purge its builds (`DELETE /api/v1/catalogue/builds/{id}`) and take them back; a
+  purge keeps the build's row as a tombstone (its identifiers stay). On a tenant's routes any caller
+  reads its entries while a build of it is in the catalogue (the sources list names it), a tenant's
+  principals never who wrote them. A privacy request about a deleted tenant covers them.
 - **No reuse.** The tenant's row stays as a tombstone, so its name, and the `.well-known` keys
   DuckDB clients pinned under its prefix, never pass to another tenant. Its key fingerprints never
   sign for another tenant, and its audiences cannot be assigned to another one.

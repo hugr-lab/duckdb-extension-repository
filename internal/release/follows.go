@@ -50,18 +50,33 @@ func (s *Service) Follows(ctx context.Context, a authz.Actor, tenant, channel st
 	return out, nil
 }
 
-// Follow is one follow's view; a source the channel does not follow is not found.
+// Follow is one follow's view, the source named in any form (spec 0053 phase 5c-1: upstream-id:<id>
+// of a live upstream too), matched by the source it resolves to and answered by its label; a source
+// the channel does not follow is not found.
 func (s *Service) Follow(ctx context.Context, a authz.Actor, tenant, channel, label string) (FollowView, error) {
-	vs, err := s.Follows(ctx, a, tenant, channel)
+	ch, err := s.mayAdminChannel(ctx, a, tenant, channel)
 	if err != nil {
 		return FollowView{}, err
 	}
-	for _, v := range vs {
-		if v.Source == label {
-			return v, nil
+	missing := fmt.Errorf("%w: the channel does not follow %s", store.ErrNotFound, label)
+	src, err := s.Store.ResolveSource(ctx, label)
+	if errors.Is(err, store.ErrNoSource) {
+		return FollowView{}, missing
+	}
+	if err != nil {
+		return FollowView{}, err
+	}
+	fs, err := s.Store.Follows(ctx, ch.ID)
+	if err != nil {
+		return FollowView{}, err
+	}
+	for _, f := range fs {
+		if f.Source == src {
+			shown, err := s.Store.SourceLabel(ctx, src)
+			return FollowView{Source: shown, Mode: f.Mode, SetBy: f.SetBy, SetAt: f.SetAt}, err
 		}
 	}
-	return FollowView{}, fmt.Errorf("%w: the channel does not follow %s", store.ErrNotFound, label)
+	return FollowView{}, missing
 }
 
 // SetFollow makes a signed channel follow a source (an upstream, the server's: spec 0053 phase 5b-6;
@@ -122,7 +137,12 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 		if err != nil || !created && (mode == store.RuleNone || mode == before) {
 			return err
 		}
-		f := map[string]any{"source": label, "mode": cmp.Or(mode, store.RuleAuto)}
+		// the event names the source resolved, not as typed (spec 0053 phase 5c-1)
+		shown, err := tx.SourceLabel(ctx, src)
+		if err != nil {
+			return err
+		}
+		f := map[string]any{"source": shown, "mode": cmp.Or(mode, store.RuleAuto)}
 		if !created {
 			f["before"] = before
 		}
@@ -182,8 +202,12 @@ func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store
 		if _, _, err := tx.SetFollow(ctx, c.ID, src, store.RuleAuto, a.String()); err != nil {
 			return err
 		}
+		shown, err := tx.SourceLabel(ctx, src)
+		if err != nil {
+			return err
+		}
 		if err := tx.Event(ctx, c.TenantID, a.String(), "follow.set", "channel:"+c.Name,
-			map[string]any{"source": label, "mode": store.RuleAuto}); err != nil {
+			map[string]any{"source": shown, "mode": store.RuleAuto}); err != nil {
 			return err
 		}
 		return tx.BumpReleaseVersion(ctx, c.ID)
@@ -221,7 +245,11 @@ func (s *Service) RemoveFollow(ctx context.Context, a authz.Actor, tenant, chann
 			}
 			return err
 		}
-		if err := tx.Event(ctx, ch.TenantID, a.String(), "follow.clear", "channel:"+ch.Name, map[string]any{"source": label}); err != nil {
+		shown, err := tx.SourceLabel(ctx, src)
+		if err != nil {
+			return err
+		}
+		if err := tx.Event(ctx, ch.TenantID, a.String(), "follow.clear", "channel:"+ch.Name, map[string]any{"source": shown}); err != nil {
 			return err
 		}
 		return tx.BumpReleaseVersion(ctx, ch.ID) // serving asks the upstreams the channel follows (spec 0053 phase 4b)
@@ -230,12 +258,12 @@ func (s *Service) RemoveFollow(ctx context.Context, a authz.Actor, tenant, chann
 
 // followLook is what a follow's look reads once: the names its source has builds of, the channel's
 // follows in their order (spec 0053: the first set first), and the labels of the sources it names
-// (the follows', and those of the rules of the names looked at), a removed one missing.
+// (the follows', and those of the rules of the names looked at), a removed one marked Removed.
 type followLook struct {
 	tenant  store.Tenant
 	channel store.Channel
 	label   string
-	labels  map[string]string
+	labels  map[string]store.SourceName
 	names   []string       // the names the follow's source has builds of
 	order   map[string]int // a followed source → its follow's place in the order
 	follows []store.Follow
@@ -353,7 +381,7 @@ func (s *Service) followName(ctx context.Context, lk followLook, f store.DueFoll
 	// spec 0053 phase 4d (the owner's): a rule naming a removed source counts as none: the name goes
 	// to the first follow set that offers it, whose rule replaces it (takeName); the removed source's
 	// releases stay served until that source places its own (Snapshots.build)
-	if _, live := lk.labels[r.Source]; ruled && !live {
+	if ruled && store.Removed(lk.labels, r.Source) {
 		ruled = false
 	}
 	loss, take := followWinner(lk, f, name, r, ruled)
@@ -446,10 +474,10 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow, sel map[str
 	if err != nil {
 		return lk, false, err
 	}
-	if _, ok := labels[f.Source]; !ok {
+	if store.Removed(labels, f.Source) {
 		return lk, false, nil // a removed source's (its follows go with it: an upstream's removal, a tenant's deletion)
 	}
-	lk.label, lk.labels = labels[f.Source], labels
+	lk.label, lk.labels = labels[f.Source].Label, labels
 	if lk.tenant, err = s.Store.GetTenantAnyByID(ctx, f.TenantID); err != nil {
 		return lk, false, err
 	}

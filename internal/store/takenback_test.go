@@ -548,8 +548,8 @@ func TestServerSource(t *testing.T) {
 				t.Errorf("%q: %v", label, err)
 			}
 		}
-		// removed: reached by its id only, named so by the server (upstream-id:<id>) and as removed by a
-		// tenant; its name is free for a new upstream
+		// removed: reached by its id only, and named so (upstream-id:<id>: spec 0053 phase 5c-1, one form);
+		// its name is free for a new upstream
 		removeUpstream(t, s, u)
 		if src, _, err := s.ServerSource(ctx, "upstream-id:"+u.ID); err != nil || src != store.UpstreamSource(u.ID) {
 			t.Errorf("a removed upstream by its id: %q %v", src, err)
@@ -557,11 +557,8 @@ func TestServerSource(t *testing.T) {
 		if _, _, err := s.ServerSource(ctx, "upstream:core"); !errors.Is(err, store.ErrNoSource) {
 			t.Errorf("a removed upstream by its name: %v", err)
 		}
-		if l, err := s.ServerLabel(ctx, store.UpstreamSource(u.ID)); err != nil || l != "upstream-id:"+u.ID {
-			t.Errorf("the server's label of a removed upstream: %q %v", l, err)
-		}
-		if l, err := s.SourceLabel(ctx, store.UpstreamSource(u.ID)); err != nil || l != "upstream:(removed)" {
-			t.Errorf("a tenant's label of a removed upstream: %q %v", l, err)
+		if l, err := s.SourceLabel(ctx, store.UpstreamSource(u.ID)); err != nil || l != "upstream-id:"+u.ID {
+			t.Errorf("the label of a removed upstream: %q %v", l, err)
 		}
 		again := testUpstream(t, s, tn, "core")
 		if src, _, err := s.ServerSource(ctx, "upstream:core"); err != nil || src != store.UpstreamSource(again.ID) {

@@ -256,8 +256,11 @@ type metaTarget struct {
 // /api/v1/catalogue/{source}/extensions/{ext}/meta, phase 5b-6) a server administrator writes any
 // source's, an upstream's above all; on a tenant's route a server administrator's (or the OS's) write
 // of a source not the tenant's own is the server's write too, as a document's is (phase 5b-2), so the
-// CLI's catalogue meta writes an upstream's. The entry must exist: a build of the name and type from the
-// source. Every other refusal is authz.ErrDenied or store.ErrNotFound, both the same 404.
+// CLI's catalogue meta writes an upstream's. On a tenant's route a deleted tenant's source is reached
+// while the sources list names it, by every caller (store.ResolveListedSource; phase 5c-1, the
+// coordinator's review: one resolution on a tenant's routes), on the server's always. The entry must
+// exist: a build of the name and type from the source. Every other refusal is authz.ErrDenied or
+// store.ErrNotFound, both the same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {
 		typ = pkgtype.Default
@@ -291,7 +294,7 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		if x.t, err = s.mayAdminTenant(ctx, a, tenant); err != nil {
 			return x, err
 		}
-		x.src, err = s.Store.ResolveSource(ctx, label)
+		x.src, err = s.Store.ResolveListedSource(ctx, label)
 	default:
 		return x, authz.ErrDenied
 	}
@@ -307,30 +310,22 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		}
 		return x, err
 	}
-	if tenant == "" { // the server's: it writes any source's, named as its routes name it
+	switch {
+	case tenant == "": // the server's: it writes any source's
 		x.own = true
-		x.label, err = s.Store.ServerLabel(ctx, x.src)
-		return x, err
-	}
-	if write && serverActor(a) && store.SourceTenant(x.src) != x.t.ID {
+	case write && serverActor(a) && store.SourceTenant(x.src) != x.t.ID:
 		x.t, x.own = store.Tenant{}, true // the server's write (commitMeta: its locks and events)
-		x.label, err = s.Store.ServerLabel(ctx, x.src)
-		return x, err
-	}
-	if x.own = store.SourceTenant(x.src) == x.t.ID; write && !x.own {
-		why := "another tenant's source: its metadata is its own to write"
-		if strings.HasPrefix(x.src, store.SourceUpstreamPrefix) {
-			why = "an upstream, the server's: its metadata is a server administrator's to write"
+	default:
+		if x.own = store.SourceTenant(x.src) == x.t.ID; write && !x.own {
+			why := "another tenant's source: its metadata is its own to write"
+			if strings.HasPrefix(x.src, store.SourceUpstreamPrefix) {
+				why = "an upstream, the server's: its metadata is a server administrator's to write"
+			}
+			return x, fmt.Errorf("%w: %s is %s", authz.ErrServerOnly, label, why)
 		}
-		return x, fmt.Errorf("%w: %s is %s", authz.ErrServerOnly, label, why)
 	}
-	// the source as answers name it
-	labels, err := s.Store.SourceLabelsOf(ctx, x.src)
-	if err != nil {
-		return x, err
-	}
-	x.label = store.Label(labels, x.src)
-	return x, nil
+	x.label, err = s.Store.SourceLabel(ctx, x.src) // the source as answers name it (spec 0053 phase 5c-1: one form)
+	return x, err
 }
 
 func (x metaTarget) view(m store.EntryMeta, ok bool) EntryMetaView {

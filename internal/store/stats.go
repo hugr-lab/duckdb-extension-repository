@@ -161,6 +161,43 @@ func (s *Store) ReleaseSources(ctx context.Context, tenantID string, ids []strin
 	return out, nil
 }
 
+// PurgedReleaseSources are the stored sources of releases purged from the channels given, by release
+// id (purged_slots keeps a purged release's id and source; spec 0053 phase 5c-1, the coordinator's
+// post-PR review: a gone release's installers count under its source). A read by the channels (the
+// key's prefix) and at most ReleaseSourcesChunk release ids.
+func (s *Store) PurgedReleaseSources(ctx context.Context, channelIDs, releaseIDs []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(channelIDs) == 0 {
+		return out, nil
+	}
+	channelIDs = slices.Compact(slices.Sorted(slices.Values(channelIDs)))
+	releaseIDs = slices.Compact(slices.Sorted(slices.Values(releaseIDs)))
+	for len(releaseIDs) > 0 {
+		chunk := releaseIDs[:min(len(releaseIDs), releaseSourcesChunk)]
+		releaseIDs = releaseIDs[len(chunk):]
+		var args []any
+		for _, id := range channelIDs {
+			args = append(args, id)
+		}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		if err := s.eachRow(ctx, "SELECT release_id, source FROM purged_slots WHERE channel_id IN ("+marks(len(channelIDs))+
+			") AND release_id IN ("+marks(len(chunk))+")", args,
+			func(sc func(...any) error) error {
+				var id, src string
+				if err := sc(&id, &src); err != nil {
+					return err
+				}
+				out[id] = src
+				return nil
+			}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // StatisticsDayDone reports whether a day's installers are stored.
 func (s *Store) StatisticsDayDone(ctx context.Context, day string) (bool, error) {
 	var d string

@@ -31,3 +31,22 @@ export function ownSources(srcs: CatalogueSource[]): string[] {
  * failure), the actions they gate (edit, purge) hidden; null for a caller who reads no list (no
  * tenant administrator: the API decides). */
 export type Owns = string[] | null | undefined
+
+/** Whether a source, as answers name it, is a removed one (spec 0053 phase 5c-1: every answer names a
+ * source by the form that reaches it): true for a removed upstream, by its form (upstream-id:<id>),
+ * and for a source the sources list (srcs: the home's reads.sources) says removed, a deleted tenant's
+ * tenant:<name> among them; false for any other the list tells; undefined while the list is unknown
+ * (being read, or its read failed: the coordinator's review, as Owns: what a removed source does not
+ * take is hidden then); false for a caller who reads no list (null: the API decides). */
+export function isRemoved(source: string, srcs: CatalogueSource[] | null | undefined): boolean | undefined {
+  if (source.startsWith('upstream-id:')) return true
+  if (srcs === undefined) return undefined
+  return !!srcs?.some((s) => s.removed && s.source === source)
+}
+
+/** A source as the console shows it: a removed one as "<name> (removed)", its name from the sources
+ * list (srcs); a live one, and one the list does not name, as its label (the form itself). */
+export function sourceName(source: string, srcs?: CatalogueSource[] | null): string {
+  const s = srcs?.find((x) => x.source === source)
+  return s?.removed ? `${s.name} (removed)` : source
+}

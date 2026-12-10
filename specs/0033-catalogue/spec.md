@@ -18,6 +18,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-1): withdrawals become take-backs (`taken_back`, rows per build and a version row), by the source's tenant administrators or a server administrator, lifted per version by a server administrator only *(coordinator, review of 5b-1)*, the reason shown with the mark to every reader (`withdrawn_reason`); `withdrawn_versions`, `withdrawn_reason`, `revoked_at`, `PurgeHeld` and the catalogue's `revoked` go; `catalogue.keep_landed` applies to upstream sources only and a release no longer unlands its build; a purge keeps a tombstone and may take a once-released or taken-back build.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-5): every tenant reads every source: the catalogue's reads (`GET …/catalogue`, an entry's versions, a channel's rules and follows, the placement pass's looks, blocks' builds) take any source, the reading tenant's channels, blocks and releases their parameter; `GET …/catalogue/sources` lists the sources with a build and the reader's own (its source and its upstreams, removed ones too, marked `own`), with a live upstream's kind, mode, fetch mode and visibility (a source not listed is named by typing it); a follow or a rule takes another tenant's own source and the pass places its builds (another tenant's upstream `400` until 5b-6); writes stay on the tenant's sources until 5b-6; a release of another tenant's or an upstream's build shows only `placed_by` and `placed` of its provenance.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): a follow or a rule takes any upstream (5b-5's interim ends); a tenant writes its own source only (an upstream's metadata is a server administrator's, `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`; a tenant purges its own source's builds); an upstream's intake names no tenant and consults no tenant's block; the sources list names every live upstream, `own` only the tenant's own source.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-1): a removed source's entry has a page and is read by its form (`upstream-id:<id>`, a deleted tenant's `tenant:<name>` while listed), the console showing it as "`<name>` (removed)"; the catalogue's `?source=` naming no source matches nothing; the cells' `blocked` outcome goes.
 - **Date**: 2026-10-24
 - **Author**: vgsml, Claude
 
@@ -1173,7 +1174,8 @@ DuckDB's repositories it wants. Its spec 0003's decisions change accordingly.
   is read from its builds (the versions read), so nothing is offered for a withdrawn version before
   the entry is read, and a failed read of the entry or the channels is shown. A removed source's
   entries (`upstream:(removed)`, `publisher:(removed)`, not read by name) are listed without a page,
-  rows keyed by their position, since two removed sources of one name answer one label. Its
+  rows keyed by their position, since two removed sources of one name answer one label (changed by
+  0053, phase 5c-1: a removed source's entry has a page, by its form, shown "`<name>` (removed)"). Its
   actions:
   - **Place…** a version into a signed channel of the default package type (the console shows that
     type's catalogue only; other types through the API and the CLI), offered where the caller holds

@@ -131,8 +131,8 @@ func TestPublishConfig(t *testing.T) {
 		want string
 	}{
 		"from env":                      {base, []string{"KISTA_PUBLISH__MAX_PER_TENANT=4"}, "can only be set in the config file"},
-		"providers (spec 0023)":         {base + "publish: { providers: [ { name: gh, url: 'https://x.example' } ] }\n", nil, "removed (spec 0023)"},
-		"providers off (spec 0023)":     {base + "publish: { providers: [] }\n", nil, "removed (spec 0023)"},
+		"providers, an unknown key":     {base + "publish: { providers: [ { name: gh, url: 'https://x.example' } ] }\n", nil, "field providers not found"},
+		"providers off, an unknown key": {base + "publish: { providers: [] }\n", nil, "field providers not found"},
 		"per principal":                 {base + "publish: { max_per_principal: 9, max_per_tenant: 4 }\n", nil, "cannot exceed"},
 		"over the default tenant limit": {base + "publish: { max_per_principal: 16 }\n", nil, "cannot exceed"},
 		"tenant under the default":      {base + "publish: { max_per_tenant: 1 }\n", nil, "cannot exceed"},

@@ -29,6 +29,7 @@ type resolution struct {
 	found bool
 	cand  store.Candidate
 	sig   []byte // by the channel's serving key
+	label string // the candidate's source as answers name it, from the snapshot ("": none known)
 }
 
 // resolver resolves binary paths on the channel's snapshot (internal/release, shared with the
@@ -93,7 +94,7 @@ func (rv *resolver) lookup(ctx context.Context, c store.Channel, rt route, v vie
 		if err != nil {
 			return resolution{}, fmt.Errorf("serve: passthrough release %s has no original signature: %w", best.ID, err)
 		}
-		return resolution{found: true, cand: *best, sig: sig}, nil
+		return resolution{found: true, cand: *best, sig: sig, label: store.Label(snap.Labels, best.Source)}, nil
 	}
 	if c.ServingKeyID == "" {
 		return resolution{}, nil
@@ -103,5 +104,5 @@ func (rv *resolver) lookup(ctx context.Context, c store.Channel, rt route, v vie
 		// the invariant says this cannot happen; fail closed
 		return resolution{}, fmt.Errorf("serve: release %s has no signature by the serving key: %w", best.ID, err)
 	}
-	return resolution{found: true, cand: *best, sig: sig}, nil
+	return resolution{found: true, cand: *best, sig: sig, label: store.Label(snap.Labels, best.Source)}, nil
 }
