@@ -159,6 +159,37 @@ func TestPassthrough(t *testing.T) {
 		if code, _, _ := fetch(t, h, "GET", P+".gz"); code != 404 {
 			t.Fatalf("a blocked body: %d", code)
 		}
+		// a build that lands while it is private is placed nowhere in the passthrough channel (by the
+		// run nor the pass); public again, the pass places it with the upstream's visibility then, and
+		// it is served (the coordinator's review of 5b-6)
+		if _, err := en.up.Set(ctx, admin, "core", store.Private, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		next := signed(t, en.key, cpp("1.1", "v2.0.0"), 3, "json_duckdb_cpp_init")
+		en.repo.put("v2.0.0", "linux_amd64", "json", next)
+		if r := en.syncCore(t); r.Counts[store.CellLanded] != 1 {
+			t.Fatalf("the run while private: %+v", r)
+		}
+		placePass(en)
+		if rs, err := en.rel.List(ctx, admin, "acme", "mirror", "json"); err != nil || len(rs) != 1 {
+			t.Fatalf("placed while its upstream is private: %+v %v", rs, err)
+		}
+		if _, err := en.up.Set(ctx, admin, "core", store.Public, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		placePass(en)
+		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, next) {
+			t.Fatalf("what landed while private, once public: %d", code)
+		}
+		rs, err := en.rel.List(ctx, admin, "acme", "mirror", "json")
+		if err != nil || len(rs) != 2 {
+			t.Fatalf("its releases: %+v %v", rs, err)
+		}
+		for _, r := range rs {
+			if r.Visibility != store.Public {
+				t.Fatalf("a release not public: %+v", r)
+			}
+		}
 	})
 }
 

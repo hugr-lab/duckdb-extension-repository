@@ -268,8 +268,8 @@ var ErrSourceFetch = errors.New("upstream: the source cannot be read for now")
 // Add creates an upstream (spec 0009), a server administrator's (spec 0053 phase 5b-6): it fills the
 // catalogue, and the channels of any tenant take its builds by their rules and follows (spec 0053;
 // phase 4d: it has no home channel). A repository's .well-known file must list a pinned key. Its name
-// is unique (store.ErrUpstreamName); no lock spans the server's upstreams: the name's index decides
-// between two adds.
+// is unique (store.ErrUpstreamName). Adds take store.UpstreamsAddLock, one at a time, so
+// limits.ceilings.upstreams holds under concurrent adds (the coordinator's review of 5b-6).
 func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (store.Upstream, error) {
 	if err := s.server(ctx, a); err != nil {
 		return store.Upstream{}, err
@@ -279,10 +279,16 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (store.Upstre
 	if err != nil {
 		return u, err
 	}
-	err = s.Store.InTxLocks(ctx, s.credentialLocks(u.Credential), func(tx *store.Tx) error {
+	err = s.Store.InTxLocks(ctx, addLocks(s.credentialLocks(u.Credential)), func(tx *store.Tx) error {
 		return s.insert(ctx, tx, a, &u)
 	})
 	return u, err
+}
+
+// addLocks are an add's locks: store.UpstreamsAddLock, then a credential row's (the order every add
+// and the bootstrap take them in).
+func addLocks(credential []string) []string {
+	return append([]string{store.UpstreamsAddLock}, credential...)
 }
 
 // CheckAddAll makes every check Add would make for each upstream, in order, as if each before it had
@@ -309,7 +315,7 @@ func (s *Service) CheckAddAll(ctx context.Context, a authz.Actor, sps []Spec) (i
 			break
 		}
 	}
-	err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
+	err := s.Store.InTxLocks(ctx, addLocks(locks), func(tx *store.Tx) error {
 		for i := range us {
 			if err := s.insert(ctx, tx, a, &us[i]); err != nil {
 				failed = i
@@ -502,8 +508,10 @@ func (s *Service) checkCells(ctx context.Context, tx *store.Tx, u store.Upstream
 // renew renews the snapshots of the channels that take an upstream, of any tenant (spec 0053 phase
 // 5b-6: serving's pull-through follows, allowlists, platforms, states and a passthrough channel's
 // fit), and tells each tenant whose passthrough channel follows it when the change made it unfit or
-// fit again (P25: store.PassthroughUpstream; the channel serves nothing while unfit and recovers by
-// itself): follow.unfit with the reason, or follow.fit, in the channel's tenant.
+// fit again (P25: store.PassthroughUpstream; the channel serves nothing and takes nothing while unfit,
+// and recovers by itself): follow.unfit with the reason, or follow.fit, in the channel's tenant; fit
+// again, the channel's follow is looked at afresh, so the pass places what arrived meanwhile with the
+// upstream's visibility now (the coordinator's review).
 func renew(ctx context.Context, tx *store.Tx, a authz.Actor, u store.Upstream, fitBefore bool) error {
 	src := store.UpstreamSource(u.ID)
 	ids, err := tx.ChannelsTaking(ctx, src)
@@ -534,6 +542,11 @@ func renew(ctx context.Context, tx *store.Tx, a authz.Actor, u store.Upstream, f
 		}
 		if err := tx.Event(ctx, ch.TenantID, a.String(), kind, "channel:"+ch.Name, f); err != nil {
 			return err
+		}
+		if unfit == nil {
+			if err := tx.LookAgain(ctx, ch.ID, src); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -652,6 +665,11 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, name string, expect
 	return s.inUpstreamTx(ctx, name, locks, func(tx *store.Tx, u store.Upstream) error {
 		if expected != 0 && expected != u.Version { // a stale version: a conflict
 			return store.ErrConflict
+		}
+		// its source removed first, then its followers and the channels taking it read (the
+		// coordinator's review of 5b-6: the order of an arrival, which reads the source first)
+		if err := tx.RemoveUpstreamSource(ctx, u.ID); err != nil {
+			return err
 		}
 		// spec 0053: the channels that follow it stop following it, each told in its tenant; a
 		// passthrough channel, whose one follow it was, then serves nothing (fail closed)

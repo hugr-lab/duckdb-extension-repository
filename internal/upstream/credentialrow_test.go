@@ -385,7 +385,11 @@ func TestCredentialRowServerOnly(t *testing.T) {
 			if u, err := te.up.Add(ctx, serverAdmin, entry); err != nil || u.Credential != "sub" {
 				t.Fatalf("a server administrator naming a file entry: %+v %v", u, err)
 			}
-			// a tenant's administrator changes nothing of them
+			// a tenant's administrator changes nothing of them (read again: the same record)
+			before, err := te.up.Get(ctx, admin, "row-0")
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, err := te.up.SetCredential(ctx, tenantAdmin, "row-0", "", 0); !errors.Is(err, authz.ErrDenied) {
 				t.Fatalf("a tenant's administrator clearing the credential: %v", err)
 			}
@@ -394,6 +398,10 @@ func TestCredentialRowServerOnly(t *testing.T) {
 			}
 			if _, err := te.up.Sync(ctx, tenantAdmin, "row-0", false); !errors.Is(err, authz.ErrDenied) {
 				t.Fatalf("a tenant's administrator running it: %v", err)
+			}
+			if after, err := te.up.Get(ctx, admin, "row-0"); err != nil || after.Credential != "enterest" || after.Visibility != before.Visibility ||
+				after.State != store.UpstreamActive || after.Version != before.Version || !after.RequestedAt.Equal(before.RequestedAt) {
+				t.Fatalf("the refused changes changed it: %+v, before %+v (%v)", after, before, err)
 			}
 			if _, err := te.up.SetCredential(ctx, serverAdmin, "file", "enterest", 0); err != nil {
 				t.Fatalf("a server administrator naming a row: %v", err)

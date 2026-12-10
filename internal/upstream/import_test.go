@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -625,6 +626,29 @@ func TestImportInterruptedAndSlow(t *testing.T) {
 			Idle: time.Minute, Floor: 300 * time.Millisecond})
 		if err == nil || !strings.Contains(err.Error(), "bytes per second") {
 			t.Errorf("a trickle: %v", err)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-6 (P26, the coordinator's review): an import is the server's, and a bundle's
+// plan's tenant informs only: a bundle whose plan names another tenant of this server, a tenant it
+// does not know, or none, imports alike into the server's bundle-mode upstreams, and its build is
+// placed by the channels that take it.
+func TestImportPlanTenantInforms(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		bu := en.bundler(t)
+		en.tenant(t, "beta")
+		en.bundleUpstream(t, "air", "x")
+		for i, planTenant := range []string{"beta", "nosuch", ""} {
+			x := signed(t, en.key, cpp(fmt.Sprintf("1.%d", i), "v2.0.0"), 10+i, "x_duckdb_cpp_init")
+			data, _ := bu.make([]bcell{{v: "v2.0.0", name: "x", file: x}}, func(m *bundle.Manifest) { m.Plan.Tenant = planTenant })
+			res := en.importB(t, bu, data, upstream.ImportOptions{})
+			if tr := target(t, res, "air"); tr.Status != upstream.TargetImported || tr.Result.Counts[store.CellLanded] != 1 {
+				t.Fatalf("a plan naming tenant %q: %+v (%s)", planTenant, tr, res.Problem)
+			}
+			if rs := en.releases(t, "x"); len(rs) != i+1 {
+				t.Fatalf("a plan naming tenant %q: acme's releases %+v", planTenant, rs)
+			}
 		}
 	})
 }

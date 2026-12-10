@@ -298,6 +298,23 @@ func TestLicenseRelay(t *testing.T) {
 			}
 			en.answer(t, longer)
 
+			// the relay is the server's (spec 0053 phase 5b-6, the coordinator's review): a tenant's
+			// administrator or principal neither requests a run nor reads the last one, nothing requested
+			for _, who := range []authz.Actor{{Kind: authz.ActorPrincipal, ID: "acme-admin", Tenant: "acme"},
+				{Kind: authz.ActorPrincipal, ID: "acme/dev", Tenant: "acme"}} {
+				if err := svc.Sync(ctx, who, u.Name); !errors.Is(err, authz.ErrDenied) {
+					t.Fatalf("%s requests the relay: %v", who.ID, err)
+				}
+				if _, _, err := svc.LastSync(ctx, who, u.Name); !errors.Is(err, authz.ErrDenied) {
+					t.Fatalf("%s reads the relay's last run: %v", who.ID, err)
+				}
+			}
+			if due() {
+				t.Fatal("a refused request made the relay due")
+			}
+			if at, _, err := svc.LastSync(ctx, admin, u.Name); err != nil || at.IsZero() {
+				t.Fatalf("the server reads the relay's last run: %v %v", at, err)
+			}
 			// a requested run is due again; a paused upstream is not
 			if err := svc.Sync(ctx, admin, u.Name); err != nil {
 				t.Fatal(err)

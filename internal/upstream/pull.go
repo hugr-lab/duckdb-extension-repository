@@ -125,7 +125,7 @@ func (p *Puller) Offer(m release.Miss) {
 	p.init()
 	k, fk := cellKey(m), flightKey(m)
 	p.mu.Lock()
-	if until, ok := p.negative[k]; ok && time.Now().Before(until) || p.inflight[fk] {
+	if p.remembered(k) || p.remembered(fk) || p.inflight[fk] {
 		p.mu.Unlock()
 		return
 	}
@@ -147,6 +147,13 @@ func (p *Puller) Offer(m release.Miss) {
 		p.dropped(m)
 		p.mu.Unlock()
 	}
+}
+
+// remembered reports whether a key is not to be fetched again yet (p.mu held): a cell's, for every
+// channel, or a cell's in one channel (flightKey: a cell found unchanged there, spec 0053 phase 5b-6).
+func (p *Puller) remembered(k string) bool {
+	until, ok := p.negative[k]
+	return ok && time.Now().Before(until)
 }
 
 // dropped counts a lazy ask's offer not fetched (p.mu held): its ask stays for the next run.
@@ -174,7 +181,11 @@ const askWindow = 2 * time.Minute
 
 // Ask records a lazy mirror's ask for a missed cell (spec 0032) and tells whether its build is
 // coming: a fetch holds the cell's lease, or the cell was never fetched and was asked for within
-// askWindow (a request on the plain path, which is offered, opens it). Every replica answers alike,
+// askWindow (a request on the plain path, which is offered, opens it), or (spec 0053 phase 5b-6, the
+// coordinator's review) on the plain path the cell's record holds a body (another tenant's ask or a
+// run brought it) that the asking channel places by itself (store.PlacesArrival) and has not blocked:
+// the request's offer places it (the fetch finds the cell unchanged, a 304), so a first install is
+// answered 503, never 404, while its build is coming or already landed. Every replica answers alike,
 // from the database; the cell is read outside any write transaction, and the ask written only when
 // it is new, due a renewal, or reopens the window.
 func (p *Puller) Ask(ctx context.Context, plain bool, m release.Miss) (bool, error) {
@@ -205,7 +216,17 @@ func (p *Puller) Ask(ctx context.Context, plain bool, m release.Miss) (bool, err
 		}
 		st.AskedAt = now // ours, or another request's just now
 	}
-	return st.Leased || plain && !st.Recorded && now.Sub(st.AskedAt) < askWindow, nil
+	if st.Leased || plain && !st.Recorded && now.Sub(st.AskedAt) < askWindow {
+		return true, nil
+	}
+	if !plain || st.BodyHash == "" {
+		return false, nil
+	}
+	if places, err := p.Service.Store.PlacesArrival(ctx, m.ChannelID, store.UpstreamSource(m.UpstreamID), m.Name); err != nil || !places {
+		return false, err
+	}
+	blocked, err := p.Service.Store.Blocked(ctx, m.TenantID, st.BodyHash)
+	return err == nil && !blocked, err
 }
 
 // Answered503 counts a request answered 503 because its build is coming (metrics).
@@ -362,6 +383,13 @@ func (p *Puller) work(ctx context.Context, m release.Miss) {
 	case store.CellFailed:
 		p.mu.Lock()
 		p.remember(k, time.Now().Add(failedTTL))
+		p.mu.Unlock()
+	case store.CellUnchanged:
+		// the cell holds its body, placed in the asking channel: remembered for that channel only, so
+		// another tenant's first request of it is offered and placed too (spec 0053 phase 5b-6, the
+		// coordinator's review)
+		p.mu.Lock()
+		p.remember(fk, time.Now().Add(p.NegativeTTL))
 		p.mu.Unlock()
 	default:
 		p.mu.Lock()

@@ -413,7 +413,10 @@ func TestFetchRetryFreesHost(t *testing.T) {
 
 // Spec 0032: a first request asks for a lazy mirror's cell: its build is coming (503) while the cell
 // was never fetched or its lease is held, and every replica answers alike; the puller fetches it
-// (trigger ask), and the cell is then answered as any (404 when the upstream has none).
+// (trigger ask), and the cell is then answered as any (404 when the upstream has none). Spec 0053
+// phase 5b-6 (the coordinator's review): a cell recorded with a body is coming where the asking
+// channel places it by itself and has not blocked it, the request's offer placing it; a manual rule
+// of the name, or a block, is answered as any.
 func TestLazyAsk(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
@@ -468,9 +471,33 @@ func TestLazyAsk(t *testing.T) {
 		if !found {
 			t.Fatalf("catalogue.arrival of an ask: %+v", evs)
 		}
-		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || coming {
-			t.Fatalf("an ask of a fetched cell: %v %v", coming, err)
+		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || !coming {
+			t.Fatalf("an ask of a fetched cell the channel places: %v %v", coming, err)
 		}
+		if coming, err := a.Ask(ctx, false, miss("b")); err != nil || coming {
+			t.Fatalf("an ask of a fetched cell, on the versioned path: %v %v", coming, err)
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "b", store.SourceUpstreamPrefix+u.Name, store.RuleManual); err != nil {
+			t.Fatal(err)
+		}
+		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || coming {
+			t.Fatalf("an ask of a fetched cell under a manual rule: %v %v", coming, err)
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "prod", "b", store.SourceUpstreamPrefix+u.Name, store.RuleAuto); err != nil {
+			t.Fatal(err)
+		}
+		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || !coming {
+			t.Fatalf("an ask of a fetched cell under an auto rule: %v %v", coming, err)
+		}
+		cell := en.cell(t, "b")
+		must(t, func() error {
+			return store.ExecRaw(ctx, en.st, "INSERT INTO blocks (tenant_id, body_hash, reason, created_at, created_by) VALUES (?, ?, 'x', ?, 'os:1:t')",
+				en.tenantID(t), cell.BodyHash, store.TimeArg(en.st, time.Now()))
+		})
+		if coming, err := a.Ask(ctx, true, miss("b")); err != nil || coming {
+			t.Fatalf("an ask of a fetched cell the tenant blocked: %v %v", coming, err)
+		}
+		must(t, func() error { return store.ExecRaw(ctx, en.st, "DELETE FROM blocks") })
 		// a cell the upstream has none of: coming until fetched, then answered as any (404)
 		if coming, _ := a.Ask(ctx, true, miss("c")); !coming {
 			t.Fatal("an ask of a cell never fetched")

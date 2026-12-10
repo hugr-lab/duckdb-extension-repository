@@ -593,7 +593,7 @@ func (s *Service) recordCell(ctx context.Context, rec, prev store.UpstreamCell, 
 	event func(tx *store.Tx) error) (bool, error) {
 	var locks []string
 	if rec.Outcome == store.CellTakenBack && refusedVersion != "" {
-		locks = []string{store.UpstreamLock(rec.UpstreamID)}
+		locks = []string{store.Shared(store.UpstreamLock(rec.UpstreamID))} // a lift's is exclusive
 	}
 	wrote := false
 	err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {

@@ -7,6 +7,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
 // Spec 0053 phase 5b-6: an upstream is the server's, and any tenant's channel follows it. Two tenants
@@ -14,7 +15,8 @@ import (
 // signed channel (P22), and the placement pass places that build in both, told in each tenant
 // (release.place); the run and the arrival are told at the server, in neither tenant. A lazy fetch
 // is admitted and gated per asking tenant: each asker's first request takes the gate keyed
-// "ask <asking tenant> <host>", and its fetch is placed at once in the asking channel.
+// "ask <asking tenant> <host>", its fetch is admitted by its tenant's share (one a minute each: both
+// start), and it is placed at once in the asking channel.
 func TestUpstreamServerWide(t *testing.T) {
 	t.Run("run", func(t *testing.T) { each(t, serverWideRun) })
 	t.Run("lazy", func(t *testing.T) { each(t, serverWideLazy) })
@@ -93,8 +95,11 @@ func serverWideLazy(t *testing.T, en *env) {
 		t.Fatal(err)
 	}
 	en.up.ForgetHostGates()
-	// each asker a name of its own: each fetch is a first request
+	// each asker a name of its own: each fetch is a first request. One fetch a minute per tenant:
+	// admitted per asking tenant, both start (keyed by the upstream, the second would wait a minute;
+	// the coordinator's review of 5b-6)
 	p := en.puller()
+	p.Limits = upstream.PullLimits{TenantPerMinute: 1}
 	p.Offer(release.Miss{TenantID: acme, UpstreamID: u.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.1.0",
 		Platform: "linux_amd64", Name: "b", Principal: "user:a", Lazy: true})
 	p.Offer(release.Miss{TenantID: beta.ID, UpstreamID: u.ID, ChannelID: en.chIDIn(t, "beta", "prod"), DuckDBVersion: "v2.1.0",
