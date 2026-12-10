@@ -75,8 +75,9 @@ its own.
 | Bundles: plan, export, import, upload | `bundle` | server | uploads (the server area's **Bundle uploads**) |
 | A name's source in a channel | `channel source` | channel admin | yes |
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
-| Attachments: the tenant's own source's (spec 0053 phase 5b-2: a tenant's principal never writes a report; the CLI writes as the server) | `attachment` | extension admin, the tenant's publisher keys (SBOM and provenance); `readers`: tenant admin; a server admin as the server | yes |
-| Documents about any source, a report included; which tenants see an entry's documents | the API's catalogue and `documents` routes ([Attachments](../attachments.md#api)) | server admin | no |
+| [Attachments](../attachments.md): documents about a source's builds | `attachment <source> …`, as the server (any source, any kind, a report too) | extension admin, the tenant's publisher keys (SBOM and provenance), of the tenant's own source, never a report; `readers`: tenant admin; a server admin, any source, as the server | yes (a release's Reports card) |
+| Which tenants see an entry's documents | `documents` | server admin (the tenant's administrators and auditors read) | no |
+| The server's credentials and client key | `credential`; `upstream credential` names one | server admin | the server area's **Credentials** (read) |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
 ## Day-one setup

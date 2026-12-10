@@ -962,7 +962,7 @@ key (OAuth 2.0 `private_key_jwt`, RS256) when it asks for a token. No secret is 
 key stays in its key source.
 
 What signs with it is a [credential row](upstreams.md#credential-rows): a row a server administrator
-writes over the API. One key signs for every row: the assertion's `aud` is always the row's own
+writes over the API or with `kista admin credential add`. One key signs for every row: the assertion's `aud` is always the row's own
 token endpoint, so an endpoint that receives one cannot use it at another. There is one client key
 per server.
 
@@ -985,6 +985,8 @@ per server.
   (`{"public_key", "fingerprint", "protection"}`; `404` without one) and on the console's server
   **Credentials** page, with a **Copy** button: one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`)
   with nothing before or after it, the form a token endpoint takes. Never its reference.
+  `kista admin credential client-key` prints its fingerprint and protection, then the same block
+  (exit `1` without one).
 - **At every use** kista opens the key for its purpose and checks that the source's public key is
   the one it opened first. A key gone from its source or changed there signs nothing: the row's
   check answers `key` with its `key_state` (`missing` or `changed`), and no token is asked for.
@@ -996,6 +998,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out /etc/kista/key
 chmod 0600 /etc/kista/keys/client.pem
 # kista.yaml: upstreams: { client_key: "file:client.pem" }, then a restart
 curl -H "Authorization: Bearer $TOKEN" https://kista.example.com/api/v1/credentials/client-key | jq -r .public_key
+kista admin -config /etc/kista/kista.yaml credential client-key       # the same, beside the server
 ```
 
 ## Monitoring

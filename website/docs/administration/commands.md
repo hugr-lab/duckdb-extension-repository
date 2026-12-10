@@ -48,6 +48,9 @@ Some commands only record a request: `upstream sync` marks a run as requested, a
 - A command's own flags may come before or after its positional arguments.
 - Flags take one dash (`-force`); Go's flag parser also accepts two (`--force`).
 - `<tenant>/<channel>` addresses a channel, such as `acme/prod`.
+- `<source>` names a source by [its form](../api.md#a-sources-forms): `tenant:<name>`,
+  `upstream:<name>`, or a removed upstream's `upstream-id:<id>`. The `attachment` and `documents`
+  commands refuse anything else as a usage error.
 - Lists print an aligned table with a header row. Timestamps are UTC, RFC 3339.
 
 **Exit status** of every `kista admin` command:
@@ -320,7 +323,7 @@ See [Tenants and channels](tenants-and-channels.md) and
 | `catalogue take-back <source> <name> <version> -reason <text> [-type <package type>]` | [takes back](../upstreams.md#take-backs) a version of any source (`tenant:<tenant>`, `upstream:<name>`, or a removed upstream's `upstream-id:<id>` with the id `upstream show` prints), whether it holds builds of it or not: served and placed nowhere in any tenant from then on, and no build of it arrives again from that source; a version taken back already gets the new reason | on standard error, `admin catalogue take-back … (<n> rows, <n> builds) by …`; for a version taken back already, `admin catalogue take-back … again, its rows taking this reason (<n> rows) by …`, or `the version was taken back already, with this reason` (the same reason by the same actor: nothing changes) |
 | `catalogue take-backs [-source <source>] [-name <name>] [-type <package type>]` | every source's take-back rows, a row per build of a version and one for the version | `SOURCE`, `NAME`, `VERSION`, `PLATFORM` and `BODY` (`-` on a version's row), `BY`, `TAKEN`, `REASON` |
 | `catalogue lift <source> <name> <version> [-type <package type>]` | lifts every take-back row of the version (the one lift: a tenant's administrators lift none): its builds are served again where releases hold them, the rules and follows that never placed them place them, and an upstream's cells of the name are fetched again at its next run | on standard error, `admin catalogue lift … (<n> rows, <n> builds) by …` |
-| `catalogue meta [<tenant>] <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>] [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage] [-clear-repository] [-clear-license] [-type <package type>]` | an entry's [metadata](../catalogue.md#give-an-entry-an-icon-and-a-summary): its icon and summary (spec 0036), its links and licence text (spec 0050), a server administrator's: without a tenant, the server's route (`GET` and `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`), of any source, an upstream's or a deleted tenant's too; with one, the tenant's route, where a write of a source not the tenant's own (an upstream's, another tenant's) is the server's write all the same (the operating system's account is a server administrator). Without a flag, printed; with one, the current metadata read and the whole of it written, a member not named keeping its value (the icon by its hash); a member's flag and its `-clear-…` together are a usage error. It reads, then writes: only the icon is guarded by its hash (`409` when it changed), so a change of a text member made by someone else between the two is overwritten | `summary: <text>`, `icon: <sha256> <width>x<height>`, `docs: <url>`, `homepage: <url>`, `repository: <url>`, `license: <text>` (`-` for none), `set: <when> by <actor>`; a write logs `admin catalogue meta …` on standard error |
+| `catalogue meta <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>] [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage] [-clear-repository] [-clear-license] [-type <package type>]` | an entry's [metadata](../catalogue.md#give-an-entry-an-icon-and-a-summary): its icon and summary (spec 0036), its links and licence text (spec 0050), on the server's route (`GET` and `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`), of any source: a tenant's own, an upstream's, a deleted tenant's. Without a flag, printed; with one, the current metadata read and the whole of it written, a member not named keeping its value (the icon by its hash); a member's flag and its `-clear-…` together are a usage error. It reads, then writes: only the icon is guarded by its hash (`409` when it changed), so a change of a text member made by someone else between the two is overwritten | `summary: <text>`, `icon: <sha256> <width>x<height>`, `docs: <url>`, `homepage: <url>`, `repository: <url>`, `license: <text>` (`-` for none), `set: <when> by <actor>`; a write logs `admin catalogue meta <source> <name>` on standard error |
 
 ## Channel keys
 
@@ -428,8 +431,7 @@ See [Publishing](../publishing.md).
 | `upstream duckdb-versions <name> <v,...>\|-` | its own DuckDB versions ([What is fetched](../upstreams.md#what-is-fetched)); `-`: the server's again |
 | `upstream cells <name> [-outcome <outcome>]` | `DUCKDB`, `PLATFORM`, `NAME`, `OUTCOME`, `FETCHED`, `DETAIL`; a lazy mirror's `-outcome not_asked` lists the cells offered but not fetched; an outcome no cell records (or a dry run's `would_land`) is refused (spec 0053 phase 4c), and an unknown upstream or a refused caller fails before any table (exit 1) |
 | `upstream channels <name>` | the channels of any tenant that take the upstream ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)): `TENANT`, `CHANNEL`, `FOLLOW` (`auto`, `manual`, or `-` without a follow), `RULES` (its rules naming the upstream, `auto` or `manual`; a follow's once the channel no longer follows it), `RELEASES` (its releases of it, of any state); a channel of a tenant whose deletion has started is left out; `<name>` may be `upstream-id:<id>`, a removed upstream's only form (its rules and releases listed, its follows gone); an unknown upstream fails before any table (exit 1) |
-| `upstream credential <name> <credential>` | sets a private upstream's credential by name, a file entry's or a [credential row](../upstreams.md#credential-rows)'s; `-` clears it |
-| `upstream credentials` | the server's credentials: the file's entries, `NAME`, `KIND`, `PREFIXES`, `PUBLIC`; then, when there are any, the [credential rows](../upstreams.md#credential-rows): `ROW`, `PREFIX`, `TOKEN HOST`, `PUBLIC`, `USED BY` (the upstreams that name it, `-` when none does) |
+| `upstream credential <name> <credential>` | sets a private upstream's credential by name, a file entry's or a [credential row](../upstreams.md#credential-rows)'s ([Credentials](#credentials)); `-` clears it |
 | `upstream licenses <name> [-sync]` | the upstream's last licence relay; `-sync` requests one, which a running `kista serve` takes ([Licensing](../licensing.md)) |
 | `upstream names <name>` | the names a mirror's `*` took from its kista remote, one a line ([`*` on a mirror of a kista](../upstreams.md#on-a-mirror-of-a-kista)) |
 | `upstream extension add <name> <extension> [-versions <v,...>] [-eager]` | adds or replaces an allowlist entry; `-eager`: a lazy mirror fetches it unasked |
@@ -447,16 +449,40 @@ See [Publishing](../publishing.md).
 `-keys <sha256:...,...>` (for `repository`), `-public`, `-mode mirror`, `-mode pull-through` or
 `-mode bundle`, `-fetch eager` or `-fetch lazy` (a mirror's), `-credential <name>`. See [Upstreams](../upstreams.md).
 
-## Attachments
+## Credentials
+
+The server's [credentials](../upstreams.md#private-upstreams): the configuration file's entries,
+read, and the [credential rows](../upstreams.md#credential-rows) a server administrator writes with
+no restart, as `/api/v1/credentials` does. An upstream names either by `upstream credential`.
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `attachment add <tenant> <extension> <file or -> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]` | attaches a document to a body of the tenant's own source's build, as the server (the CLI acts as the OS: `written_by` `server`, the tenant changes none of it; spec 0053 phase 5b-2); kinds `sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report`. Another source's build's: the API's [catalogue route](../attachments.md#api) | the attachment id |
-| `attachment list <tenant> <extension> [-body-hash <h>]` | the documents the tenant sees: `ID`, `SOURCE`, `BODY`, `KIND`, `TITLE`, `WRITTEN BY` (`source` or `server`), `VISIBILITY`, `HEAD`, `SUMMARY` | |
-| `attachment show <tenant> <extension> <id> [-content]` | its record (its source, who wrote it), or with `-content` its bytes | |
-| `attachment readers` or `administrators` `<tenant> <extension> <id>` | who may read it: any document the tenant sees (the CLI is a server administrator) | |
-| `attachment remove <tenant> <extension> <id>` | any document the tenant sees | |
+| `credential list` | the file's entries, `NAME`, `KIND`, `PREFIXES`, `PUBLIC`; then, when there are any, the rows: `ROW`, `PREFIX`, `TOKEN HOST`, `PUBLIC`, `USED BY` (the upstreams that name it, `-` when none does) | |
+| `credential show <name>` | a row's members, as the API names them, or a file entry's name, kind, prefixes and `allow_public` (`origin: file`; never its settings) | `name:`, `origin:`, `kind:`, `token_url:`, `client_id:`, `scope:`, `audience:` (`-` for none), `prefix:`, `allow_public:`, `used_by:`, `created:`, `changed:`, `version:` |
+| `credential add <name> -prefix <https://…> -token-url <url> -client-id <id> [-scope <s>] [-audience <a>] [-allow-public]` | adds a row; refused without the server's [client key](../signing-keys.md#the-client-key) (`upstreams.client_key`), for a file entry's name, and while an upstream names the name already | the row, as `show` prints it |
+| `credential set <name> [-token-url <url>] [-client-id <id>] [-scope <s>] [-audience <a>] [-allow-public=true\|false]` | changes a row: it reads the row, changes the members the flags name, **keeps every member a flag leaves out** (`-scope ''` and `-audience ''` clear theirs), and writes the whole row with the version read, so a change made in between is refused (`conflict`), never overwritten. The name and the prefix never change (`-prefix` is a usage error); a set that changes nothing writes nothing and says so. A file entry is changed in the file | the row |
+| `credential remove <name>` | removes a row; refused, naming them, while an upstream names it | |
+| `credential check <name>` | one token request for a row now ([Check now](../upstreams.md#credential-rows)), the answer's members printed as the API names them; exits `1` unless the outcome is `ok` | `outcome:`, and `status:`, `error:`, `key_state:`, `host:`, `checked_at:`, `clock_skew_seconds:`, `retry_after_seconds:` when the answer has them |
+| `credential client-key` | the server's client key, opened with every check when it is not yet: its fingerprint, its protection and its public key, the PKIX PEM block a token endpoint registers; exits `1` without `upstreams.client_key` | `fingerprint:`, `protection:`, then the PEM block |
+
+## Attachments
+
+Documents are about a source's build ([Attachments](../attachments.md)); the commands act on the
+server's routes (`/api/v1/catalogue/{source}/extensions/{ext}/attachments`), any source by its form.
+The CLI acts as the OS, a server administrator: what it writes is the server's (`written_by`
+`server`), and it changes any document.
+
+| Command | What it does | Output |
+| --- | --- | --- |
+| `attachment add <source> <extension> <file or -> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]` | attaches a document to a body of the source's build of the extension; kinds `sbom`, `vulnerabilities`, `review`, `provenance`, `notes`, `report` | the attachment id |
+| `attachment list <source> <extension> [-body-hash <h>]` | every document of the source's entry, whoever wrote it, and the server's documents a purged build's tombstone keeps: `ID`, `SOURCE`, `BODY`, `KIND`, `TITLE`, `WRITTEN BY` (`source` or `server`), `VISIBILITY`, `HEAD`, `BUILD PURGED`, `SUMMARY` | |
+| `attachment show <source> <extension> <id> [-content]` | its record (its source, who wrote it), or with `-content` its bytes | |
+| `attachment readers` or `administrators` `<source> <extension> <id>` | who may read it, of any document of the entry | |
+| `attachment remove <source> <extension> <id>` | any document of the entry | |
 | `attachment … -type <package type>` | every attachment command: the extension's [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default) | |
+| `documents list <tenant>` | the tenant's visibility rows: the entries, of any source, whose documents the tenant sees beyond its own source's: `SOURCE` (by its form: a removed upstream's `upstream-id:<id>`, so its row clears by its id), `NAME`, `TYPE`, `SET BY`, `SET AT` | |
+| `documents set <tenant> <source> <extension> [-type <package type>]` | the tenant sees the entry's documents ([Who sees a document](../attachments.md#who-sees-a-document)); the entry need not have a build yet; a row that is there already is left as it is, and said so. `documents.set` is told in the tenant, at the server and in the source's tenant | |
+| `documents clear <tenant> <source> <extension> [-type <package type>]` | no longer (`documents.clear`, told as `documents.set` is); refused when the tenant has no such row | |
 
 See [Attachments](../attachments.md).
 

@@ -1108,8 +1108,9 @@ bootstrap:
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential naming one of `upstreams.credentials` covers the prefix and allows public
       releases when the upstream makes them; any other name is taken for a credential row and
-      checked so when the plan reads the upstream (a row is written over the API once the server
-      runs: a first start names file entries);
+      checked so when the plan reads the upstream (a row is written over the API or with
+      `kista admin credential add`: a first start's section names a file entry, or a row the CLI
+      wrote before it);
     - the ceilings (`limits.ceilings`): by default 100 upstreams on the server, 1,000 names, 100
       versions per name, 10 keys, and 20,000 cells per upstream counted from the
       DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB

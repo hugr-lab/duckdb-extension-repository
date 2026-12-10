@@ -186,8 +186,9 @@ func (s *Service) check(sp Spec) error {
 	return nil
 }
 
-// fileEntry refuses a file entry's name (one name space): it is changed in the configuration file.
-func (s *Service) fileEntry(name string) error {
+// FileEntry refuses a file entry's name (one name space): it is changed in the configuration file.
+// kista admin credential set asks it before it reads the row it changes (spec 0053 phase 5c-4).
+func (s *Service) FileEntry(name string) error {
 	if _, ok := s.Configured[name]; ok {
 		return fmt.Errorf("%w: %s is upstreams.credentials' entry: it is changed in the configuration file", ErrFileEntry, name)
 	}
@@ -242,7 +243,7 @@ func (s *Service) Add(ctx context.Context, a authz.Actor, sp Spec) (View, error)
 	if err := s.check(sp); err != nil {
 		return View{}, err
 	}
-	if err := s.fileEntry(sp.Name); err != nil {
+	if err := s.FileEntry(sp.Name); err != nil {
 		return View{}, err
 	}
 	if err := s.signable(); err != nil {
@@ -282,7 +283,7 @@ func (s *Service) Put(ctx context.Context, a authz.Actor, sp Spec, expected int6
 	if err := s.admin(ctx, a); err != nil {
 		return View{}, err
 	}
-	if err := s.fileEntry(sp.Name); err != nil {
+	if err := s.FileEntry(sp.Name); err != nil {
 		return View{}, err
 	}
 	if !credentialName.MatchString(sp.Name) { // a path that names no credential

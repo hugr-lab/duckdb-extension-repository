@@ -364,18 +364,21 @@ Who sets them:
 | Source | Who writes the metadata |
 | --- | --- |
 | the tenant's own (`tenant:<tenant>`) | a tenant-wide administrator, a server administrator, or any of its publisher keys, by a [signed request](publishing.md#an-entrys-icon-and-summary) |
-| an upstream's (`upstream:<name>`) | a server administrator: on the server's route (`GET` and `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`, `kista admin catalogue meta upstream:<name> …`), or on a tenant's route as the server's write; a tenant's principal's write is `403` |
+| an upstream's (`upstream:<name>`) | a server administrator: on the server's route (`GET` and `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`, as `kista admin catalogue meta` does), or on a tenant's route as the server's write; a tenant's principal's write is `403` |
 | another tenant's | its own tenant's writers, and a server administrator (on the server's route, or on this tenant's route as the server's write); this tenant's principals read it without `set_by`, a write `403` |
-| a deleted tenant's | a server administrator, on the server's route only (`kista admin catalogue meta tenant:<name> …`, no tenant named) |
+| a deleted tenant's | a server administrator, on the server's route only |
+
+`kista admin catalogue meta <source> <name>` acts on the server's route, any source by
+[its form](api.md#a-sources-forms):
 
 ```bash
-kista admin catalogue meta acme tenant:acme maps                    # the metadata, and who set it
-kista admin catalogue meta acme tenant:acme maps -summary "Vector tiles for the maps team" -icon maps.png
-kista admin catalogue meta acme tenant:acme maps -clear-icon        # the summary stays
-kista admin catalogue meta acme tenant:acme maps -docs https://docs.example/maps \
+kista admin catalogue meta tenant:acme maps                    # the metadata, and who set it
+kista admin catalogue meta tenant:acme maps -summary "Vector tiles for the maps team" -icon maps.png
+kista admin catalogue meta tenant:acme maps -clear-icon        # the summary stays
+kista admin catalogue meta tenant:acme maps -docs https://docs.example/maps \
   -repository https://github.com/acme/maps -license "Apache-2.0"
-kista admin catalogue meta acme tenant:acme maps -clear-docs        # the other members stay
-kista admin catalogue meta upstream:core json -summary "JSON"         # the server's route: no tenant
+kista admin catalogue meta tenant:acme maps -clear-docs        # the other members stay
+kista admin catalogue meta upstream:core json -summary "JSON"  # an upstream's entry
 ```
 
 A member not named keeps its value (`-summary`, `-icon`, `-docs`, `-homepage`, `-repository`,

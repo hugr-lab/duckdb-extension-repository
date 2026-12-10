@@ -64,8 +64,8 @@ func TestAdminPackageTypes(t *testing.T) {
 	run(1, "catalogue", "list", "acme", "-type", "nope")
 	run(1, "license", "list", "acme", "-type", "nope")
 	// a package's attachments are of its type
-	run(0, "attachment", "list", "acme", "snowflake", "-type", "test_package")
-	run(1, "attachment", "list", "acme", "snowflake", "-type", "nope")
+	run(0, "attachment", "list", "tenant:acme", "snowflake", "-type", "test_package")
+	run(1, "attachment", "list", "tenant:acme", "snowflake", "-type", "nope")
 	// a placement's builds are of the channel's type: another one is refused, and only place takes it
 	if got := run(1, "release", "place", "acme/prod", "-name", "snowflake", "-source", "tenant", "-version", "1.0", "-type", "test_package"); !strings.Contains(got, "package type") {
 		t.Fatalf("a placement across types: %q", got)

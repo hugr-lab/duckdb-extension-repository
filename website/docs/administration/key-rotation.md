@@ -192,6 +192,7 @@ openssl pkey -in /etc/kista/keys/client-2.pem -pubout          # 2. registered a
 # 3. kista.yaml: upstreams: { client_key: "file:client-2.pem" }, then a rolling restart
 curl -H "Authorization: Bearer $TOKEN" https://kista.example.com/api/v1/credentials/client-key | jq -r .fingerprint
 curl -X POST -H "Authorization: Bearer $TOKEN" https://kista.example.com/api/v1/credentials/enterest/check
+# or, beside the server: kista admin credential client-key; kista admin credential check enterest
 ```
 
 1. **Make the new key** in a key source, for the purpose `client-assertion`.

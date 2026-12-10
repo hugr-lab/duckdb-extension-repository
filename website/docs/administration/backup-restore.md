@@ -127,7 +127,7 @@ kista admin -config /etc/kista/kista.yaml blob verify -full -unmark    # read ev
   or short, the pass stops and marks nothing more: that usually means the wrong store.
 - `-concurrency <n>` (1 to 32, default 4) sets how many records are checked at once.
 - It checks extension bodies only. Attachment contents (`attachments/`) are not covered; check one
-  with `kista admin attachment show <tenant> <extension> <id> -content`.
+  with `kista admin attachment show <source> <extension> <id> -content`.
 
 Outcomes:
 

@@ -289,11 +289,13 @@ one refuses a plan that asks for licences, and a bundle that carries them.
   given out of band, before the old key leaves the source's `.well-known` file. When you rotate
   the bundle key, pin the new key beside the old one, then remove the old one.
 - **Documents.** A bundle carries no documents (reports, reviews, SBOMs): a server administrator
-  attaches them at the site, about the bundle upstream's builds, with the API's catalogue route and a
-  server token (`POST /api/v1/catalogue/upstream:<name>/extensions/{ext}/attachments`; the CLI gains
-  this route later), and makes them visible to the tenants that read them
-  (`PUT /api/v1/tenants/{t}/documents/upstream:<name>/extensions/{ext}`; [Attachments](../attachments.md)).
-  An upstream's name is unique on the server, so the bundle upstream's name names it.
+  attaches them at the site, about the bundle upstream's builds
+  (`kista admin attachment add upstream:<name> <extension> <file> …`, or the API's
+  `POST /api/v1/catalogue/upstream:<name>/extensions/{ext}/attachments` with a server token), and
+  makes them visible to the tenants that read them (`kista admin documents set <tenant>
+  upstream:<name> <extension>`, or `PUT /api/v1/tenants/{t}/documents/upstream:<name>/extensions/{ext}`;
+  [Attachments](../attachments.md)). An upstream's name is unique on the server, so the bundle
+  upstream's name names it.
 - **Autoload.** DuckDB autoloads from the passthrough channel over plain http: set
   `autoinstall_extension_repository` on the clients, and give the site a listener DuckDB's
   built-in client can reach ([Using kista from DuckDB](../duckdb.md#autoloading-and-the-passthrough-channel)).
