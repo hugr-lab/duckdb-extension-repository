@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 implemented (documents and their visibility), 5b-3 implemented (server licence rows), 5b-4 implemented (credentials at the server), 5b-5 implemented (every tenant reads every source)
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -2634,14 +2634,28 @@ placement pass then places into the customer's channel; every tenant reads every
 released; an upstream's name is unique on the server (`409`), and the server's routes name an upstream
 `upstream:<name>`, a removed one `upstream-id:<id>` (they took `upstream:<id>` before); a release of
 another tenant's build shows only `placed_by` and `placed` in its provenance; another tenant's
-upstream is refused to a customer's rule or follow (`400`) until 5b-6 *(5b-5)*; a developer
+upstream was refused to a customer's rule or follow (`400`) until 5b-6 *(5b-5)*; a developer
 organisation's purge is `409` while a customer's channel holds a release of the build: Enterest takes
 the version back, after which a server administrator drops its releases *(5b-5, coordinator,
 review)*. For Enterest to decide *(coordinator, review of 5b-5)*: its organisation-wide `admin` and
 `promote` grants let an organisation's administrator follow, rule or place any developer
 organisation's source in kista directly, around Enterest's flow (a licence gates a paid build only),
 so Enterest decides which grants it gives; and until 5b-6 an organisation's administrator with
-upstream rights takes an upstream's name server-wide (names are unique across tenants).
+upstream rights took an upstream's name server-wide (names are unique across tenants). *(5b-6)*:
+upstreams and bundles are the server's: every upstream route is at `/api/v1/upstreams…` with the
+server token (`tenants/{t}/upstreams…` `404`; `kista admin upstream …` takes no tenant), an
+organisation adds no upstream, and any customer tenant follows, rules, places and licenses any
+upstream (the `400` goes); an upstream's entry's metadata is written at `PUT
+/api/v1/catalogue/{source}/extensions/{ext}/meta`; an upstream's run is `system:upstream:<name>`, and
+`upstream.*`, `bundle.*` (subjects `import:<id>`, `upload:<id>`, `manifest:<id>`) and `license.sync`
+are server events; a customer's watcher may meet `follow.unfit` and `follow.fit` (a passthrough
+channel's upstream made unfit by the server, then fit again); bundles at `/api/v1/bundle-uploads…`
+and `/api/v1/bundle-imports…` (no `any_tenant`), a plan naming no tenant; the server licence rows
+reach every tenant (a tenant lists them, `level` server) and their changes are told in every tenant
+whose channels serve the entry; a credential row's `used_by` names upstreams only; kista refuses
+`upstreams.credentials[].tenants`, `upstreams.bundle_keys[].tenants`,
+`upstreams.bundle_sources[].tenants` and `limits.ceilings.tenant_cells`, so Enterest's kista
+configuration (`deploy/kind/kista.yaml`) drops any of them in the one-step pin move.
 
 **Points for the coordinator** *(drafting)*: the simplest choice consistent with the spec, then the
 alternative. *(coordinator, review, 2026-12-09)*: the plan's review decided P4 (the bump in the
@@ -2786,9 +2800,8 @@ take-backs.
 - **A take-back binds one source** *(coordinator, review of 5b-1)*. It refuses the version, and the
   bodies taken back, from that source only: the same bytes published by another tenant, or brought
   by another upstream of the same repository, are that source's. Banning bytes in a tenant's
-  channels whatever their source is a block, the tenant's. Interim, until 5b-6: a tenant's
-  administrators can add a second upstream of a repository whose version the server took back
-  from the first, and its builds are not taken back; 5b-6 makes upstreams the server's.
+  channels whatever their source is a block, the tenant's. Since 5b-6 only a server administrator
+  adds an upstream, so a second upstream of a repository is the server's own choice.
 - **Fail closed.** A taken-back build is served nowhere and its version never returns. No rule,
   nothing served. A migration refuses a store that is not clean.
 
@@ -2817,25 +2830,25 @@ take-backs.
 | 0005 | One storage domain |
 | 0006 | `publish` and `feed` go; a publisher key holds no grant |
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
-| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5) |
-| 0010 | Source events are server events; the read by source |
+| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6) |
+| 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6) |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5) |
-| 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3) |
-| 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys |
-| 0014 | An import is the server's; an export carries the channel's index; feeds go |
+| 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
+| 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6) |
+| 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant (phase 5b-6) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
-| 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08) |
+| 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6) |
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3) |
 | 0022 | The kit publishes into the catalogue |
 | 0023 | One publisher per tenant: the tenant |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
-| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5) |
-| 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a) |
+| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6) |
+| 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a); the gate per host and asking tenant (phase 5b-6) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
-| 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5) |
-| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5) |
-| 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4) |
+| 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5); any upstream's (phase 5b-6) |
+| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6) |
+| 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4); `upstreams` counts the server's upstreams, `tenant_cells` goes (phase 5b-6) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |
 | 0041 | The catalogue read is filtered to the reader's channels |
@@ -2844,7 +2857,7 @@ take-backs.
 | 0044 | A credential row's token endpoint and prefix, a server administrator's, are hosts `egress.hosts` checks (phase 5b-4) |
 | 0045 | Superseded but the `report` kind and its page; a report is the server's to write (phase 5b-2) |
 | 0046 | The rules for feeds, statements and the relay go with them |
-| 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4) |
+| 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4); `credentials[].tenants` goes (phase 5b-6) |
 | 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded |
 | 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4) |
 | 0052 | Absorbed as phase 1 |

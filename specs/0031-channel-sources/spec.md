@@ -10,6 +10,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: succession goes: a rule naming a removed source counts as none and records the source it replaced (`channel_sources.replaced`), whose releases alone the channel serves until the rule's source has a current release of the name; every rule has a mode (migration 0066 converts the rules without one); `follow_skips` goes (`follow.skip` is told once per new build).
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: the sources are `upstream:<id>` and the tenant's own, `tenant:<id>` (shown `tenant:<name>`): `publisher:<id>` and the bare `tenant` go; the tenant's own source takes `auto` rules and is followed as any source, and the placement pass places from it.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-5): a channel's source resolves server-wide: `tenant:<a tenant's name>` (any tenant's own source), `upstream:<name>` (an upstream's name is unique among the server's live upstreams), `upstream-id:<id>` (a removed upstream's too); labels are read for the sources an answer names. Until 5b-6 a rule takes another tenant's own source, never another tenant's upstream (`400`).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): a rule takes any upstream, the server's (5b-5's `400` for another tenant's upstream goes).
 - **Date**: 2026-10-22
 - **Author**: vgsml, Claude
 

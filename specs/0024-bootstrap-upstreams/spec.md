@@ -4,6 +4,7 @@
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: the bootstrap's versions have no `core_extensions`, its entries no `allow_reserved`.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: an upstream has no home channel: the bootstrap's `channel:` makes the upstream and a follow of it in that channel (a passthrough channel's one follow).
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): the bootstrap's `client_key` goes (a section naming it is refused, an unknown member): the server's client key is the setting `upstreams.client_key`; a channel key that is the server's client key is refused in the plan.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): a section's `upstreams` are sugar for a server upstream and its follow in the section's channel: one of the name the server holds is reused when its spec is the section's and refused at plan time otherwise; `credential` names a server credential (a file entry checked at load, a row at plan time); the count is the server's (`limits.ceilings.upstreams`).
 - **Date**: 2026-10-20
 - **Author**: vgsml, Claude
 
