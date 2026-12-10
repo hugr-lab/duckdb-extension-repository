@@ -2402,7 +2402,9 @@ and works after it, in the interim written with it. No new test waits out a real
          (`dropFollows`, after its sources are marked, as an upstream's removal does); its licence
          keys keep counting wherever a reading tenant still releases its build (`sourceCounts`: a
          tenant's key rows count whatever its state, a removed upstream's for nothing; the snapshot's
-         `BuildKids` too), so a paid extension keeps working there.
+         `BuildKids` too), so a paid extension keeps working there; a licence imported before is served,
+         and a new import into the entry is `400` (its source is removed: a renewal stops with the
+         deletion) *(drafting: `entry` unchanged; for the owner if renewals must go on)*.
        - A take-back's and a lift's events told in the source's tenant count its own channels
          holding the version (`channels`); the server's copy keeps the total *(coordinator, review)*.
        - An entry's metadata or icon write marks the name in every signed channel of the type, of any
