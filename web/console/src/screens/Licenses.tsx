@@ -2,8 +2,10 @@ import { useId, useRef, useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
+import { useHome } from '../lib/home'
 import { seg } from '../lib/http'
 import type { Client } from '../lib/http'
+import { isRemoved, sourceName } from '../lib/sources'
 
 // Licences (spec 0012 phase 1d): the licences the tenant serves: its own, imported by its
 // administrators, and the server rows (spec 0053 phase 5b-3: relayed from a credentialed upstream or
@@ -117,10 +119,11 @@ export function overridden(licenses: License[], ext: string, entry: string): Lic
   return entry ? licenses.find((l) => l.name === ext && l.entry === entry && l.level === 'server') : undefined
 }
 
-/** Whether a licence's entry is a removed upstream's, named by its id form (upstream-id:<id>): its name
- * names no live upstream, so no page of it is linked. */
+/** Whether a licence's entry is a removed upstream's, named by its id form (upstream-id:<id>, spec
+ * 0053 phase 5c-1: the one form that reaches it; lib/sources, isRemoved): its name names no live
+ * upstream, so no page of it is linked. */
 export function removedEntry(entry: string) {
-  return entry.startsWith('upstream-id:')
+  return isRemoved(entry)
 }
 
 /** How a licence arrived, in words: imported here, or the server's (relayed from an upstream, or
@@ -236,6 +239,7 @@ export function Licenses() {
 /** A licence's claims and limits, and what an administrator changes. */
 function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () => void; onRemoved: () => void }) {
   const { client, api } = useTenant()
+  const srcs = useHome()?.reads?.sources // a removed entry named "<name> (removed)" (spec 0053 phase 5c-1)
   const [pending, setPending] = useState<'public' | 'private' | 'remove' | null>(null)
   const { busy, failure, act } = useAction('The licence', onChanged)
   const run = async () => {
@@ -258,7 +262,7 @@ function LicenseView({ l, onChanged, onRemoved }: { l: License; onChanged: () =>
     ['Expires', when(l.expires_at)],
     ['Grace until', when(l.grace_until)],
     ['Signed by', <Mono>{l.key}</Mono>],
-    ['Entry', <><Mono>{l.entry}</Mono>: the catalogue entry it belongs to; a channel serves it where it serves {l.name} from this entry</>],
+    ['Entry', <><Mono>{sourceName(l.entry, srcs)}</Mono>: the catalogue entry it belongs to; a channel serves it where it serves {l.name} from this entry</>],
     // spec 0053 phase 5b-6: the upstream is the server's, its page a server administrator's
     ['Source', l.level === 'server'
       ? <>the server's, from upstream <Mono>{l.upstream ?? ''}</Mono>{removedEntry(l.entry) && ' (removed)'} (its relay, or a bundle)</>

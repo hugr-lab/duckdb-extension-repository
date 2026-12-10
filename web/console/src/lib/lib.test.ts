@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renewAt } from './auth'
 import { Perms } from './context'
 import { apiPrefix, scopeOf } from './scope'
+import { type CatalogueSource, isRemoved, sourceName } from './sources'
 import { days } from '../screens/Stats'
 
 describe('renewAt', () => {
@@ -46,5 +47,26 @@ describe('Perms', () => {
 describe('days', () => {
   it('lists every day of a range', () => {
     expect(days('2026-02-27', '2026-03-02')).toEqual(['2026-02-27', '2026-02-28', '2026-03-01', '2026-03-02'])
+  })
+})
+
+// spec 0053 phase 5c-1: one label per source; a removed one told by its form (upstream-id:<id>) or by the
+// sources list (a deleted tenant's tenant:<name>), and shown by its name, said removed
+describe('a removed source', () => {
+  const srcs: CatalogueSource[] = [{ source: 'upstream-id:u1', kind: 'upstream', name: 'core', removed: true },
+    { source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }, { source: 'tenant:beta', kind: 'tenant', name: 'beta' }]
+  it('is told by its form or the sources list', () => {
+    expect(isRemoved('upstream-id:u2')).toBe(true) // its form, listed or not
+    expect(isRemoved('tenant:gone')).toBe(false) // a deleted tenant's label is a live one's form
+    expect(isRemoved('tenant:gone', srcs)).toBe(true)
+    expect(isRemoved('tenant:beta', srcs)).toBe(false)
+    expect(isRemoved('upstream:core', srcs)).toBe(false)
+  })
+  it('is shown by its name, said removed; any other by its label', () => {
+    expect(sourceName('upstream-id:u1', srcs)).toBe('core (removed)')
+    expect(sourceName('tenant:gone', srcs)).toBe('gone (removed)')
+    expect(sourceName('tenant:beta', srcs)).toBe('tenant:beta')
+    expect(sourceName('upstream-id:u2', srcs)).toBe('upstream-id:u2') // the list names it not: the form itself
+    expect(sourceName('tenant:gone')).toBe('tenant:gone')
   })
 })

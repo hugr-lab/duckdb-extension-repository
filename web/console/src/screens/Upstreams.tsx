@@ -94,8 +94,9 @@ interface Cell {
 
 const kinds: [string, string][] = [['duckdb-core', 'DuckDB core'], ['duckdb-community', 'DuckDB community'], ['repository', 'Another repository']]
 // a cell's outcomes (spec 0053 phase 4b: an upstream fills the catalogue; the channels place;
-// phase 5b-1: taken_back, a body refused because its version or the body is taken back here)
-const outcomes = ['landed', 'unchanged', 'conflict', 'missing', 'rejected', 'blocked', 'taken_back', 'failed']
+// phase 5b-1: taken_back, a body refused because its version or the body is taken back here; phase
+// 5c-1: no intake consults a tenant's block, so no cell is blocked)
+const outcomes = ['landed', 'unchanged', 'conflict', 'missing', 'rejected', 'taken_back', 'failed']
 
 /** A cell's outcome in words: a lazy mirror's not_asked reads as such (spec 0032), a refused
  * taken-back body as taken back (spec 0053 phase 5b-1). */

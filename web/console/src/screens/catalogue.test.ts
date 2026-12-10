@@ -85,8 +85,10 @@ describe('catalogue', () => {
     expect(keptMode({ source: 'tenant:acme', mode: 'follow' }, 'upstream:org')).toMatch(/^manual/)
     expect(keptMode({ source: 'tenant:acme', mode: 'follow' }, 'tenant:acme')).toBe('keep it (follow)')
     expect(keptMode({ source: 'upstream:org', mode: 'manual' }, 'tenant:acme')).toBe('keep it (manual)')
-    expect(changeTo({ name: 'x', source: 'upstream:(removed)', available: { 'upstream:org': 1 } }, 'tenant:acme')).toBe('upstream:org')
-    expect(changeTo({ name: 'x', source: 'upstream:(removed)', available: {} }, 'tenant:acme')).toBe('tenant:acme')
+    expect(changeTo({ name: 'x', source: 'upstream-id:u1', available: { 'upstream:org': 1 } }, 'tenant:acme')).toBe('upstream:org')
+    expect(changeTo({ name: 'x', source: 'upstream-id:u1', available: {} }, 'tenant:acme')).toBe('tenant:acme')
+    expect(changeTo({ name: 'x', source: 'tenant:gone', available: {} }, 'tenant:acme',
+      [{ source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }])).toBe('tenant:acme')
     expect(changeTo({ name: 'x', source: 'upstream:org', available: {} }, 'tenant:acme')).toBe('upstream:org')
   })
   it('counts a reason in bytes', () => {

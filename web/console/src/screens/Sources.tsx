@@ -4,8 +4,8 @@ import { useAction } from '../lib/action'
 import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { type Client, ownSource, seg, sourceSeg } from '../lib/http'
-import { PlaceDialog, compareVersions, modeWords, placeBody, removedSource } from './Catalogue'
-import { catalogueSources } from '../lib/sources'
+import { PlaceDialog, compareVersions, modeWords, placeBody } from './Catalogue'
+import { type CatalogueSource, catalogueSources, isRemoved, sourceName } from '../lib/sources'
 import { passthroughUpstreams, upstreamCandidates } from './Channels'
 import { HoldForm } from './Holds'
 
@@ -50,11 +50,12 @@ export interface FollowRow {
 }
 
 /** The sources a switch may name: those with releases of the name here, the current one, the
- * tenant's own (own). */
-export function sourceChoices(r: SourceRow, own: string): string[] {
+ * tenant's own (own); a removed one is none (spec 0053 phase 5c-1: told by its form, or by the sources
+ * list srcs). */
+export function sourceChoices(r: SourceRow, own: string, srcs?: CatalogueSource[]): string[] {
   const all = new Set([...Object.keys(r.available), own])
   if (r.source) all.add(r.source)
-  return [...all].filter((s) => !s.endsWith('(removed)')).sort()
+  return [...all].filter((s) => !isRemoved(s, srcs)).sort()
 }
 
 /** Whether the catalogue has a version of the rule's source newer than the channel holds (by the
@@ -64,8 +65,8 @@ export function newer(r: Pick<SourceRow, 'current' | 'newest'>) {
 }
 
 /** The source a Change… starts from: the rule's, unless a removed one's (not a source to name). */
-export function changeTo(r: SourceRow, own: string) {
-  return r.source && !removedSource(r.source) ? r.source : (sourceChoices(r, own).find((s) => s !== own) ?? own)
+export function changeTo(r: SourceRow, own: string, srcs?: CatalogueSource[]) {
+  return r.source && !isRemoved(r.source, srcs) ? r.source : (sourceChoices(r, own, srcs).find((s) => s !== own) ?? own)
 }
 
 /** What a change without a mode leaves the rule with, as the server decides it (SetSource): a new rule
@@ -114,6 +115,8 @@ export function holdInput(s: string) {
 export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   const { client, api, perms, tenant } = useTenant()
   const own = ownSource(tenant)
+  // the sources the tenant reads, with the home's reads: which are removed, and their names
+  const srcs = useHome()?.reads?.sources
   const signed = kind === 'signed'
   const passthrough = kind === 'passthrough'
   // the channel's follows: their card, and the mode a follow's rule acts as (spec 0053)
@@ -146,7 +149,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
     if (r && to) act(() => client.put(`${path}/${seg(r.name)}`, { body: mode ? { source: to, mode } : { source: to } })).then(done)
   }
   // the sources the channel's rules and releases name, offered to follow
-  const known = [...new Set(all.flatMap((r) => [r.source, ...Object.keys(r.available)]))].filter((s) => s && !s.endsWith('(removed)')).sort()
+  const known = [...new Set(all.flatMap((r) => [r.source, ...Object.keys(r.available)]))].filter((s) => s && !isRemoved(s, srcs)).sort()
   return (
     <>
       <Note>
@@ -172,10 +175,10 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
             ['Extension', (r) => <Mono>{r.name}</Mono>],
             ['Source', (r) => (r.source ? (
               <span className="flex flex-wrap items-center gap-1">
-                <span className="whitespace-nowrap"><Mono>{r.source}</Mono></span>
+                <span className="whitespace-nowrap"><Mono>{sourceName(r.source, srcs)}</Mono></span>
                 {r.serving && (
                   <span className="chip bg-warning-soft text-warning" title="the removed source this rule replaced: its releases are served until the rule's source has a current release here">
-                    serving&nbsp;<Mono>{r.serving}</Mono>
+                    serving&nbsp;<Mono>{sourceName(r.serving, srcs)}</Mono>
                   </span>
                 )}
               </span>
@@ -194,7 +197,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
               <span className="flex flex-wrap gap-1">
                 {Object.entries(r.available).sort().map(([s, n]) => (
                   <span key={s} className={`chip ${s === (r.serving ?? r.source) ? 'bg-success-soft text-ink' : 'bg-surface-soft text-ink-muted'}`}>
-                    <Mono>{s}</Mono>&nbsp;{n}
+                    <Mono>{sourceName(s, srcs)}</Mono>&nbsp;{n}
                   </span>
                 ))}
               </span>
@@ -207,7 +210,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
             ) : '')],
             ['', (r) => (
               <span role="group" aria-label={`${r.name} source actions`} className="flex gap-1.5">
-                <Button disabled={busy} onClick={() => { setChanging(r); setMode(''); setTo(changeTo(r, own)) }}>Change…</Button>
+                <Button disabled={busy} onClick={() => { setChanging(r); setMode(''); setTo(changeTo(r, own, srcs)) }}>Change…</Button>
                 {signed && r.source && perms.mayPromote(channel, r.name) && <Button disabled={busy} onClick={() => setPlacing(r)}>Place…</Button>}
                 {r.source && <Button disabled={busy} onClick={() => setClearing(r.name)}>Clear…</Button>}
               </span>
@@ -227,7 +230,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); doChange() } }} />
         </Field>
         <datalist id="source-choices">
-          {changing && sourceChoices(changing, own).map((s) => <option key={s} value={s} />)}
+          {changing && sourceChoices(changing, own, srcs).map((s) => <option key={s} value={s} />)}
         </datalist>
         {signed && (
           <Field label="Mode">

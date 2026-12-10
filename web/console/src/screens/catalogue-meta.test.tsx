@@ -94,7 +94,8 @@ describe('entry metadata', () => {
     const own = ['tenant:acme']
     expect(mayEditMeta({ source: 'tenant:acme' }, true, own)).toBe(true)
     expect(mayEditMeta({ source: 'tenant:acme' }, false, own)).toBe(false)
-    expect(mayEditMeta({ source: 'upstream:(removed)' }, true, own)).toBe(false)
+    expect(mayEditMeta({ source: 'upstream-id:u1' }, true, own)).toBe(false)
+    expect(mayEditMeta({ source: 'tenant:gone' }, true, own)).toBe(false)
     // another tenant's own source and any upstream are read, not written here
     expect(mayEditMeta({ source: 'upstream:core' }, true, own)).toBe(false)
     expect(mayEditMeta({ source: 'tenant:beta' }, true, own)).toBe(false)
@@ -105,7 +106,9 @@ describe('entry metadata', () => {
     expect(anotherTenant('tenant:beta', own)).toBe(true)
     expect(anotherTenant('upstream:core', own)).toBe(true)
     expect(anotherTenant('tenant:acme', own)).toBe(false)
-    expect(anotherTenant('upstream:(removed)', own)).toBe(false)
+    // spec 0053 phase 5c-1: a removed source's entry has a page; it is no tenant's own
+    expect(anotherTenant('upstream-id:u1', own)).toBe(true)
+    expect(anotherTenant('tenant:gone', own)).toBe(true)
   })
   it('counts a summary as the server does: code points after NFC', () => {
     expect(codePoints('Cafe' + String.fromCharCode(0x301))).toBe(4)
