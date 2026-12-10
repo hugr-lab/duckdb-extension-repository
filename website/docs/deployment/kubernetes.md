@@ -529,14 +529,15 @@ Each `dns.ipBlocks` entry takes `ports` (default `dns.ports`), UDP and TCP each.
 
 ## Administration
 
-The image has no shell; `kubectl exec` runs kista directly:
+The image has no shell; `kubectl exec` runs kista directly. A configuration that says nothing is
+single-tenant: its tenant, `main`, is made at the first start, and its channels answer at
+`https://<host>/<channel>` ([The server's flavour](../configuration.md#the-servers-flavour)).
 
 ```bash
 alias ka='kubectl -n kista exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml'
-ka tenant create acme
-ka channel create acme/prod -kind signed
-ka catalogue add acme - -name my_ext < my_ext.duckdb_extension   # stdin through exec -i
-ka release place acme/prod -name my_ext -source tenant:acme -version v0.1.0
+ka channel create main/prod -kind signed
+ka catalogue add main - -name my_ext < my_ext.duckdb_extension   # stdin through exec -i
+ka release place main/prod -name my_ext -source tenant:main -version v0.1.0
 ```
 
 `adminJobs` runs recurring commands as CronJobs with the pods' configuration, Secrets and

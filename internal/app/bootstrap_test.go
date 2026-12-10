@@ -26,7 +26,7 @@ func TestServeBootstrapBeforeBind(t *testing.T) {
 	l.Close()
 	cfgPath := filepath.Join(dir, "kista.yaml")
 	body := "profile: dev\nstore: { kind: sqlite, sqlite: { path: " + filepath.Join(dir, "k.db") + " } }\n" +
-		"serve: { public_url: 'http://" + addr + "', listeners: [ { addr: '" + addr + "', scheme: http } ] }\n" +
+		"serve: { public_url: 'http://" + addr + "', multi_tenant: true, listeners: [ { addr: '" + addr + "', scheme: http } ] }\n" +
 		"bootstrap: { tenant: { name: acme, display_name: Acme } }\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

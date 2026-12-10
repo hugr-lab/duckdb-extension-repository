@@ -48,6 +48,10 @@ type Tenant struct {
 	// Limits are its own values of the limits (spec 0038): LimitDefault where the server's default
 	// applies
 	Limits Limits
+	// ShortPrefixAt is when it was marked as a single-tenant server's tenant (spec 0051: the
+	// short-prefix mark), where the server made it or at the server's first start with it, zero for
+	// none: the host's short prefixes are its channels for good.
+	ShortPrefixAt time.Time
 }
 
 // Phase is the tenant's state as the API shows it: active, suspended, deleting or deleted (spec
@@ -118,13 +122,14 @@ type KeyEvent struct {
 
 // --- reads (outside transactions) ---
 
-const tenantCols = "id, name, display_name, state, auth_version, created_at, version, suspended_at, deleting_at, deleted_at, limit_channels"
+const tenantCols = "id, name, display_name, state, auth_version, created_at, version, suspended_at, deleting_at, deleted_at, limit_channels, " +
+	"short_prefix_at"
 
 func scanTenant(r interface{ Scan(...any) error }) (Tenant, error) {
 	var t Tenant
 	var lc sql.NullInt64
 	err := r.Scan(&t.ID, &t.Name, &t.DisplayName, &t.State, &t.AuthVersion, scanTime{&t.CreatedAt}, &t.Version,
-		scanTime{&t.SuspendedAt}, scanTime{&t.DeletingAt}, scanTime{&t.DeletedAt}, &lc)
+		scanTime{&t.SuspendedAt}, scanTime{&t.DeletingAt}, scanTime{&t.DeletedAt}, &lc, scanTime{&t.ShortPrefixAt})
 	t.Limits = Limits{Channels: scanLimit(lc)}
 	return t, err
 }
@@ -387,13 +392,20 @@ FROM key_events e JOIN channel_keys k ON k.id = e.key_id WHERE k.channel_id = ? 
 
 // CreateTenant inserts a tenant (ID, CreatedAt and Version are set here).
 func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
-	if err := ValidName(tn.Name); err != nil {
+	if err := ValidNewName(tn.Name); err != nil { // spec 0051: a creation rule
 		return err
 	}
 	if len(tn.DisplayName) > 200 || strings.ContainsFunc(tn.DisplayName, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	}) || !utf8.ValidString(tn.DisplayName) {
 		return fmt.Errorf("%w: a display name is at most 200 bytes of printable text", ErrInvalid)
+	}
+	// spec 0051: the short-prefix holder's channels keep their short addresses, on any server
+	if holder, err := t.ShortPrefixChannel(ctx, tn.Name); err != nil {
+		return err
+	} else if holder != "" {
+		return fmt.Errorf("%w: the name %s is a channel of tenant %s, which holds them: <public_url>/%s is its channel for good",
+			ErrShortPrefix, tn.Name, holder, tn.Name)
 	}
 	if tn.State == "" {
 		tn.State = TenantActive
@@ -494,7 +506,7 @@ func (t *Tx) GetDuckDBVersion(ctx context.Context, name string) (DuckDBVersion, 
 // CreateChannel inserts a channel: within the tenant's channels limit (spec 0038; the caller holds
 // the tenant's row with an update lock, which orders its channel creates) and MaxChannels.
 func (t *Tx) CreateChannel(ctx context.Context, c *Channel) error {
-	if err := ValidName(c.Name); err != nil {
+	if err := ValidNewName(c.Name); err != nil { // spec 0051: a creation rule
 		return err
 	}
 	if c.PackageType == "" {

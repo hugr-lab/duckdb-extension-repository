@@ -112,7 +112,10 @@ flowchart TD
 5. **Check each signing key**: `kista admin -config kista.yaml key check -signer <ref>`
    ([Signing keys](../signing-keys.md)).
 6. **Register DuckDB versions**: `version add` with their C API maxima.
-7. **Create the tenant**: `tenant create`.
+7. **The tenant**: a single-tenant server (the default) has its tenant, `main` or
+   `serve.default_tenant`, made by `migrate` on a fresh store; a multi-tenant server
+   (`serve.multi_tenant: true`) creates each with `tenant create`
+   ([The server's flavour](../configuration.md#the-servers-flavour)).
 8. **Create channels**: `channel create` (`signed` or `passthrough`), then `channel versions -add`.
 9. **Bind keys** to each signed channel: `key add <tenant>/<channel> -signer <ref> -active`.
 10. **Issuers and administrators**: `issuer add`, `tenant audience add` if the issuer cannot use the

@@ -495,7 +495,8 @@ The build fails on a broken link or anchor. Pull requests that touch `website/` 
 
 A shell block on the Air-gapped sites page marked `ci=connected` or `ci=site` (in the fence's
 meta, after the title) is run by the `air-gapped` workflow, in order; `ci=connected-release` and
-`ci=site-release` only once a release exists. Run it locally with
+`ci=site-release` only once a release exists. A yaml block marked `ci=config` is added to both
+sides' `kista.yaml`, and one marked `ci=site-config` to the site's. Run it locally with
 `TOOLS=<linux cosign, oras and gh> deploy/air-gapped/test.sh`.
 
 Write pages in plain, short sentences. In prose, escape `<` and `{` (or put them in backticks), or

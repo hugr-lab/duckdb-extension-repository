@@ -17,6 +17,28 @@ import (
 type Service struct {
 	Store *store.Store
 	Authz authz.Authorizer
+	// DefaultTenant is a single-tenant server's tenant (spec 0051: serve.default_tenant, or main), ""
+	// on a multi-tenant server: it is the one tenant made and is not deleted, and no channel is made
+	// with a tenant's name. The refusal lives in each process's configuration.
+	DefaultTenant string
+}
+
+// singleTenant is the refusal of a tenant other than a single-tenant server's (spec 0051).
+func (s *Service) singleTenant() *Refusal {
+	return &Refusal{fmt.Sprintf("this server is single-tenant: its one tenant is %s (serve.default_tenant); a server of several tenants "+
+		"says serve.multi_tenant: true", s.DefaultTenant)}
+}
+
+// tenantNamed refuses, on a single-tenant server, a channel named as a tenant row, a deleted
+// tenant's too (spec 0051): its short address would be that tenant's long one.
+func (s *Service) tenantNamed(ctx context.Context, tx *store.Tx, channel string) error {
+	if s.DefaultTenant == "" {
+		return nil
+	}
+	if held, err := tx.TenantNamed(ctx, channel); err != nil || !held {
+		return err
+	}
+	return &Refusal{fmt.Sprintf("channel %s: the name is a tenant's: on a single-tenant server https://<host>/%s/… is that tenant's address", channel, channel)}
 }
 
 // CreateTenant creates a tenant (server-wide action).
@@ -31,10 +53,20 @@ func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, nam
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return store.Tenant{}, err
 	}
+	if s.DefaultTenant != "" && name != s.DefaultTenant { // spec 0051: one tenant
+		return store.Tenant{}, s.singleTenant()
+	}
 	t := store.Tenant{Name: name, DisplayName: displayName}
-	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+	// spec 0051: under the short-prefix lock, a tenant is made apart from a mark; a single-tenant
+	// server's tenant is marked where it is made
+	err := s.Store.InTx(ctx, store.ShortPrefixLock, func(tx *store.Tx) error {
 		if err := tx.CreateTenant(ctx, &t); err != nil {
 			return err
+		}
+		if s.DefaultTenant != "" {
+			if _, err := tx.MarkShortPrefix(ctx, t.Name); err != nil {
+				return err
+			}
 		}
 		fields := map[string]any{"name": t.Name, "display_name": t.DisplayName}
 		if err := tx.Event(ctx, "", a.String(), "tenant.create", "tenant:"+t.Name, fields); err != nil {
@@ -42,6 +74,9 @@ func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, nam
 		}
 		return s.setLimits(ctx, tx, a, &t, limits, "") // beside tenant.create, in the server's events
 	})
+	if errors.Is(err, store.ErrShortPrefix) {
+		return t, &Refusal{strings.TrimPrefix(err.Error(), "store: ")}
+	}
 	if errors.Is(err, store.ErrExists) {
 		// spec 0019: a tombstone keeps its name for good
 		if old, gerr := s.Store.GetTenantAny(ctx, name); gerr == nil && !old.DeletingAt.IsZero() {
@@ -242,8 +277,12 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 		return c, err
 	}
 	// spec 0038: an update lock on the tenant's row orders its channel creates against its channels
-	// limit (and a change of its limits)
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, nil, func(tx *store.Tx) error {
+	// limit (and a change of its limits); spec 0051: the short-prefix lock, first, orders a channel
+	// against a tenant of its name being made (Tx.CreateTenant's rule on the holder's channels)
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.ShortPrefixLock}, func(tx *store.Tx) error {
+		if err := s.tenantNamed(ctx, tx, name); err != nil {
+			return err
+		}
 		c.TenantID = t.ID
 		if err := tx.CreateChannel(ctx, &c); err != nil {
 			return err
@@ -281,7 +320,8 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 	} else if err != nil {
 		return c, err
 	}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.Shared(store.UpstreamLock(id))}, func(tx *store.Tx) error {
+	// spec 0051: the short-prefix lock first, as CreateChannel takes it
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.ShortPrefixLock, store.Shared(store.UpstreamLock(id))}, func(tx *store.Tx) error {
 		u, err := tx.GetUpstreamByID(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: upstream %s is none of the server's", store.ErrInvalid, upstream)
@@ -290,6 +330,9 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 			return err
 		}
 		if err := store.PassthroughUpstream(u); err != nil {
+			return err
+		}
+		if err := s.tenantNamed(ctx, tx, name); err != nil {
 			return err
 		}
 		c.TenantID = t.ID

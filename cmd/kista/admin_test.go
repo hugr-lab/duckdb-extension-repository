@@ -108,7 +108,7 @@ func TestAdminCLI(t *testing.T) {
 	cfg := filepath.Join(dir, "kista.yaml")
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
 		"rotation: { min_trusted: 0s, min_demoted: 0s }\nsigners: { file_dir: "+keys+" }\n"+
-		"serve: { public_url: 'https://kista.example' }\n"+
+		"serve: { public_url: 'https://kista.example', multi_tenant: true }\n"+
 		"egress: { ca_file: "+caFile+", allow: [{ cidr: 127.0.0.1/32, ports: ["+strconv.Itoa(idpPort)+"] }] }\n"+
 		"upstreams: { credentials: [{ name: src, prefixes: ['"+idp.URL+"/'], kind: token_file, token_file: "+
 		filepath.Join(dir, "token")+" }] }\n"), 0o600)
@@ -859,7 +859,7 @@ func TestAdminTenantDelete(t *testing.T) {
 	}
 	cfg := filepath.Join(dir, "kista.yaml")
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
-		"signers: { file_dir: "+keys+" }\ntenants: { min_suspended: 0s }\n"), 0o600)
+		"signers: { file_dir: "+keys+" }\ntenants: { min_suspended: 0s }\nserve: { multi_tenant: true }\n"), 0o600)
 	run := func(want int, args ...string) string {
 		t.Helper()
 		var out, errw bytes.Buffer
@@ -918,7 +918,7 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 	config := func(minimum string) string {
 		p := filepath.Join(dir, "kista-"+minimum+".yaml")
 		os.WriteFile(p, []byte("profile: prod\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
-			"tenants: { min_suspended_floor: 1s, min_suspended: "+minimum+" }\n"), 0o600)
+			"tenants: { min_suspended_floor: 1s, min_suspended: "+minimum+" }\nserve: { multi_tenant: true }\n"), 0o600)
 		return p
 	}
 	long, short := config("30s"), config("1s")

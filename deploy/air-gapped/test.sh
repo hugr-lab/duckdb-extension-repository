@@ -5,7 +5,8 @@
 # side works in its own directory; only transfer/ in it is shared (the media). The values the page
 # carries out of band (the trusted root's hash, the bundle key's fingerprint) are read from the
 # connected side's directory, never from transfer/: the yaml block marked ci=site-config is
-# appended to the site's kista.yaml with the fingerprint, TRUSTED_ROOT_SHA256 set at the site.
+# appended to the site's kista.yaml with the fingerprint, TRUSTED_ROOT_SHA256 set at the site. A yaml
+# block marked ci=config is appended to both sides' kista.yaml.
 # Against the last release; before the first one, against :edge (signed by image.yml), without the
 # blocks marked ci=*-release (there is no chart or binary yet).
 #
@@ -136,7 +137,7 @@ python3 - "$page" "$work/blocks" <<'EOF'
 import os, re, sys
 page, out = sys.argv[1], sys.argv[2]
 os.makedirs(out)
-lang = {"connected": "bash", "connected-release": "bash", "site": "bash", "site-release": "bash", "site-config": "yaml"}
+lang = {"connected": "bash", "connected-release": "bash", "site": "bash", "site-release": "bash", "site-config": "yaml", "config": "yaml"}
 n, block, lines = 0, None, []
 for line in open(page):
     s = line.strip()
@@ -175,6 +176,9 @@ for f in "$work"/blocks/*; do
 		fi
 		docker exec -i ${oob[@]+"${oob[@]}"} "kista-airgap-$side-$id" bash -euo pipefail -c "$prelude
 $(cat "$f")"
+		;;
+	config)
+		for side in connected site; do cat "$f" >>"$work/$side/etc/kista.yaml"; done
 		;;
 	site-config)
 		fp=$(cat "$work/connected/work/bundle-key.fingerprint")

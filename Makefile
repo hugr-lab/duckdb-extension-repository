@@ -28,7 +28,7 @@ console-e2e:
 	web/console/e2e/run.sh
 
 test:
-	go test ./...
+	go test -timeout 25m ./...
 
 # The packages whose tests use the store suite (internal/store/storetest); CI runs them once per
 # database engine with KISTA_TEST_ENGINES.

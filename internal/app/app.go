@@ -388,7 +388,7 @@ func NewServices(cfg config.Config, s *store.Store, az authz.Authorizer) (*Servi
 	return &Services{
 		Store:    s,
 		Sources:  reg,
-		Tenants:  &tenants.Service{Store: s, Authz: az},
+		Tenants:  &tenants.Service{Store: s, Authz: az, DefaultTenant: cfg.DefaultTenant()},
 		Keys:     ks,
 		Releases: rel,
 		Auth: &tenants.AuthAdmin{Store: s, Authz: az, Fetch: eg, Hosts: eg, PublicURL: cfg.Serve.PublicURL,

@@ -14,6 +14,9 @@ type Console struct {
 	AdminTokenMaxAge int64  // seconds
 	Audience         string // the server tokens' audience the console asks for
 	Issuers          []tenants.ConsoleIssuer
+	// DefaultTenant is a single-tenant server's tenant (spec 0051), "" on a multi-tenant server: the
+	// answer's default_tenant, present when set.
+	DefaultTenant string
 }
 
 func (h *Handler) serverConsole(w http.ResponseWriter, r *http.Request, _ caller, _ params) {
@@ -22,8 +25,12 @@ func (h *Handler) serverConsole(w http.ResponseWriter, r *http.Request, _ caller
 		notFound(w)
 		return
 	}
-	reply(w, r, http.StatusOK, map[string]any{"environment": c.Environment, "admin_token_max_age": c.AdminTokenMaxAge,
-		"audience": c.Audience, "issuers": nonNil(c.Issuers)}, "", noStore)
+	body := map[string]any{"environment": c.Environment, "admin_token_max_age": c.AdminTokenMaxAge,
+		"audience": c.Audience, "issuers": nonNil(c.Issuers)}
+	if c.DefaultTenant != "" {
+		body["default_tenant"] = c.DefaultTenant
+	}
+	reply(w, r, http.StatusOK, body, "", noStore)
 }
 
 func (h *Handler) tenantConsole(w http.ResponseWriter, r *http.Request, c caller, _ params) {

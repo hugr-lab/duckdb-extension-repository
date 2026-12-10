@@ -67,3 +67,40 @@ serve:
 		t.Fatalf("http public_url on loopback in dev: %v", err)
 	}
 }
+
+// Spec 0051: the flavour. Told nothing a server is single-tenant, its tenant main; default_tenant
+// names another; multi_tenant: true is a multi-tenant server, with no default tenant; both set is
+// refused, as is a default tenant a new tenant could not be named; both settings are file-only.
+func TestServeFlavour(t *testing.T) {
+	for file, want := range map[string]string{
+		base: "main",
+		base + "serve: { default_tenant: acme }\n":                   "acme",
+		base + "serve: { multi_tenant: true }\n":                     "",
+		base + "serve: { multi_tenant: false }\n":                    "main",
+		base + "serve: { multi_tenant: false, default_tenant: t }\n": "t",
+	} {
+		cfg, err := Load(write(t, file), nil)
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if got := cfg.DefaultTenant(); got != want {
+			t.Errorf("%q: the default tenant %q, want %q", file, got, want)
+		}
+	}
+	for name, c := range map[string]struct {
+		file string
+		env  []string
+		want string
+	}{
+		"both":                  {base + "serve: { multi_tenant: true, default_tenant: acme }\n", nil, "a multi-tenant server (serve.multi_tenant: true) has none"},
+		"a bad name":            {base + "serve: { default_tenant: Acme }\n", nil, "serve.default_tenant"},
+		"a reserved name":       {base + "serve: { default_tenant: api }\n", nil, "reserved"},
+		"a root's word":         {base + "serve: { default_tenant: assets }\n", nil, "reserved for a route at the server's root"},
+		"multi_tenant from env": {base, []string{"KISTA_SERVE__MULTI_TENANT=true"}, "can only be set in the config file"},
+		"default from env":      {base, []string{"KISTA_SERVE__DEFAULT_TENANT=acme"}, "can only be set in the config file"},
+	} {
+		if _, err := Load(write(t, c.file), c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

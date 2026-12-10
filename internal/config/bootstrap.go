@@ -211,8 +211,32 @@ func (b Bootstrap) Defaulted() Bootstrap {
 	return b
 }
 
-// Set reports whether the section names anything.
-func (b Bootstrap) Set() bool { return b.Tenant.Name != "" || len(b.Versions) > 0 }
+// Set reports whether the section names anything: a tenant, or the server's versions or upstreams
+// (spec 0051: a section without a tenant is the server's).
+func (b Bootstrap) Set() bool {
+	return b.Tenant.Name != "" || len(b.Versions) > 0 || len(b.Upstreams) > 0
+}
+
+// tenantParts reports whether the section names a tenant's parts: the tenant's own fields, channels,
+// an issuer or grants (spec 0051: a section that does is a tenant's, on a single-tenant server the
+// server's tenant's even when it names none).
+func (b Bootstrap) tenantParts() bool {
+	t := b.Tenant
+	return t.Name != "" || t.DisplayName != "" || len(t.Audiences) > 0 || t.Limits != nil || len(b.Channels) > 0 || b.Issuer != nil ||
+		len(b.Grants) > 0
+}
+
+// forTenant is the section as a server whose default tenant is def reads it (spec 0051): on a
+// single-tenant server a section without a tenant's name that names the tenant's parts is def's,
+// its name filled in; any other section is as written (a multi-tenant server, def "", has no
+// default). Load gives the configuration's section so, so its digest is the same whether the name
+// is written or left out.
+func (b Bootstrap) forTenant(def string) Bootstrap {
+	if def != "" && b.Tenant.Name == "" && b.tenantParts() {
+		b.Tenant.Name = def
+	}
+	return b
+}
 
 // IssuerRecord is the bootstrap's issuer as an issuer record (its claim paths parsed).
 func (b BootstrapIssuer) IssuerRecord() (store.Issuer, error) {
@@ -239,11 +263,19 @@ var (
 )
 
 func validateBootstrap(bad func(string, ...any), c Config) {
-	b := c.Bootstrap
+	def := c.DefaultTenant()
+	b := c.Bootstrap.forTenant(def)
+	switch t := b.Tenant; {
+	case t.Name == "" && b.tenantParts():
+		// spec 0051: a multi-tenant server's section without a tenant is the server's
+		bad("bootstrap.tenant.name is required: the section names a tenant's parts (channels, an issuer, grants or the tenant's fields), " +
+			"and a multi-tenant server's section without a tenant is the server's (versions)")
+		return
+	case def != "" && t.Name != "" && t.Name != def:
+		bad("bootstrap.tenant.name: %s is not this single-tenant server's tenant %s (serve.default_tenant, or main): leave the name out, "+
+			"or set serve.default_tenant: %s", t.Name, def, t.Name)
+	}
 	if !b.Set() {
-		if len(b.Channels) > 0 || b.Issuer != nil || len(b.Grants) > 0 || len(b.Upstreams) > 0 {
-			bad("bootstrap needs a tenant")
-		}
 		return
 	}
 	for i, v := range b.Versions {
@@ -261,8 +293,10 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 		}
 	}
 	t := b.Tenant
-	if err := store.ValidName(t.Name); err != nil {
-		bad("bootstrap.tenant.name: %v", err)
+	if t.Name != "" { // a section without a tenant is the server's (spec 0051)
+		if err := store.ValidName(t.Name); err != nil {
+			bad("bootstrap.tenant.name: %v", err)
+		}
 	}
 	seen := map[string]bool{}
 	once := func(what, v string) {

@@ -6,7 +6,8 @@ title: Tenants and channels
 
 A **tenant** is an organisation's space: its channels, its issuers and grants.
 A **channel** is one DuckDB repository inside a tenant, served at
-`https://<host>/<tenant>/<channel>`. This page sets them up with `kista admin`; the same steps exist
+`https://<host>/<tenant>/<channel>`, and on a single-tenant server also at
+`https://<host>/<channel>` ([One tenant or several](#one-tenant-or-several)). This page sets them up with `kista admin`; the same steps exist
 in the [HTTP API](../api.md) and the [console](../console.md) where noted. The model is in
 [Concepts](../concepts.md); the design is in
 [spec 0003](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0003-store-tenants-keys/spec.md)
@@ -21,6 +22,40 @@ reserved: `api`, `admin`, `healthz`, `readyz`, `metrics`, `static`, `ui`. A name
 is never reused, not even after its tenant is [deleted](#deleting-a-tenant); there is no deletion of
 channels yet. Names are public: anyone can learn that a
 tenant or channel exists; the list of tenants is not public.
+
+More rules apply where a tenant or a channel is made, never to one that exists:
+
+- `livez`, `v2`, `auth`, `oauth`, `login` and `assets` are refused for a new tenant or channel:
+  a later release may give them a route at the server's root. A tenant or channel made before
+  with such a name keeps being served.
+- On a single-tenant server no channel is made with a tenant's name, a deleted tenant's included:
+  its short address would be that tenant's long one. A channel made before with such a name is
+  served at its long address alone (`kista serve` logs each at start).
+- On any server no tenant is made with the name of a channel of the tenant that holds the host's
+  short prefixes ([One tenant or several](#one-tenant-or-several)): that channel's short address
+  is its own for good.
+
+## One tenant or several
+
+A server is single-tenant unless its configuration says `serve.multi_tenant: true`
+([The server's flavour](../configuration.md#the-servers-flavour)). A single-tenant server has one
+tenant, `main` unless `serve.default_tenant` names another, made on a fresh store by `kista admin
+migrate` or the first start; `tenant create` makes no other, and `tenant delete` refuses it while
+it is the default. The tenant is marked as the holder of the host's short prefixes where it is
+made, or at the server's first start (`tenant show`'s `short prefixes`), for good. Its channels answer at `https://<host>/<channel>` and at
+`https://<host>/<tenant>/<channel>`, the same answers. A multi-tenant server has the long form
+only.
+
+| From | To | What it costs |
+| --- | --- | --- |
+| multi-tenant, one tenant `acme` | single-tenant | Replace `multi_tenant: true` with `default_tenant: acme`. Nothing breaks: the long addresses stay and the short ones start; hand those out once every replica has restarted. A channel named `acme`, or as a deleted tenant, keeps its long address only |
+| multi-tenant, several tenants | single-tenant | Suspend and delete the others; the server starts once they are being deleted |
+| single-tenant | multi-tenant | Set `multi_tenant: true` and drop `default_tenant`. **The short addresses stop**: clients that registered one register the long one and reinstall, and a DuckDB secret scoped to a short prefix is made again (one scoped to the host survives); a downstream kista's upstream rows and credentials naming a short prefix are made again |
+| single-tenant | another tenant beside, the short form kept | Not in this release: switch to multi-tenant, or run a second kista |
+| single-tenant `main` | single-tenant under another name | Never: tenants are not renamed, and the host's short prefixes stay with their first tenant |
+| single-tenant | its tenant deleted | Refused while it is the default |
+
+Upgrading a server that already holds tenants is in [Upgrading](upgrading.md).
 
 ## DuckDB versions
 
@@ -57,7 +92,10 @@ ka tenant create acme -display-name "Acme Corp"
 ka tenant list
 ```
 
-`tenant create` prints the new tenant's id. Only server administrators create tenants.
+`tenant create` prints the new tenant's id. Only server administrators create tenants. On a
+single-tenant server the one tenant is the server's (`main` by default), made for you on a fresh
+store; `tenant create` makes no other ([One tenant or several](#one-tenant-or-several)), and the
+example's `acme` is a multi-tenant server's.
 
 Every tenant's bodies live in the one storage domain, `default` ([Storage](../storage.md)); a
 tenant has no domain of its own.
@@ -132,8 +170,9 @@ ka tenant delete acme -confirm acme    # the name twice, so a pasted command can
   `DELETE /api/v1/tenants/{t}` ([HTTP API](../api.md#deleting-a-tenant)), or with **Delete…** in the
   console's server view. A tenant administrator cannot delete its own tenant.
 - The delete is refused for an active tenant, for one suspended for less than the minimum (the
-  answer says when it may be deleted), for one already being deleted, and for one suspended by a
-  kista older than this feature: resume it and suspend it again.
+  answer says when it may be deleted), for one already being deleted, for one suspended by a
+  kista older than this feature (resume it and suspend it again), and for a single-tenant server's
+  tenant while it is the default.
 - `tenant delete` prints the **keys to retire**: the tenant's channel keys (a record of a deletion
   started before spec 0053 phase 5b-4 lists its client keys too), with their fingerprints and signer references. kista only signed with them; disable or destroy
   them in their key sources (Vault, Key Vault, a key file). It also warns when `gc.interval` is `0`,

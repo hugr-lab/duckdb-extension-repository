@@ -72,7 +72,7 @@ are all the kinds in `internal/audit`:
 
 | Group | Kind | Subject | Data fields |
 | --- | --- | --- | --- |
-| Tenants and server | `tenant.create` | `tenant:<name>` | `name`, `display_name` |
+| Tenants and server | `tenant.create` | `tenant:<name>` | `name`, `display_name`; a single-tenant server's tenant made on a fresh store has the actor `system:bootstrap` |
 | | `tenant.limits` | `tenant:<name>` | for the limit changed (`channels`): `old` and `new` (the stored value: a number, `unlimited` or `default`) and `limit` (the value in force); a tenant created with a limit has it in the server's events, beside `tenant.create` (spec 0038) |
 | | `tenant.suspend`, `tenant.resume` | `tenant:<name>` | none |
 | | `tenant.delete` | `tenant:<name>` | `channels` (a count), `suspended_at`, `keys` (the fingerprints), `min_suspended` (the minimum applied, as the configuration writes it: `168h`) |
@@ -134,7 +134,7 @@ are all the kinds in `internal/audit`:
 | | `bundle.upload`, `bundle.upload_complete`, `bundle.upload_abort`, `bundle.upload_fail`, `bundle.upload_expire` | `upload:<id>` | `upload`; created: `size`, `sha256`, `chunk_size`, `dry_run`, `upstreams`; complete: `retry`; fail (the system's): `import`, `error` (a class: `sha256`, `storage`, `interrupted`, `busy`, `bundle key not pinned`, `refused`, `not found`, `malformed`, `failed`); expire (the collector's): `state` (the one it left) |
 | | `bundle.reset` | `upstream:<name>` | `upstream`, `manifest`, `created_at` (the mark it cleared) |
 | | `bundle.export` | `manifest:<id>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`) |
-| | `bootstrap.apply`, `bootstrap.accept`, `bootstrap.rearm` | `tenant:<name>` | `tenant`, `digest`; apply: `source` (the configuration's file, `env:NAME`, or empty), `version`, `host`, `created` (what was made, by kind; last, so a long list is cut first); accept: `previous`. `serve`'s apply has the actor `system:bootstrap`, and so do the events of the objects it makes |
+| | `bootstrap.apply`, `bootstrap.accept`, `bootstrap.rearm` | `tenant:<name>`, or `server` for a section without a tenant (the server's) | `tenant`, `digest`; apply: `source` (the configuration's file, `env:NAME`, or empty), `version`, `host`, `created` (what was made, by kind; last, so a long list is cut first); accept: `previous`. `serve`'s apply has the actor `system:bootstrap`, and so do the events of the objects it makes |
 | | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none; a removed source's form, `upstream-id:<id>` or `tenant:<name>`, when a follow or a placement by hand replaced a removed source's rule), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`; `manual` for a placement by hand writing the name's rule with its release, spec 0053); sources as `tenant:<tenant>`, `upstream:<name>` (spec 0031) |
 | | `source.clear` | `channel:<channel>/ext:<name>` | `name`, `before` |
 | | `release.source` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `before`, `source`: written before slots had a source (spec 0033): the name's source brought a body the slot held from another source, and took its release |

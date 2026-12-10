@@ -384,6 +384,7 @@ func Load(path string, env []string) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
+	cfg.Bootstrap = cfg.Bootstrap.forTenant(cfg.DefaultTenant()) // spec 0051: a section without a tenant's name
 	return cfg, nil
 }
 

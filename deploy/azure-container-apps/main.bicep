@@ -84,7 +84,7 @@ param signerRole string = 'custom'
 @description('upstreams.client_key: the server\'s client key, a signer reference (azure:<key>/<version> of a key in the recipe\'s vault tagged kista-purpose=client-assertion, the identity given the signer\'s role on it), which signs the credential rows\' assertions (spec 0053 phase 5b-4); empty: none.')
 param clientKey string = ''
 
-@description('The bootstrap a first start applies (spec 0020 phase 4a), without keys: { versions, tenant, channel: { name, versions }, issuer, grants }. The channel gets the channel key; empty: no bootstrap.')
+@description('The bootstrap a first start applies (spec 0020 phase 4a), without keys: { versions, tenant, channel: { name, versions }, issuer, grants }. The channel gets the channel key, and the tenant is the server\'s one tenant (serve.default_tenant); empty: no bootstrap, the one tenant main.')
 param bootstrap object = {}
 
 param tags object = {}
@@ -359,17 +359,22 @@ var managed = { kind: 'managed', client_id: identity.properties.clientId }
 var config = {
   azure: { identity: managed }
   store: store
-  serve: {
-    public_url: 'https://${host}'
-    // a rollout lets transfers run up to two minutes (the ingress cuts any at 240 seconds); the
-    // grace period below covers drain + 2 × this + 21 seconds
-    shutdown_timeout: '120s'
-    trusted_proxies: platformRanges
-    listeners: [
-      { addr: ':8443', scheme: 'https', behind_proxy: true }
-      { addr: ':8081', scheme: 'health' }
-    ]
-  }
+  // a single-tenant server (spec 0051) whose tenant is the bootstrap's: its channels also at
+  // https://<host>/<channel>; without a bootstrap, its tenant is main
+  serve: union(
+    {
+      public_url: 'https://${host}'
+      // a rollout lets transfers run up to two minutes (the ingress cuts any at 240 seconds); the
+      // grace period below covers drain + 2 × this + 21 seconds
+      shutdown_timeout: '120s'
+      trusted_proxies: platformRanges
+      listeners: [
+        { addr: ':8443', scheme: 'https', behind_proxy: true }
+        { addr: ':8081', scheme: 'health' }
+      ]
+    },
+    empty(bootstrap) ? {} : { default_tenant: bootstrap.tenant.name }
+  )
   signers: {
     sources: [
       {

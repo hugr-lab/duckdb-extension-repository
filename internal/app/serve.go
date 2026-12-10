@@ -47,6 +47,13 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// spec 0051: a single-tenant server refuses a store of another flavour, and makes its tenant on a
+	// fresh one
+	if cfg.DefaultTenant() != "" {
+		if err := startSingleTenant(ctx, cfg, st, log); err != nil {
+			return err
+		}
+	}
 	// spec 0053 phase 5b-4: the client key opened, one credential name space
 	if err := StartCredentials(ctx, cfg, svc, log); err != nil {
 		return err
@@ -213,8 +220,25 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		ui = c
 	}
+	// the configuration's bootstrap (spec 0020 phase 4a): a replica serves only once it is done
+	if cfg.Bootstrap.Set() {
+		res, err := bootstrap.Run(ctx, BootstrapDeps(svc, log), cfg.Bootstrap, bootstrap.Options{Actor: authz.Bootstrap,
+			Source: cfg.Source, Version: Version, Host: host, Holder: instance})
+		if err != nil {
+			return fmt.Errorf("serve: bootstrap: %w", err)
+		}
+		if res.Applied {
+			log.Info("serve: bootstrap applied", "tenant", cfg.Bootstrap.Tenant.Name)
+		}
+	}
+	// spec 0051: the paths' layout, after the bootstrap (it may make the tenant): a single-tenant
+	// server's tenant's row marked, and the tenants' names its short form reads
+	lay, err := singleTenantLayout(ctx, cfg, st, log)
+	if err != nil {
+		return err
+	}
 	h := serve.NewHandler(st, svc.Keys, bs, serve.Options{Console: ui, CORSOrigins: corsOrigins, Puller: puller, Events: events, Downloads: downloads, Metrics: metrics,
-		Licenses: licenses.Served{Service: svc.Licenses}, Usage: usageCounter,
+		Licenses: licenses.Served{Service: svc.Licenses}, Usage: usageCounter, Layout: lay,
 		PublicURL: cfg.Serve.PublicURL, Verifier: verifier, Server: server, Auths: auths, Snapshots: snaps, API: apiHandler,
 		MaxDownloads: lim.MaxDownloads, MaxDownloadsPerClient: lim.MaxDownloadsPerClient, MinRate: int64(lim.MinRate),
 		WriteIdleTimeout: lim.WriteIdleTimeout, TrustedProxies: cfg.TrustedProxyPrefixes(), Log: log,
@@ -228,17 +252,6 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	srv := &serve.Server{Handler: h, Listeners: ls, TrustedProxies: cfg.TrustedProxyPrefixes(),
 		DrainTimeout: lim.DrainTimeout, ShutdownTimeout: lim.ShutdownTimeout, Log: log}
-	// the configuration's bootstrap (spec 0020 phase 4a): a replica serves only once it is done
-	if cfg.Bootstrap.Set() {
-		res, err := bootstrap.Run(ctx, BootstrapDeps(svc, log), cfg.Bootstrap, bootstrap.Options{Actor: authz.Bootstrap,
-			Source: cfg.Source, Version: Version, Host: host, Holder: instance})
-		if err != nil {
-			return fmt.Errorf("serve: bootstrap: %w", err)
-		}
-		if res.Applied {
-			log.Info("serve: bootstrap applied", "tenant", cfg.Bootstrap.Tenant.Name)
-		}
-	}
 	// bind every listener before any background work (the bootstrap's lease apart): a port in use
 	// fails before a lease is taken
 	if err := srv.Bind(); err != nil {

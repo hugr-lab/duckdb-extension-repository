@@ -17,7 +17,8 @@ The design is in
 [spec 0014](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0014-bundles/spec.md).
 CI runs this page (`.github/workflows/air-gapped.yml`), so a command that stops working fails a
 job. It runs the shell blocks titled "On the connected side" in a container with a network, and
-those titled "At the site" in a container whose only network reaches the site's registry. It sets
+those titled "At the site" in a container whose only network reaches the site's registry, and adds
+the configuration blocks to the sides' `kista.yaml`. It sets
 the variables below to its own values (`file:` signers, an older DuckDB release), and it does not
 run the Helm install. Its kista is built from the same commit as the page. The image, the chart and
 the binary it verifies are the last release's (not a release candidate's).
@@ -55,7 +56,16 @@ administrator at the site blocks it or a server administrator there takes it bac
 
 Each side runs a configured kista: a store, a blob domain with its spool, and on the gateway a
 signer source for its mirror's channel ([Getting started](../getting-started.md),
-[Configuration](../configuration.md)). The blocks below use these variables:
+[Configuration](../configuration.md)). Both kistas on this page are multi-tenant: each holds a
+tenant of its own (`gw`, `acme`), which every command names, so each `kista.yaml` says so, the
+line under its `serve:` ([The server's flavour](../configuration.md#the-servers-flavour)):
+
+```yaml title="/etc/kista/kista.yaml on both sides" ci=config
+serve:
+  multi_tenant: true
+```
+
+The blocks below use these variables:
 
 ```bash
 VERSION=v1.2.0                                  # the kista release

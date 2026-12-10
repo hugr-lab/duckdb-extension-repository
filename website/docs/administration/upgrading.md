@@ -24,7 +24,7 @@ itself, and what a later release may change, is in [Compatibility](../compatibil
   replicas starting together never apply one twice.
 - Applied migrations are recorded in the table `schema_migrations` (`version`, `name`,
   `min_reader`, `applied_at`).
-- A binary's **schema level** is the number of migrations it carries. The next release carries 69; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
+- A binary's **schema level** is the number of migrations it carries. The next release carries 76; v0.1.0 to v0.1.3 carry 28, v0.1.4 29.
 
 ### Who migrates: `store.migrate`
 
@@ -129,7 +129,8 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0075_server_upstreams` | 75 | upstreams, a bundle's uploads and imports, and the sources name no tenant: an older replica reads an upstream, an upload or an import by its tenant; it refuses a store holding an upstream, a build, a row naming a source, or a bundle's upload or import (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
-(licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
+(licences), 0025 (usage reports), 0026 (usage forwarding) and 0076 (the short-prefix mark) are
+additive and keep the previous value. During a rolling
 upgrade to the release with 0024, an upstream removed through an older replica leaves the licences
 it relayed: they are served until their grace ends, or until an administrator removes them
 (`kista admin license remove`). During one to the release with 0025, older replicas answer usage
@@ -191,7 +192,63 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 75)
+## Upgrading to the next release (schema 76)
+
+### One tenant by default (spec 0051)
+
+A server that is told nothing is **single-tenant**: one tenant, `main` (`serve.default_tenant`
+names another), whose channels answer at `https://<host>/<channel>` as well as at
+`https://<host>/<tenant>/<channel>`. A server of several tenants says `serve.multi_tenant: true`
+([The server's flavour](../configuration.md#the-servers-flavour)).
+
+- **Change the configuration in the same change that moves the image to this release** (both
+  settings are file-only; an older kista refuses them as unknown keys, so a rollback to an older
+  image needs the line removed):
+  - a store with several tenants: `serve.multi_tenant: true`;
+  - a store whose one tenant is not `main` (say `acme`): `serve.default_tenant: acme`, or
+    `serve.multi_tenant: true`;
+  - a store whose one tenant is `main`: nothing, but the first start marks `main` as the holder
+    of the host's short prefixes for good: a deployment that will add tenants sets
+    `serve.multi_tenant: true` now.
+
+  Without it the new replicas refuse to start, naming the tenants and the setting
+  (`tenant acme is active or suspended, and this server is single-tenant …: set
+  serve.multi_tenant: true …, or serve.default_tenant: acme`), and the old ones keep serving.
+  `kista admin` runs either way.
+- **A bootstrap section** whose `tenant.name` is not `main` is refused at load on a single-tenant
+  server: set `serve.default_tenant` to it, or `serve.multi_tenant: true`. On a single-tenant
+  server the name may be left out (the same section, the same digest); a section of `versions`
+  alone is the server's, and its events have the subject `server`. On a multi-tenant server a
+  section naming `channels`, an `issuer`, `grants` or the tenant's fields still needs the name.
+- **Migration `0076_short_prefix_mark`** adds a nullable column to `tenants`. It keeps
+  `min_reader` (75): older replicas run beside it. A single-tenant server marks its tenant's row
+  where it makes the tenant, or at its first start (an upgraded store's tenant), and a later
+  single-tenant start under another tenant is refused. `tenant show` and the tenant's API answer
+  show it (`short_prefix_at`).
+- **Before the upgrade, change what you run:**
+  - `kista admin tenant create <name>` and `POST /api/v1/tenants` with any name but the server's
+    tenant's, on a single-tenant server: `409` (the CLI exits `1`), naming `serve.default_tenant`.
+    Scripts that make their own tenant run with a multi-tenant configuration.
+  - `kista admin tenant delete` and `DELETE /api/v1/tenants/{t}` of a single-tenant server's tenant:
+    `409`.
+  - A new tenant or channel named `livez`, `v2`, `auth`, `oauth`, `login` or `assets`: `400` (any
+    server); one that exists keeps being served. On a single-tenant server a new channel named as a
+    tenant (a deleted one's too): `409`, and the bootstrap's plan refuses it. On any server a new
+    tenant named as a channel of the tenant holding the short prefixes: `409`.
+- **What changes:**
+  - On a single-tenant server, `kista admin migrate` and the first start of `kista serve` make
+    the tenant on a store that holds none, unless the bootstrap section is that tenant's
+    (`tenant.create` by `system:bootstrap`); a make that fails stops the start. A store of
+    deleting or deleted tenants alone, without the tenant, does not start, unless the bootstrap
+    section is the tenant's: make it with `kista admin tenant create <tenant>`.
+  - The short form: on a single-tenant server a path's first segment that is a tenant's name (a
+    deleted one's included) is the long form, and any other is a channel of the tenant; both forms
+    give the same answers. A channel named as a tenant is reachable by its long address alone, and
+    `serve` logs each at start. `kista admin bundle export` takes a plan source's short prefix of
+    the server's own channel as its own.
+  - `GET /api/v1/console` has `default_tenant` on a single-tenant server.
+  - The API's routes, a token's canonical audience (`<public_url>/<tenant>`), the console's paths and
+    the events keep the tenant's name.
 
 ### One label for a source, a deleted tenant's builds, what kista says (spec 0053, phase 5c-1)
 

@@ -250,7 +250,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                               take a signed bundle into the server's bundle-mode upstreams
   bundle export -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
                                                               a bundle answering a site's plan, from the server's mirrors
-                                                              or the channels its prefixes name (<public_url>/<tenant>/<channel>);
+                                                              or the channels its prefixes name (<public_url>/<tenant>/<channel>,
+                                                              or <public_url>/<channel> on a single-tenant server);
                                                               -licenses carries the licences the plan asks for
   bundle list [-limit <n>]                                    the server's bundle imports, the newest first
   bundle show <import id>                                     one import: its manifest, bundle key and counts
@@ -311,7 +312,18 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "kista admin:", err)
 			return 1
 		}
-		s.Close()
+		defer s.Close()
+		// spec 0051: a single-tenant server's tenant, made on a fresh store
+		if rest[0] == "migrate" {
+			made, err := app.FreshTenant(ctx, cfg, s)
+			if err != nil {
+				fmt.Fprintln(stderr, "kista admin:", err)
+				return 1
+			}
+			if made {
+				fmt.Fprintf(stderr, "admin tenant create %s (a fresh store: the single-tenant server's tenant) by %s\n", cfg.DefaultTenant(), authz.Bootstrap)
+			}
+		}
 		fmt.Fprintln(stdout, "schema ok")
 		return 0
 	}
@@ -582,6 +594,7 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 		line("display name", t.DisplayName)
 		line("created", ts(t.CreatedAt))
 		line("suspended", tsOpt(t.SuspendedAt))
+		line("short prefixes", tsOpt(t.ShortPrefixAt)) // spec 0051: the host's short prefixes are its since
 		line("deletable from", tsOpt(tenants.DeletableAt(t, a.cfg.Tenants.MinSuspended)))
 		if d != nil {
 			line("deletion by", d.StartedBy)
@@ -2262,6 +2275,9 @@ func (a *adminCmd) bundleExport(ctx context.Context, planFile, keyFile, out stri
 	host, _ := os.Hostname()
 	o.Holder = fmt.Sprintf("admin/%s/%d", host, os.Getpid())
 	o.PublicURL, o.Version = a.cfg.Serve.PublicURL, "kista "+app.Version
+	if o.Layout, err = app.Layout(ctx, a.cfg, a.svc.Store); err != nil { // spec 0051: both forms of an own channel
+		return err
+	}
 	res, err := a.svc.Upstreams.Export(ctx, a.actor, tmp, o)
 	if err != nil {
 		return err

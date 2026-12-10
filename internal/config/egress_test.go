@@ -89,7 +89,7 @@ func TestEgressHostsBootstrap(t *testing.T) {
 	const fp = "sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	sec := func(hosts string) string {
 		return base + "egress: { hosts_enforce: true, hosts: [" + hosts + "] }\n" + `bootstrap:
-  tenant: { name: acme }
+  tenant: { name: main }
   channels: [ { name: prod, kind: signed, versions: [v1.4.1], key: "file:a.pem" } ]
   issuer: { name: entra, url: 'https://login.example/x', jwks_uri: 'https://keys.example/jwks' }
   upstreams:

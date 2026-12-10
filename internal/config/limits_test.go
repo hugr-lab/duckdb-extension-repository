@@ -26,13 +26,13 @@ func TestLimits(t *testing.T) {
 		t.Fatalf("set: %+v %v", l, err)
 	}
 	for _, bad := range []string{"limits: { channels: 1001 }\n", "limits: { channels: -1 }\n", "limits: { channels: lots }\n",
-		"limits: { channels: default }\n", "bootstrap: { tenant: { name: acme, limits: { channels: 5000 } } }\n"} {
+		"limits: { channels: default }\n", "bootstrap: { tenant: { name: main, limits: { channels: 5000 } } }\n"} {
 		if _, err := Load(write(t, base+bad), nil); err == nil || !strings.Contains(err.Error(), "limits") {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
 	for _, gone := range []string{"limits: { bytes: 50GiB }\n", "limits: { upstreams: 3 }\n", "limits: { publishers: 3 }\n",
-		"bootstrap: { tenant: { name: acme, limits: { bytes: 1GiB } } }\n"} {
+		"bootstrap: { tenant: { name: main, limits: { bytes: 1GiB } } }\n"} {
 		if _, err := Load(write(t, base+gone), nil); err == nil {
 			t.Errorf("%s was taken", gone)
 		}
@@ -80,7 +80,7 @@ func TestCeilings(t *testing.T) {
 	}
 	for _, bad := range []string{"limits: { ceilings: { grants: -1 } }\n", "limits: { ceilings: { max_hold: -1h } }\n", "limits: { ceilings: { blocks: 0 } }\n",
 		"limits: { channels: 30, ceilings: { channels: 20 } }\n",
-		"bootstrap: { tenant: { name: acme, limits: { ceilings: { channels: 5 } } } }\n"} {
+		"bootstrap: { tenant: { name: main, limits: { ceilings: { channels: 5 } } } }\n"} {
 		if _, err := Load(write(t, base+bad), nil); err == nil || !strings.Contains(err.Error(), "limits") {
 			t.Errorf("%s: %v", bad, err)
 		}

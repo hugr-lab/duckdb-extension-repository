@@ -67,7 +67,10 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
 - **`bootstrap`** makes the first tenant at the first start (see
   [bootstrap](../configuration.md#bootstrap)), as
   `{ versions, tenant, channel: { name, versions }, issuer, grants }`. The template registers its
-  channel key for the channel, so no key version is ever typed.
+  channel key for the channel, so no key version is ever typed. The server is single-tenant: the
+  template sets `serve.default_tenant` to the section's tenant, whose channels also answer at
+  `https://<host>/<channel>`; without a `bootstrap`, its one tenant is `main`
+  ([The server's flavour](../configuration.md#the-servers-flavour)).
 - **The client key** of the server ([The client key](../signing-keys.md#the-client-key)) is not
   made by the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
   (the tag names the key's one role: `channel-signing` or `client-assertion`, and kista opens a key
@@ -107,8 +110,8 @@ param serverAudiences = ['<the server app id>']
 param serverAdmins = ['subject:entra|<the caller principal object id>']
 ```
 
-- Register an app for the server's audience, and one per tenant; set its
-  `api.requestedAccessTokenVersion` to 2. A tenant's default policy refuses an `api://` identifier
+- Register an app for the server's audience, and one for the tenant (the server's one tenant; on a
+  multi-tenant server, one per tenant); set its `api.requestedAccessTokenVersion` to 2. A tenant's default policy refuses an `api://` identifier
   URI without a verified domain: use `api://<app id>`.
 - A tenant's audience is its app's client id, assigned by a server administrator
   (`POST /api/v1/tenants/<t>/audiences`), and its issuer the same Entra URL
@@ -197,7 +200,8 @@ a managed resource group in your subscription.
     administrators;
   - a single-page app for the server console, with a delegated permission on the server API app,
     consented;
-  - an API app for the first tenant, also with v2.0 tokens and its own role (`kista-tenant-admin`);
+  - an API app for the tenant, also with v2.0 tokens and its own role (`kista-tenant-admin`): the
+    server is single-tenant, its one tenant the one the form names;
   - optionally, in another directory, a single-page app for the tenant's console, with a delegated
     permission on the tenant API app.
 
@@ -208,6 +212,10 @@ a managed resource group in your subscription.
 - **After deployment**, add `https://<kista's host>/ui/server/callback` as the server console app's
   redirect URI, and `https://<kista's host>/ui/t/<tenant>/callback` as the tenant console app's. A
   custom domain is bound as with the recipe.
+- **The names.** The form refuses a tenant or channel name kista reserves (`api`, `admin`,
+  `healthz`, `readyz`, `metrics`, `static`, `ui`, `livez`, `v2`, `auth`, `oauth`, `login`,
+  `assets`), and a channel named as the tenant: its short address, `https://<host>/<channel>`,
+  would be the tenant's long one ([Names](../administration/tenants-and-channels.md#names)).
 - **What it pins.** The package pins kista's image by digest and uses the built-in signer role
   (`signerRole: builtin`). The template makes the keys. At the first start, the bootstrap makes the
   tenant and its channel, registers the keys, and adds the issuer and the administrators' grant.

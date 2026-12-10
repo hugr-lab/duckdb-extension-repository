@@ -348,13 +348,16 @@ func (h *Handler) addCAPI(w http.ResponseWriter, r *http.Request, c caller, p pa
 // --- tenants ---
 
 type tenantOut struct {
-	Name        string       `json:"name"`
-	DisplayName string       `json:"display_name,omitempty"`
-	State       string       `json:"state"` // active, suspended, deleting or deleted (spec 0019)
-	CreatedAt   string       `json:"created_at"`
-	SuspendedAt string       `json:"suspended_at,omitempty"`
-	DeletableAt string       `json:"deletable_at,omitempty"` // server administrators only
-	Deletion    *deletionOut `json:"deletion,omitempty"`     // server administrators only
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name,omitempty"`
+	State       string `json:"state"` // active, suspended, deleting or deleted (spec 0019)
+	CreatedAt   string `json:"created_at"`
+	SuspendedAt string `json:"suspended_at,omitempty"`
+	// ShortPrefixAt is when it was marked as a single-tenant server's tenant (spec 0051: the
+	// short-prefix mark), where the server made it or at its first start with it; absent for none
+	ShortPrefixAt string       `json:"short_prefix_at,omitempty"`
+	DeletableAt   string       `json:"deletable_at,omitempty"` // server administrators only
+	Deletion      *deletionOut `json:"deletion,omitempty"`     // server administrators only
 	// TenantKeys is the server's publishers.tenant_keys (spec 0053 phase 5b-1): false, a server
 	// administrator adds and removes the tenant's publisher keys and its principals upload nothing by
 	// hand (the console hides those controls)
@@ -401,7 +404,8 @@ func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }
 
 func (h *Handler) tenantOf(t store.Tenant) tenantOut {
 	return tenantOut{Name: t.Name, DisplayName: t.DisplayName, State: t.Phase(), CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
-		SuspendedAt: rfc3339(t.SuspendedAt), TenantKeys: h.o.Releases == nil || !h.o.Releases.TenantKeysOff, ETag: versionTag(t.Version)}
+		SuspendedAt: rfc3339(t.SuspendedAt), ShortPrefixAt: rfc3339(t.ShortPrefixAt), TenantKeys: h.o.Releases == nil || !h.o.Releases.TenantKeysOff,
+		ETag: versionTag(t.Version)}
 }
 
 func (h *Handler) listTenants(w http.ResponseWriter, r *http.Request, c caller, _ params) {

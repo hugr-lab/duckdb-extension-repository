@@ -9,3 +9,5 @@ server_issuers      = "[{name: corp, url: 'https://login.example.com/realms/corp
 server_admins       = "['role:corp|kista-admin']"
 deletion_protection = false
 key_deletion_days   = 7
+# several tenants (acme, …), each channel at https://<domain>/<tenant>/<channel> (spec 0051)
+multi_tenant = true

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Serve configures kista serve (spec 0006). Everything but public_url is file-only: listeners,
@@ -25,6 +27,27 @@ type Serve struct {
 	ShutdownTimeout       time.Duration `yaml:"shutdown_timeout" kista:"fileonly"`
 	APIRate               float64       `yaml:"api_rate" kista:"fileonly"`  // requests a second per client on /api/ (default 20)
 	APIBurst              int           `yaml:"api_burst" kista:"fileonly"` // default 40
+	// MultiTenant and DefaultTenant are the server's flavour (spec 0051): a server told nothing is
+	// single-tenant, its one tenant main (DefaultTenant names another), its channels also at
+	// <public_url>/<channel>; a multi-tenant server says so and has the long form only.
+	MultiTenant   bool   `yaml:"multi_tenant" kista:"fileonly"`
+	DefaultTenant string `yaml:"default_tenant" kista:"fileonly"`
+}
+
+// DefaultTenantName is a single-tenant server's tenant when serve.default_tenant names none (spec
+// 0051).
+const DefaultTenantName = "main"
+
+// DefaultTenant is a single-tenant server's tenant (spec 0051): serve.default_tenant, or main; ""
+// on a multi-tenant server, which has no default tenant.
+func (c Config) DefaultTenant() string {
+	switch {
+	case c.Serve.MultiTenant:
+		return ""
+	case c.Serve.DefaultTenant != "":
+		return c.Serve.DefaultTenant
+	}
+	return DefaultTenantName
 }
 
 // Listener is one address kista serves on.
@@ -160,6 +183,16 @@ func validateServe(bad func(string, ...any), c Config) {
 	}
 	if s.WriteIdleTimeout != 0 && s.WriteIdleTimeout < time.Second {
 		bad("serve.write_idle_timeout must be at least 1s")
+	}
+	// spec 0051: both set is the spelling a later release gives to more tenants with the short form
+	// kept; the default tenant passes the rules a new tenant's name meets
+	switch {
+	case s.MultiTenant && s.DefaultTenant != "":
+		bad("serve.default_tenant is a single-tenant server's tenant: a multi-tenant server (serve.multi_tenant: true) has none")
+	case s.DefaultTenant != "":
+		if err := store.ValidNewName(s.DefaultTenant); err != nil {
+			bad("serve.default_tenant: %v", err)
+		}
 	}
 }
 
