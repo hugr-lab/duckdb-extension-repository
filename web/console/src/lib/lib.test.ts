@@ -42,6 +42,16 @@ describe('Perms', () => {
     expect(new Perms(false, [g(['install'])]).anything).toBe(false)
     expect(new Perms(true).channelAdmin('any')).toBe(true)
   })
+
+  // spec 0034: a tenant-wide admin grant of one type covers that type's channels and packages, nothing
+  // tenant-level (the API answers …/decisions and the other tenant reads 404 to it): no tenant
+  // administrator, so the console offers it no home of the catalogue and no decision queue
+  it('counts no tenant-wide grant of one type as a tenant administrator', () => {
+    const typed = new Perms(false, [{ principal: 'subject:corp|x', verbs: ['admin'], package_type: 'duckdb_extension' }])
+    expect(typed.tenantAdmin).toBe(false)
+    expect(typed.anything).toBe(true)
+    expect(new Perms(false, [{ principal: 'subject:corp|x', verbs: ['admin'] }]).tenantAdmin).toBe(true)
+  })
 })
 
 describe('days', () => {

@@ -774,6 +774,7 @@ export function CatalogueNamePage() {
       {meta?.summary && <p className="m-0"><EntrySummary summary={meta.summary} /></p>}
       {entries.error != null && <ErrorBox error={entries.error} />}
       {channels.error != null && <ErrorBox error={channels.error} />}
+      {listed.error != null && <ErrorBox error={listed.error} />}
       {home?.error != null && <ErrorBox error={home.error} />}
       {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
