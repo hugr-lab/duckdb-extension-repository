@@ -467,6 +467,8 @@ func (s *Store) SourceDownloads(ctx context.Context, q SourceStatsQuery) ([]Sour
 			for _, src := range chunk {
 				args = append(args, src)
 			}
+		} else {
+			where += " AND d.source <> ''" // as the named read: no source's row is ''
 		}
 		if q.PackageType != "" {
 			where += " AND c.package_type = ?"

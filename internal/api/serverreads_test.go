@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -181,6 +182,12 @@ func TestDownloadsBySource(t *testing.T) {
 		if detail, _ := r.json(t)["detail"].(string); !strings.HasPrefix(detail, fmt.Sprintf("no such source %q: ", q)) {
 			t.Errorf("?source=%s: %s", q, r.body)
 		}
+	}
+	// a long label is cut in the detail at a rune's start, after 80 bytes at most
+	long := "tenant:" + strings.Repeat("é", 50)
+	if r := call(404, S+"?source="+url.QueryEscape(long), sa); !strings.Contains(r.json(t)["detail"].(string),
+		fmt.Sprintf("%q", "tenant:"+strings.Repeat("é", 36)+"…")) {
+		t.Errorf("a long label: %s", r.body)
 	}
 	// a tenant whose deletion started counts for nothing (spec 0019); its source is still named
 	if err := store.ExecRaw(ctx, m.st, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(m.st, m.st.Now()), other.ID); err != nil {

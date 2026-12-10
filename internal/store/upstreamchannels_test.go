@@ -14,8 +14,9 @@ import (
 
 // Spec 0053 phase 5c-2 (P35): the channels of any tenant that take an upstream's source, by each of
 // ChannelsTaking's clauses (a follow with its mode, a rule, a release), with their counts, a rule a
-// follow wrote (mode follow) not counted; a channel taking another source, or none, is not listed,
-// nor a deleting tenant's; paged by channel id.
+// follow wrote (mode follow) not counted while the channel follows the source, counted once it no
+// longer does (the coordinator's post-PR review: RemoveFollow keeps it, acting as manual); a channel
+// taking another source, or none, is not listed, nor a deleting tenant's; paged by channel id.
 func TestUpstreamChannels(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -68,13 +69,17 @@ func TestUpstreamChannels(t *testing.T) {
 		}
 		acme, other, gone := tenant("acme"), tenant("other"), tenant("gone")
 		follows, rules, holds, both := channel(acme, "follows"), channel(acme, "rules"), channel(other, "holds"), channel(other, "both")
-		elsewhere, deleting := channel(other, "elsewhere"), channel(gone, "deleting")
+		elsewhere, deleting, unfollowed := channel(other, "elsewhere"), channel(gone, "deleting"), channel(acme, "unfollowed")
 		channel(acme, "none") // takes nothing
 		follow(follows, up, store.RuleAuto)
 		rule(follows, "json", up, store.RuleFollow) // the follow's: not a rule of its own
 		rule(rules, "json", up, store.RuleAuto)
 		rule(rules, "parquet", up)
-		rule(rules, "h3", up, store.RuleFollow) // a follow's, the follow gone: not counted
+		rule(rules, "h3", up, store.RuleFollow) // a follow's, with no follow: a rule of its own
+		// followed, a rule the follow wrote, then unfollowed: the rule stays and counts
+		follow(unfollowed, up, store.RuleAuto)
+		rule(unfollowed, "json", up, store.RuleFollow)
+		inTx(t, s, func(tx *store.Tx) error { return tx.RemoveFollow(ctx, unfollowed.ID, up) })
 		release(holds, up)
 		release(holds, up)
 		follow(both, up, store.RuleManual)
@@ -87,8 +92,8 @@ func TestUpstreamChannels(t *testing.T) {
 		if err := store.ExecRaw(ctx, s, "UPDATE tenants SET deleting_at = ? WHERE id = ?", now, gone.ID); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{follows.ID: "acme/follows auto 0 0", rules.ID: "acme/rules - 2 0", holds.ID: "other/holds - 0 2",
-			both.ID: "other/both manual 1 1"}
+		want := map[string]string{follows.ID: "acme/follows auto 0 0", rules.ID: "acme/rules - 3 0", holds.ID: "other/holds - 0 2",
+			both.ID: "other/both manual 1 1", unfollowed.ID: "acme/unfollowed - 1 0"}
 		ids := slices.Sorted(maps.Keys(want))
 		line := func(f store.UpstreamChannel) string {
 			mode := f.Follow

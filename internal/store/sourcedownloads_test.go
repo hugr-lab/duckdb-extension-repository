@@ -54,7 +54,10 @@ func TestSourceDownloads(t *testing.T) {
 			k(prod, own, "acl", "2.0", "linux_amd64", "v2.0.0", "2026-10-21", true):   13,
 			k(gprod, up, "json", "1.0", "linux_amd64", "v2.0.0", "2026-10-20", false): 100,
 			k(drivers, own, "drv", "1.0", "linux_amd64", "", "2026-10-20", false):     1000,
-			k(prod, up, "json", "1.0", "linux_amd64", "v2.0.0", "2026-09-01", false):  10000,
+			// a count without its source, as no store since 4a holds: no source names it, and the read
+			// of every source leaves it out, named or not
+			k(prod, "", "json", "0.9", "linux_amd64", "v2.0.0", "2026-10-20", false): 17,
+			k(prod, up, "json", "1.0", "linux_amd64", "v2.0.0", "2026-09-01", false): 10000,
 		}); err != nil {
 			t.Fatal(err)
 		}

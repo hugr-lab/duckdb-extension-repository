@@ -1164,8 +1164,9 @@ const takingSource = `(EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_i
 
 // UpstreamChannel is a channel that takes an upstream (UpstreamChannels): its tenant's and its own
 // name, its follow's mode (RuleAuto or RuleManual; "" when it does not follow the upstream), and its
-// counts of the rules naming the upstream with a mode of their own (RuleAuto or RuleManual: not a
-// follow's, mode RuleFollow) and of its releases of it (any state).
+// counts of the rules naming the upstream that are its own (RuleAuto or RuleManual; a follow's, mode
+// RuleFollow, only once the channel no longer follows the source: RemoveFollow keeps them, acting as
+// manual) and of its releases of it (any state).
 type UpstreamChannel struct {
 	ChannelID, Tenant, Channel string
 	Follow                     string
@@ -1180,7 +1181,8 @@ func (s *Store) UpstreamChannels(ctx context.Context, source, after string, limi
 	var out []UpstreamChannel
 	err := s.eachRow(ctx, `SELECT c.id, tn.name, c.name,
  (SELECT f.mode FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?),
- (SELECT COUNT(*) FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.source = ? AND cs.mode <> ?),
+ (SELECT COUNT(*) FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.source = ? AND (cs.mode <> ?
+  OR NOT EXISTS (SELECT 1 FROM channel_follows f2 WHERE f2.channel_id = c.id AND f2.source = cs.source))),
  (SELECT COUNT(*) FROM releases r WHERE r.channel_id = c.id AND r.source = ?)
  FROM channels c JOIN tenants tn ON tn.id = c.tenant_id WHERE tn.deleting_at IS NULL AND c.id > ? AND `+takingSource+
 		` ORDER BY c.id`+s.limit(limit), []any{source, source, RuleFollow, source, after, source, source, source},

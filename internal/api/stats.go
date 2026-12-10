@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -397,8 +398,12 @@ func (h *Handler) serverStatsDownloads(w http.ResponseWriter, r *http.Request, c
 		src, err := h.o.Store.ResolveAnySource(r.Context(), label)
 		if errors.Is(err, store.ErrNoSource) {
 			shown := label
-			if len(shown) > 80 {
-				shown = shown[:80] + "…"
+			if len(shown) > 80 { // cut at a rune's start (the coordinator's post-PR review)
+				cut := 80
+				for cut > 0 && !utf8.RuneStart(shown[cut]) {
+					cut--
+				}
+				shown = shown[:cut] + "…"
 			}
 			writeProblem(w, http.StatusNotFound, typeNotFound, fmt.Sprintf("no such source %q: a tenant's is tenant:<name>, an upstream's "+
 				"upstream:<name>, a removed upstream's upstream-id:<id>", shown), true)
