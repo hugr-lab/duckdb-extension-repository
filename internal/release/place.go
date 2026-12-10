@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -792,8 +793,9 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 // Placer runs the placement pass (spec 0033): every Interval, the rules whose source has builds
 // the pass has not looked at, and every SweepEvery all of them; a channel's rules on one replica at a
 // time, Workers channels at once (spec 0053 phase 5b-6, the coordinator's review: one upstream's
-// arrival reaches the channels of every tenant that follows it). Kick makes it look now: an arrival
-// placed where it is placed at once leaves the other channels to the pass.
+// arrival reaches the channels of every tenant that follows it). Kick makes it look now at a
+// source's follows and rules: an arrival placed where it is placed at once leaves the other channels
+// to the pass.
 type Placer struct {
 	Service    *Service
 	Holder     string // this replica
@@ -806,6 +808,8 @@ type Placer struct {
 
 	kickOnce sync.Once
 	kicks    chan struct{}
+	kickMu   sync.Mutex
+	kicked   map[string]bool // the sources kicked since the last kicked pass
 }
 
 // DefaultPlacementWorkers is catalogue.placement_workers' default: channels a pass looks at at once.
@@ -816,13 +820,28 @@ func (p *Placer) kickChan() chan struct{} {
 	return p.kicks
 }
 
-// Kick asks the pass to look now, without waiting for its interval; kicks while one waits are one.
-// It never blocks.
-func (p *Placer) Kick() {
+// Kick asks the pass to look now at a source's follows and rules, without waiting for its interval;
+// kicks while one waits are one pass over their sources. It never blocks.
+func (p *Placer) Kick(source string) {
+	p.kickMu.Lock()
+	if p.kicked == nil {
+		p.kicked = map[string]bool{}
+	}
+	p.kicked[source] = true
+	p.kickMu.Unlock()
 	select {
 	case p.kickChan() <- struct{}{}:
 	default:
 	}
+}
+
+// takeKicked takes the sources kicked since the last kicked pass.
+func (p *Placer) takeKicked() []string {
+	p.kickMu.Lock()
+	defer p.kickMu.Unlock()
+	out := slices.Sorted(maps.Keys(p.kicked))
+	p.kicked = nil
+	return out
 }
 
 var errLeaseLost = errors.New("release: the placement lease was lost")
@@ -843,17 +862,23 @@ func (p *Placer) Run(ctx context.Context) {
 	defer t.Stop()
 	kicks := p.kickChan()
 	last := time.Time{}
-	for {
-		sweep := time.Since(last) >= p.SweepEvery
-		if sweep {
-			last = time.Now()
+	for tick := true; ; {
+		if tick {
+			sweep := time.Since(last) >= p.SweepEvery
+			if sweep {
+				last = time.Now()
+			}
+			p.Once(ctx, sweep)
+		} else if sources := p.takeKicked(); len(sources) > 0 {
+			p.once(ctx, false, sources) // the kicked sources' follows and rules only
 		}
-		p.Once(ctx, sweep)
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			tick = true
 		case <-kicks:
+			tick = false
 		}
 	}
 }
@@ -861,7 +886,10 @@ func (p *Placer) Run(ctx context.Context) {
 // Once makes one pass: the due follows and rules, or every one (sweep); a sweep also lets the
 // collector take landed builds the catalogue keeps no more (catalogue.keep_landed), and tells the
 // other tenants of the take-backs whose fan-out did not finish (spec 0053 phase 5b-1).
-func (p *Placer) Once(ctx context.Context, sweep bool) {
+func (p *Placer) Once(ctx context.Context, sweep bool) { p.once(ctx, sweep, nil) }
+
+// once is Once over every source's follows and rules, or sources' only (a kicked pass).
+func (p *Placer) once(ctx context.Context, sweep bool, sources []string) {
 	if sweep {
 		if n, err := p.Service.TrimLanded(ctx); err != nil {
 			p.Log.Error("release: trimming landed builds", "error", err)
@@ -874,12 +902,12 @@ func (p *Placer) Once(ctx context.Context, sweep bool) {
 			p.Log.Info("release: take-backs told to the tenants holding them", "rows", n)
 		}
 	}
-	follows, err := p.Service.Store.DueFollows(ctx, sweep)
+	follows, err := p.Service.Store.DueFollows(ctx, sweep, sources...)
 	if err != nil {
 		p.Log.Error("release: listing the follows to place", "error", err)
 		return
 	}
-	rules, err := p.Service.Store.DueRules(ctx, sweep)
+	rules, err := p.Service.Store.DueRules(ctx, sweep, sources...)
 	if err != nil {
 		p.Log.Error("release: listing the rules to place", "error", err)
 		return

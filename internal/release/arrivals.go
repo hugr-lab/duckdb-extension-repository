@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -45,7 +48,7 @@ func (s *Service) PlaceArrivals(ctx context.Context, source string, names []stri
 	}
 	// the other channels that take the source, of any tenant, are the pass's: it looks now, not at
 	// its next interval (the coordinator's review of 5b-6)
-	s.kicked()
+	s.kicked(source)
 	return first
 }
 
@@ -124,4 +127,54 @@ func (s *Service) placeArrivals(ctx context.Context, channelID, source string, n
 		}
 	}
 	return first
+}
+
+// UpstreamChanged is what an upstream's change does to the channels that take it (spec 0053 phase
+// 5b-6; the upstream service calls it in the change's transaction, under the upstream's lock taken
+// exclusive): it renews the snapshots of every channel of any tenant that takes the upstream
+// (serving's pull-through follows, allowlists, platforms, states and a passthrough channel's fit), and
+// tells each tenant whose passthrough channel follows it when the change made the upstream unfit or
+// fit again (P25: store.PassthroughUpstream; the channel serves nothing and takes nothing while unfit,
+// and recovers by itself): follow.unfit with the reason, or follow.fit, in the channel's tenant; fit
+// again, the channel's follow and rules are looked at afresh (Tx.LookAgain), so the pass places what
+// arrived meanwhile, a look refused by the change included, with the upstream's visibility then (the
+// coordinator's reviews).
+func UpstreamChanged(ctx context.Context, tx *store.Tx, a authz.Actor, u store.Upstream, fitBefore bool) error {
+	src := store.UpstreamSource(u.ID)
+	ids, err := tx.ChannelsTaking(ctx, src)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := tx.BumpReleaseVersion(ctx, id); err != nil {
+			return err
+		}
+	}
+	unfit := store.PassthroughUpstream(u)
+	if (unfit == nil) == fitBefore {
+		return nil
+	}
+	chs, err := tx.Followers(ctx, src, true)
+	if err != nil {
+		return err
+	}
+	for _, ch := range chs {
+		if ch.Kind != store.ChannelPassthrough {
+			continue
+		}
+		kind, f := audit.Kind("follow.fit"), map[string]any{"source": store.SourceUpstreamPrefix + u.Name}
+		if unfit != nil {
+			kind, f["reason"] = "follow.unfit", strings.TrimPrefix(unfit.Error(), store.ErrInvalid.Error()+": ")+
+				": the passthrough channel serves nothing until its upstream fits again"
+		}
+		if err := tx.Event(ctx, ch.TenantID, a.String(), kind, "channel:"+ch.Name, f); err != nil {
+			return err
+		}
+		if unfit == nil {
+			if err := tx.LookAgain(ctx, ch.ID, src); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

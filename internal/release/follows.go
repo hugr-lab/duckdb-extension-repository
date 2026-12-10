@@ -260,20 +260,28 @@ type FollowLoss struct {
 // lost is told once as follow.skip (FollowLoss), when the source brought a build of it since the
 // follow's last look.
 func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func(context.Context) error) (int, string, error) {
+	// a passthrough channel whose upstream does not fit it takes nothing, and its look is not
+	// recorded: looked at again once it fits (P25, the coordinator's reviews of 5b-6), checked before
+	// the look reads anything else
+	ch, err := s.channelByID(ctx, f.ChannelID)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, "", nil // removed since it was listed
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if unfit, err := s.unfitNow(ctx, ch); err != nil || unfit {
+		if err == nil {
+			err = errUnfit
+		}
+		return 0, "", err
+	}
 	sel, err := s.Store.ChannelSources(ctx, f.ChannelID)
 	if err != nil {
 		return 0, "", err
 	}
 	lk, ok, err := s.followLook(ctx, f, sel)
 	if err != nil || !ok {
-		return 0, "", err
-	}
-	// a passthrough channel whose upstream does not fit it takes nothing, and its look is not
-	// recorded: looked at again once it fits (P25, the coordinator's review of 5b-6)
-	if unfit, err := s.unfitNow(ctx, lk.channel); err != nil || unfit {
-		if err == nil {
-			err = errUnfit
-		}
 		return 0, "", err
 	}
 	names := lk.names

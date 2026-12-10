@@ -158,18 +158,18 @@ func CredentialOf(r store.Release) string {
 	return p.Credential
 }
 
-// SetKick sets what PlaceArrivals calls once it has placed an arrival where it places at once (spec
-// 0053 phase 5b-6, the coordinator's review: the placement pass looks at the other channels then);
-// nil sets none.
-func (s *Service) SetKick(kick func()) { s.kick.Store(kickFn{kick}) }
+// SetKick sets what PlaceArrivals calls, with the arrival's source, once it has placed it where it
+// places at once (spec 0053 phase 5b-6, the coordinator's reviews: the placement pass looks at the
+// source's other follows and rules then); nil sets none.
+func (s *Service) SetKick(kick func(source string)) { s.kick.Store(kickFn{kick}) }
 
 // kickFn is what Service.kick holds (an atomic.Value holds one type, never nil).
-type kickFn struct{ f func() }
+type kickFn struct{ f func(string) }
 
-// kicked calls the placement pass's Kick, when one is set.
-func (s *Service) kicked() {
+// kicked calls the placement pass's Kick for a source, when one is set.
+func (s *Service) kicked(source string) {
 	if k, ok := s.kick.Load().(kickFn); ok && k.f != nil {
-		k.f()
+		k.f(source)
 	}
 }
 
