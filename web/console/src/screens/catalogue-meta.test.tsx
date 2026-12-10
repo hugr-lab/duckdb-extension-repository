@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { ApiError } from '../lib/http'
-import { anotherTenant, base64Of, codePoints, EntryLinks, EntrySummary, foreignUpstream, iconBlob, linkOf, linkProblem, type MetaAnswer, MetaDialog, type MetaLimits, mayEditMeta, metaBody } from './Catalogue'
+import { anotherTenant, base64Of, codePoints, EntryLinks, EntrySummary, foreignUpstream, iconBlob, linkOf, linkProblem, type MetaAnswer, MetaDialog, type MetaLimits, mayEditMeta, mayTake, metaBody } from './Catalogue'
 
 // Spec 0036: an entry's icon and summary in the console. Spec 0050: its links and licence text, and
 // the bounds read from the API.
@@ -111,6 +111,11 @@ describe('entry metadata', () => {
     expect(foreignUpstream('upstream:theirs', own)).toBe(true)
     expect(foreignUpstream('upstream:core', own)).toBe(false)
     expect(foreignUpstream('upstream:(removed)', own)).toBe(false)
+    // the own sources unknown: hidden while read (undefined), offered to a caller who reads no list (null)
+    expect(mayTake('upstream:core', own)).toBe(true)
+    expect(mayTake('upstream:theirs', own)).toBe(false)
+    expect(mayTake('tenant:beta', undefined)).toBe(false)
+    expect(mayTake('upstream:theirs', null)).toBe(true)
   })
   it('counts a summary as the server does: code points after NFC', () => {
     expect(codePoints('Cafe' + String.fromCharCode(0x301))).toBe(4)
