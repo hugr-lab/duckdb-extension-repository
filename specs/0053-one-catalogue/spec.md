@@ -3734,86 +3734,125 @@ to four times the first estimates *(coordinator, review)*.
      list`.
    - **Enterest**: none (it uses the API).
    - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*, the
-     coordinator's brief *(coordinator, brief)*; about 360 lines of Go written and 70 removed, 570 and
-     50 in tests, 160 and 70 in the docs: far under the plan's estimate, the services untouched but
-     one name exported):
+     coordinator's brief *(coordinator, brief)*, the two reviews' decisions *(coordinator, review)*:
+     one grammar, frozen at the release; about 430 lines of Go written and 80 removed, 740 and 60 in
+     tests, 180 and 80 in the docs: far under the plan's estimate, no service changed):
      - **`credential`** (P36; `cmd/kista/admin_credential.go`), over `credential.Service` as
        `/api/v1/credentials` is: `list` (`upstream credentials`' two tables, the rows read first, so a
-       refusal prints no table); `show <name>` (a row's members by the API's names, `-` for an empty
-       `scope` or `audience`, `used_by`, who made and last changed it, its version; a file entry's
-       name, kind, prefixes and `allow_public` with `origin: file`, read first, as `GET
+       refusal prints no table); `show <name>` (a row: its members by the API's names, `-` for an
+       empty `scope` or `audience`, `used_by`, `created: <when> by <actor>`, `changed: …`, `version:`;
+       a file entry: `name`, `origin: file`, `kind`, `prefixes`, `allow_public`, read first, as `GET
        …/credentials/{name}` reads it); `add` (`-prefix`, `-token-url` and `-client-id` required, a
        usage error without them; it prints the row); `set` (*(coordinator, brief)*: **a flag left out
        keeps its value**: the row is read, the flags given change it, `-scope ''` and `-audience ''`
        clear theirs, `-allow-public=false` clears `allow_public`, and `Put` writes the whole row with
        the version read, so a change made in between is `conflict`, never overwritten; no flag, or
-       `-prefix`, is a usage error; a file entry's name is refused before the read by the service's
-       `FileEntry`, exported from `fileEntry` for it, the refusal `Put` gives; a set that changes
-       nothing writes nothing, as `Put`, and says "nothing changed" with no log line); `remove`;
-       `check` (the answer's members by the API's names; exit `1` unless `ok`, as `key check` fails a
-       key *(drafting)*); `client-key` (`OpenClientKey`: a key not opened yet is opened with every
-       check and its fingerprint claimed, as at a start; its fingerprint, its protection, then the
-       PKIX PEM block; exit `1` naming `upstreams.client_key` without one *(drafting: the API's
-       `404`)*). `upstream credentials` goes. A flag a command does not take, or an argument more, is
-       a usage error.
+       `-prefix`, is a usage error; a set that changes nothing writes nothing, as `Put`, and says
+       "nothing changed" with no log line); `remove`; `check` (the answer's members by the API's
+       names; exit `1` unless `ok`, as `key check` fails a key *(coordinator, review)*);
+       `client-key` (*(coordinator, review)*: `OpenClientKey`, so a key not opened yet is opened with
+       every check and its fingerprint claimed, as at a start, and the docs say to run it with the
+       server's configuration; the PKIX PEM block alone on standard output, so `> client.pub` keeps
+       it, `fingerprint:` and `protection:` (when the key source tells one) on standard error; exit
+       `1` naming `upstreams.client_key` without one). `upstream credentials` goes. A flag a command
+       does not take, or an argument more, is a usage error.
+     - **One file-entry check** *(coordinator, review)*: `adminCmd.fileEntry` (the file's entries, as
+       the API's `fileEntry` reads them) serves `show` and refuses `set` of a file entry's name before
+       its read (`credential.ErrFileEntry`, the words `Put` uses); `credential.Service` is unchanged
+       (the first build exported its `fileEntry` for this, and listed it in the audit registry: both
+       gone).
+     - **One grammar for a source** *(coordinator, review)*: a `<source>` argument or a `-source` flag
+       in a form `store.SourceForm` does not read is a usage error (exit `2`), before anything is
+       read, in every command that takes one: `catalogue meta`, `take-back`, `lift`, `show`, `list
+       -source` and `take-backs -source`, `channel follow`, `unfollow` and `source -set`, `release
+       place -source`, `license … -source`, `attachment` and `documents` (`sourceArg` in
+       `cmd/kista/admin.go`). So the old tenant forms (`attachment list acme geo`) are unknown ones,
+       never a tenant taken for a source. `attachment` checks its subcommand first: an unknown one is
+       a usage error that names no source.
      - **`attachment … <source> …`**: the server's scope (`attachment.Scope{Source}`), any source by
-       its form. A first argument that is no source's form (`store.SourceForm`) is a usage error
-       (`sourceArg`, which `documents` uses too), so a tenant's name is never taken for a source and
-       the tenant's form is an unknown one *(drafting: the CLI's check, before the service's
-       `ServerSource` would answer `invalid`, exit `1`)*. `list` shows every document of the source's
-       entry, whoever wrote it, with `BUILD PURGED` (the server's documents a purged build's tombstone
+       its form, as the server's routes do. `list` shows every document of the source's entry,
+       whoever wrote it, with `BUILD PURGED` (the server's documents a purged build's tombstone
        keeps), and `show` says so *(drafting)*.
      - **`documents`** (`cmd/kista/admin_documents.go`): `list <tenant>` (`SOURCE` by its form, `NAME`,
-       `TYPE`, `SET BY`, `SET AT`; every type, `-type` a usage error *(drafting)*; paged by 500 on the
-       stored row's keyset, the first page before the table, as `upstream channels`); `set|clear
-       <tenant> <source> <extension> [-type t]` (`SetTenantDocuments`, `ClearTenantDocuments`; a row
-       there already says "the tenant sees the entry's documents already", no log line; a clear of
-       none exits `1`). The tenant stays a positional until spec 0051's PR 3; that spec's grammar
-       table names `documents list/set/clear` *(coordinator, brief)*.
+       `TYPE`, `SET BY`, `SET AT`; every type, `-type` a usage error even empty *(coordinator,
+       review)*; paged by 500 on the stored row's keyset, the first page before the table, as
+       `upstream channels`); `set|clear <tenant> <source> <extension> [-type t]`
+       (`SetTenantDocuments`, `ClearTenantDocuments`; a row there already says "the tenant sees the
+       entry's documents already", no log line; a clear of none exits `1`). The tenant stays a
+       positional until spec 0051's PR 3; that spec's grammar table names `documents list/set/clear`
+       *(coordinator, brief)*.
+     - **Paged lists** *(coordinator, review)*: `documents list`, `upstream cells` and `upstream
+       channels` stop with `errNoProgress` when a page's next position is the previous one's, and a
+       later page's failure, or that, exits `1` after the rows read so far are printed (they printed
+       an `error:` line and exited `0`).
      - **`catalogue meta <source> <name>`**: the server's route only; the tenant's form is a
        positional more, a usage error.
+     - **A check's budget** *(coordinator, review)*: a token request's pacing is a process's, so each
+       `credential check` asks the endpoint whatever the replicas asked; `security.md` says so.
      - **Routes, console, bootstrap, deploy**: none; no recipe, air-gapped `ci=` block or console e2e
-       setup names a changed form (checked again).
-     - **Docs**: `administration/commands.md` (a `<source>` convention, a Credentials section, the
-       Attachments section on sources with the `documents` rows, `catalogue meta`), `upstreams.md`
-       (credential rows written with the CLI, the API's the same; `credential set` beside the `PUT`;
-       a check's exit), `attachments.md` (the CLI on sources and `documents`; the rule of a visibility
-       row names its commands), `signing-keys.md#the-client-key`, `catalogue.md` (the metadata's
+       setup names a changed form, nor a malformed source (checked again).
+     - **Docs**: `administration/commands.md` (the `<source>` convention for every command, a
+       Credentials section, the Attachments section on sources with the `documents` rows, `catalogue
+       meta`, the paged lists' exit), `upstreams.md` (credential rows written with the CLI, the API's
+       the same; `credential set` beside the `PUT`; a check's exit and budget), `attachments.md` (the
+       CLI on sources and `documents`; a removed upstream's id as `upstream list` showed it and as the
+       sources list names it; the rule of a visibility row names its commands), `security.md` (a
+       check's budget per process), `signing-keys.md#the-client-key`, `catalogue.md` (the metadata's
        examples), `administration/backup-restore.md`, `deployment/air-gapped.md` (the documents
        bullet; its `ci=` blocks untouched), `getting-started.md`, `deployment/kubernetes.md`,
-       `administration/key-rotation.md`, `configuration.md` (a bootstrap's upstream naming a row the
-       CLI wrote before the first start), `console.md`, `administration/index.md` (the task table),
-       `upgrading.md` (the section of 5c-4). Specs 0011, 0036, 0049 and 0051 have their "Changed by
-       0053 (phase 5c-4)" lines; 0051's table names `documents list/set/clear`.
+       `administration/key-rotation.md`, `configuration.md` (`upstreams.credentials`' row; a
+       bootstrap's upstream naming a row the CLI wrote before the first start), `console.md`,
+       `administration/index.md` (the task table), `upgrading.md` (the section of 5c-4). Specs 0009,
+       0011, 0036, 0049 and 0051 have their "Changed by 0053 (phase 5c-4)" lines; 0051's table names
+       `documents list/set/clear`.
      - **Tests**: the CLI's `TestAdminCredential` (without a client key, `client-key` and `add`
-       refused; the client key's fingerprint and PEM block, the key file's; a row added and shown, its
-       name taken, a file entry's name, a flag missing, an `http` prefix; a file entry shown; the list
-       beside the file's entry; `set` keeping what its flags leave out, `allow_public` among them,
-       `-scope ''`, `-allow-public` both ways, a set that changes nothing writing nothing, four
-       `credential.change` events with their `changed`; `-prefix`, no flag, an unknown row, a file
-       entry, an `http` token URL; `check` `ok` against a loopback token endpoint, then `client`, exit
-       `1`; a file entry's and an unknown check; `used_by`, `remove` refused while named, then done;
-       eleven usage errors), `TestAdminAttachmentSources` (a tenant's own source, an upstream's and,
-       once removed, its `upstream-id:<id>`: `add`, `list`, `show`, `readers`, `administrators`,
-       `remove`; a body not of the source's build, a name the source lacks, an unknown source; a live
-       upstream's id form labelled by its name; another source's document not found; the events at
-       the server and in acme; a purged build's document `BUILD PURGED`, a live one's not; four
-       arguments of no source's form a usage error), `TestAdminDocuments` (`set`, again, the default
-       type named, the list's columns, another tenant's none, `documents.set` in three streams, a
-       removed upstream's row listed and cleared by its id, `documents.clear`, 502 rows past a page,
-       each once; usage errors and refusals); `TestAdminCLI`'s attachment and `catalogue meta` cases on
-       the server's forms and `credential list` in place of `upstream credentials`;
-       `TestRemovedCommandsUsage` with ten forms more (`upstream credentials`, the six attachment
-       commands given a tenant, `catalogue meta` given one three ways); `TestAdminPackageTypes` on
-       `tenant:acme`; the audit registry lists `credential.Service.FileEntry`, which writes nothing.
+       refused and a row's `check` `key` / `missing` with no request; the client key's PEM block
+       alone on standard output, the key file's, and its fingerprint and `protection: file` on
+       standard error; a row added and shown, its name taken, a file entry's name, a flag missing, an
+       `http` prefix; a row added with `-audience` and `-allow-public`, then `-audience ''` clearing
+       it; a file entry shown; the list beside the file's entry; `set` keeping what its flags leave
+       out, `allow_public` among them, `-scope ''`, `-allow-public` both ways, a set that changes
+       nothing writing nothing, four `credential.change` events with their `changed`; `-prefix`, no
+       flag, an unknown row, a file entry, an `http` token URL; `check` `ok` against a loopback
+       token endpoint, then `client`, then `clock` with `clock_skew_seconds` (an answer's `Date` two
+       minutes behind), each exit `1`; a file entry's and an unknown check; **a `set` over a change
+       made between its read and its write** (`credentialSetRead`, a test hook) refused, the other
+       change kept *(coordinator, review: the reviews' seam)*; `used_by`, `remove` refused while
+       named, then done; eleven usage errors), `TestAdminAttachmentSources` (a tenant's own source,
+       an upstream's and, once removed, its `upstream-id:<id>`: `add`, `list`, `show`, `readers`,
+       `administrators`, `remove`; a body not of the source's build, a name the source lacks, an
+       unknown source; a live upstream's id form labelled by its name; another source's document not
+       found; the events at the server and in acme; a document the source wrote, kept to its
+       administrators, listed with its writer; a purged build's document `BUILD PURGED`, a live
+       one's not; four arguments of no source's form a usage error), `TestAdminDocuments` (`set`,
+       again, the default type named, the list's columns, another tenant's none, `documents.set` in
+       three streams, a removed upstream's row listed and cleared by its id, `documents.clear`, 502
+       rows past a page, each once; `-type` and `-type ''` on `list`; usage errors and refusals),
+       `TestAdminCatalogueMeta` (an upstream's entry read and written; a deleted tenant's, after its
+       reap, read and written on the server's route, which alone reaches it), `TestSourceArguments`
+       (sixteen commands given a malformed source, each a usage error naming it; an unknown
+       `attachment` command naming none); `TestAdminCLI`'s attachment and `catalogue meta` cases on
+       the server's forms, `credential list` in place of `upstream credentials`, and its malformed
+       `channel follow` and `catalogue take-back` usage errors (`TestAdminLicense`'s `-source tenant`
+       too); `TestRemovedCommandsUsage` with ten forms more (`upstream credentials`, the six
+       attachment commands given a tenant, `catalogue meta` given one three ways);
+       `TestAdminPackageTypes` on `tenant:acme`.
      - **Mutation-checked** (SQLite, the CLI's suite): each fails an assertion: `set` taking every
-       flag's value (left out ones too), or `-allow-public`'s whether given or not; `-prefix` taken by
-       `set`; `set` without the file entry's refusal before its read; "nothing changed" never said;
-       `check` exiting `0` on any outcome; `list` without the rows' table; `sourceArg` taking any
-       argument; the attachment commands on a tenant's scope; `catalogue meta`'s tenant form kept;
-       `documents set` silent on a row there already; `BUILD PURGED` always false, and `show` without
-       its line. The keyset taking a row's label in place of its stored source never ends the list
-       (the test's timeout).
+       flag's value (left out ones too), or `-allow-public`'s whether given or not; `set` writing
+       with any version (the seam); `-prefix` taken by `set`; `set` without the file entry's refusal
+       before its read; "nothing changed" never said; `add` without `-allow-public` or
+       `-audience`; `check` exiting `0` on any outcome, or without `clock_skew_seconds` or
+       `key_state`; `client-key` without its `protection:` line; `list` without the rows' table; the
+       attachment commands on a tenant's scope; `attachment list` showing the server's documents
+       only; `catalogue meta` on a tenant's route for a tenant's source, or its tenant form kept;
+       `documents set` silent on a row there already; `documents list` taking `-type ''`; `BUILD
+       PURGED` always false, and `show` without its line; `sourceArg` taking any argument, and each
+       of its call sites dropped (the catalogue's arguments, its `-source`, `channel follow`, `source
+       -set`, `release place`, `license`, `attachment`, `documents`), and the attachment's
+       subcommand check; the keyset by a
+       row's label in place of its stored source (the paging guard ends it, exit `1`; without the
+       guard it never ended). Not tested *(coordinator, review)*: a later page's failure, which no
+       store gives.
 5. **5c-5, the bootstrap: what a channel takes** (about 3,400 written, 2,000 removed; after spec
    0051's PR 2). The section is rewritten once, in two pull requests (P29): this one a tenant's rules
    and follows, 5c-6 the rest. The shape (P37, P40):
@@ -4339,7 +4378,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0005 | One storage domain |
 | 0006 | `publish` and `feed` go; a publisher key holds no grant |
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
-| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/channels` and `upstream channels` (phase 5c-2) |
+| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/channels` and `upstream channels` (phase 5c-2); `upstream credentials` is `credential list` (phase 5c-4) |
 | 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1); the daily pass keys installers by the release's stored source, and every event of a source names it as resolved, `follow.*` and `source.set` included, an upstream's removal with `upstream-id:<id>` (phase 5c-1); the read by source, a server administrator's `GET /api/v1/stats/downloads` across tenants, aggregated before the row bound (phase 5c-2) |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1); `kista admin attachment` names a source and acts on the server's scope, `documents list/set/clear` the visibility rows (phase 5c-4) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
@@ -4368,7 +4407,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0046 | The rules for feeds, statements and the relay go with them |
 | 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4); `credentials[].tenants` goes (phase 5b-6); `kista admin credential list/show/add/set/remove/check/client-key`, `set` keeping what its flags leave out (phase 5c-4) |
 | 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded |
-| 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4); `upstream credentials` is `credential list`; the grammar table names `documents list/set/clear` (phase 5c-4) |
+| 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4); `upstream credentials` is `credential list` and the client key is read by `credential client-key`; the grammar table names `documents list/set/clear` (phase 5c-4) |
 | 0052 | Absorbed as phase 1 |
 
 ## Alternatives considered
