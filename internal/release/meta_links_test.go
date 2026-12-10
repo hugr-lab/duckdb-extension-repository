@@ -157,7 +157,7 @@ func TestEntryMetaLinks(t *testing.T) {
 			got.License != "MIT" || got.IconSHA256 != v.IconSHA256 {
 			t.Fatalf("read back: %+v %v", got, err)
 		}
-		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, "tenant:acme", "acl")
+		es, err := rel.Catalogue(ctx, admin, "acme", pkgtype.Default, []string{"tenant:acme"}, "acl")
 		if err != nil || len(es) != 1 || es[0].Meta.Docs != got.Docs || es[0].Meta.License != "MIT" || es[0].Meta.Repository != got.Repository {
 			t.Fatalf("the catalogue: %+v %v", es, err)
 		}

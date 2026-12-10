@@ -278,6 +278,11 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "catalogue", "list", "acme"); !strings.Contains(got, "tresor") || !strings.Contains(got, "prod=manual") {
 		t.Fatalf("catalogue list: %q", got)
 	}
+	// spec 0053 phase 5b-5 (P24): the sources the tenant reads, its own marked
+	if got := run(0, "catalogue", "sources", "acme"); !strings.Contains(got, "tenant:acme") || !strings.Contains(got, "true") {
+		t.Fatalf("catalogue sources: %q", got)
+	}
+	run(2, "catalogue", "sources", "acme", "-name", "tresor") // no flag: every source
 	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "prod(active)") ||
 		!strings.HasSuffix(strings.SplitN(got, "\n", 2)[0], "TAKEN BACK  REASON  ID") { // the build's id, for catalogue purge
 
@@ -695,8 +700,8 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
 	run(2, "catalogue", "take-back", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE") // no tenant: a source
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "9.9", "-reason", "CVE")         // not arrived: its row all the same
-	run(1, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed: tenant:<name> or upstream:<id>
-	run(1, "catalogue", "take-back", "upstream:core", "geo", "1.0", "-reason", "CVE")       // an upstream is named by its id
+	run(1, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed: tenant:<name>, upstream:<name> or upstream-id:<id>
+	run(1, "catalogue", "take-back", "upstream:core", "geo", "1.0", "-reason", "CVE")       // no upstream of the name on the server
 	run(1, "catalogue", "take-back", "tenant:nope", "geo", "1.0", "-reason", "CVE")
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
 	// taken back already: the same reason changes nothing, a new one is the rows' from then on

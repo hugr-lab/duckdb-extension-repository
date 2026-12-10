@@ -71,9 +71,9 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 			}
 		})
 	}
-	if *server { // spec 0053 phase 5b-3: the server rows, named by their entry as the server's routes do (upstream:<id>)
+	if *server { // spec 0053 phase 5b-3: the server rows, named by their entry as the server's routes do (upstream:<name>)
 		if (sub == "remove" || sub == "public" || sub == "private") && *source == "" {
-			return fmt.Errorf("%w: license %s -server needs -source <entry> (upstream:<id>)", errUsage, sub)
+			return fmt.Errorf("%w: license %s -server needs -source <entry> (upstream:<name>, or a removed upstream's upstream-id:<id>)", errUsage, sub)
 		}
 		switch {
 		case sub == "list" && len(pos) == 0:

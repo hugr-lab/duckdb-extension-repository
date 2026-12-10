@@ -544,7 +544,14 @@ func (s *Service) RetentionPlan(ctx context.Context, a authz.Actor, tenant, chan
 	if err != nil {
 		return RetentionPlan{}, err
 	}
-	labels, err := s.Store.SourceLabels(ctx, ch.TenantID)
+	var sources []string // the sources the page names
+	for _, it := range lk.retire {
+		sources = append(sources, it.source)
+	}
+	for _, it := range append(slices.Clone(lk.purge), lk.inGrace...) {
+		sources = append(sources, it.release.Source)
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
 	if err != nil {
 		return RetentionPlan{}, err
 	}

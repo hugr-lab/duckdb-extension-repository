@@ -53,6 +53,10 @@ func (t *Tx) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
 	return t.tx.QueryRowContext(ctx, t.s.d.rebind(q), args...)
 }
 
+func (s *Store) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, s.d.rebind(q), args...)
+}
+
 // Now is the store's clock.
 func (t *Tx) Now() time.Time { return t.s.Now() }
 

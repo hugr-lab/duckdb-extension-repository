@@ -291,6 +291,21 @@ func TestPullThroughOffers(t *testing.T) {
 		`"platforms":["linux_amd64"],"extensions":[{"name":"x"}],"credential":"any"}`); r.status != 400 {
 		t.Errorf("a bundle-mode upstream created with a credential: %d %s", r.status, r.body)
 	}
+	// spec 0053 phase 5b-5: an upstream's name is unique across tenants (409, the coordinator's review:
+	// the text says so), and never shaped as an id (400)
+	add := func(tenant, tok, name string) resp {
+		return m.call(t, "POST", "/api/v1/tenants/"+tenant+"/upstreams", m.toks[tok], `{"name":"`+name+`","kind":"duckdb-community",`+
+			`"mode":"mirror","platforms":["linux_amd64"],"extensions":[{"name":"x"}]}`)
+	}
+	if r := add("other", "other admin", "air"); r.status != 409 || !strings.Contains(string(r.body), "names are unique across tenants") {
+		t.Errorf("another tenant's upstream name: %d %s", r.status, r.body)
+	}
+	if r := add("acme", "tenant admin", "air"); r.status != 409 || !strings.Contains(string(r.body), "names are unique across tenants") {
+		t.Errorf("the tenant's own upstream name: %d %s", r.status, r.body)
+	}
+	if r := add("acme", "tenant admin", "0f8b2c4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"); r.status != 400 || !strings.Contains(string(r.body), "shaped as an id") {
+		t.Errorf("an id-shaped upstream name: %d %s", r.status, r.body)
+	}
 	// spec 0052: "*" offers a name DuckDB has as any other
 	m.call(t, "GET", "/acme/prod/v2.0.0/linux_amd64/json.duckdb_extension.gz", m.toks["install"], "")
 	if offers := m.pulls.take(); len(offers) != 1 || offers[0].Name != "json" {

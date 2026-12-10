@@ -140,7 +140,7 @@ func TestHeldIntakeRevoked(t *testing.T) {
 			t.Fatal(err)
 		}
 		entries := func() int {
-			bs, err := p.st.SourceBuilds(ctx, p.tenantID, "duckdb_extension", p.own, "tresor")
+			bs, err := p.st.SourceBuilds(ctx, "duckdb_extension", p.own, "tresor")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -37,7 +37,7 @@ type catalogueEntryJSON struct {
 func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
 	q := r.URL.Query()
-	es, err := h.o.Releases.Catalogue(r.Context(), a, p["t"], reqType(r), q.Get("source"), q.Get("name"))
+	es, err := h.o.Releases.Catalogue(r.Context(), a, p["t"], reqType(r), q["source"], q.Get("name"))
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -51,6 +51,52 @@ func (h *Handler) catalogue(w http.ResponseWriter, r *http.Request, c caller, p 
 		out = append(out, ej)
 	}
 	reply(w, r, http.StatusOK, map[string]any{"entries": out}, "", noStore)
+}
+
+// catalogueSourceJSON is a source as a tenant reads it (spec 0053 phase 5b-5, P24).
+type catalogueSourceJSON struct {
+	// Source is how routes name it: upstream:<name>, tenant:<name>, a removed upstream's
+	// upstream-id:<id>
+	Source  string `json:"source"`
+	Kind    string `json:"kind"` // upstream or tenant
+	Name    string `json:"name"`
+	Removed bool   `json:"removed,omitempty"`
+	// Own: the reading tenant's own source, or one of its upstreams (the owner's, 2026-12-10)
+	Own bool `json:"own,omitempty"`
+	// Upstream is a live upstream's kind, mode, fetch mode and visibility
+	Upstream *catalogueUpstreamJSON `json:"upstream,omitempty"`
+}
+
+type catalogueUpstreamJSON struct {
+	Kind       string `json:"kind"`
+	Mode       string `json:"mode"`
+	Fetch      string `json:"fetch,omitempty"` // a mirror's: eager | lazy
+	Visibility string `json:"visibility"`
+}
+
+// catalogueSources lists the sources a tenant reads (spec 0053 phase 5b-5, P24; the owner's,
+// 2026-12-10): GET /api/v1/tenants/{t}/catalogue/sources, the catalogue's readers': those with a build,
+// removed ones included, and the tenant's own, marked own. A follow's and a passthrough channel's
+// choices read it; a source not listed is still named by typing it.
+func (h *Handler) catalogueSources(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	a, _ := c.actor()
+	srcs, err := h.o.Releases.CatalogueSources(r.Context(), a, p["t"])
+	if err != nil {
+		h.serviceErr(w, err, false)
+		return
+	}
+	out := make([]catalogueSourceJSON, 0, len(srcs))
+	for _, x := range srcs {
+		sj := catalogueSourceJSON{Source: x.Label(), Kind: x.Kind, Name: x.Name, Removed: x.Removed, Own: x.Own}
+		if x.UpstreamKind != "" {
+			sj.Upstream = &catalogueUpstreamJSON{Kind: x.UpstreamKind, Mode: x.Mode, Visibility: x.Visibility}
+			if x.Mode == store.ModeMirror {
+				sj.Upstream.Fetch = x.FetchMode
+			}
+		}
+		out = append(out, sj)
+	}
+	reply(w, r, http.StatusOK, map[string]any{"sources": out}, "", noStore)
 }
 
 type catalogueBuildJSON struct {
@@ -245,8 +291,8 @@ func (h *Handler) takeBack(w http.ResponseWriter, r *http.Request, c caller, p p
 
 // serverTakeBack takes back a version of any source (spec 0053 phase 5b-1): POST
 // /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=] {"reason": …}, a server
-// administrator's; the source is tenant:<name> or upstream:<id>, the version one that may not have
-// arrived yet.
+// administrator's; the source is tenant:<name>, upstream:<name> or upstream-id:<id> (spec 0053 phase
+// 5b-5), the version one that may not have arrived yet.
 func (h *Handler) serverTakeBack(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	h.takeBackOn(w, r, c, "", p["source"], p)
 }

@@ -200,7 +200,7 @@ func TestTakeBack(t *testing.T) {
 			t.Fatalf("revoked: %+v %v", rv, err)
 		}
 		// so does the catalogue's read of a source's builds
-		if bs, err := s.SourceBuilds(ctx, tn.ID, "duckdb_extension", src, "geo"); err != nil || len(bs) != 3 {
+		if bs, err := s.SourceBuilds(ctx, "duckdb_extension", src, "geo"); err != nil || len(bs) != 3 {
 			t.Fatalf("the source's builds: %+v %v", bs, err)
 		} else {
 			for _, b := range bs {
@@ -209,7 +209,7 @@ func TestTakeBack(t *testing.T) {
 				}
 			}
 		}
-		if wv, err := s.WithdrawnVersions(ctx, tn.ID, "duckdb_extension"); err != nil || len(wv[[2]string{src, "geo"}]) != 1 {
+		if wv, err := s.WithdrawnVersions(ctx, "duckdb_extension", nil, nil); err != nil || len(wv[[2]string{src, "geo"}]) != 1 {
 			t.Fatalf("withdrawn versions: %v %v", wv, err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {
@@ -523,26 +523,47 @@ func TestTakeBackHolders(t *testing.T) {
 }
 
 // Spec 0053 phase 5b-1: a server administrator names a source tenant:<a tenant's name> (a deleted
-// tenant's too) or upstream:<id>.
+// tenant's too); phase 5b-5: a live upstream upstream:<name>, any upstream upstream-id:<id> (a
+// removed one's too: its name is free for another).
 func TestServerSource(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, _ := fixture(t, s)
 		u := testUpstream(t, s, tn, "core")
-		for label, want := range map[string]string{"tenant:acme": store.TenantSource(tn.ID), "upstream:" + u.ID: store.UpstreamSource(u.ID)} {
+		for label, want := range map[string]string{"tenant:acme": store.TenantSource(tn.ID), "upstream:core": store.UpstreamSource(u.ID),
+			"upstream-id:" + u.ID: store.UpstreamSource(u.ID)} {
 			if src, owner, err := s.ServerSource(ctx, label); err != nil || src != want || owner != tn.ID {
 				t.Errorf("%s: %q %q %v", label, src, owner, err)
 			}
 		}
-		for _, label := range []string{"tenant:nope", "upstream:u0000000-0000-0000-0000-000000000000"} {
+		for _, label := range []string{"tenant:nope", "upstream:nope", "upstream:" + u.ID, "upstream-id:u0000000-0000-0000-0000-000000000000"} {
 			if _, _, err := s.ServerSource(ctx, label); !errors.Is(err, store.ErrNoSource) {
 				t.Errorf("%s: %v", label, err)
 			}
 		}
-		for _, label := range []string{"", "tenant", "tenant:", "upstream:core!", "publisher:ci"} {
+		for _, label := range []string{"", "tenant", "tenant:", "upstream:core!", "upstream-id:", "upstream-id:x!", "publisher:ci"} {
 			if _, _, err := s.ServerSource(ctx, label); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("%q: %v", label, err)
 			}
+		}
+		// removed: reached by its id only, named so by the server (upstream-id:<id>) and as removed by a
+		// tenant; its name is free for a new upstream
+		removeUpstream(t, s, u)
+		if src, _, err := s.ServerSource(ctx, "upstream-id:"+u.ID); err != nil || src != store.UpstreamSource(u.ID) {
+			t.Errorf("a removed upstream by its id: %q %v", src, err)
+		}
+		if _, _, err := s.ServerSource(ctx, "upstream:core"); !errors.Is(err, store.ErrNoSource) {
+			t.Errorf("a removed upstream by its name: %v", err)
+		}
+		if l, err := s.ServerLabel(ctx, store.UpstreamSource(u.ID)); err != nil || l != "upstream-id:"+u.ID {
+			t.Errorf("the server's label of a removed upstream: %q %v", l, err)
+		}
+		if l, err := s.SourceLabel(ctx, store.UpstreamSource(u.ID)); err != nil || l != "upstream:(removed)" {
+			t.Errorf("a tenant's label of a removed upstream: %q %v", l, err)
+		}
+		again := testUpstream(t, s, tn, "core")
+		if src, _, err := s.ServerSource(ctx, "upstream:core"); err != nil || src != store.UpstreamSource(again.ID) {
+			t.Errorf("the name taken again: %q %v", src, err)
 		}
 	})
 }

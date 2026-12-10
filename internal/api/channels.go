@@ -400,18 +400,19 @@ type releaseJSON struct {
 }
 
 // sourcesOf is what release answers show of sources (spec 0031): their labels and the channel's
-// selection.
+// selection, and the channel's tenant's own source (spec 0053 phase 5b-5: whose releases show their
+// provenance in full).
 type sourcesOf struct {
 	labels   map[string]string
 	selected map[string]store.ChannelSource
 	replaced map[string]string // spec 0053 phase 4d: the removed source a rule replaced
+	own      string
 }
 
-func (h *Handler) sourcesFor(ctx context.Context, tenantID, channelID string) (*sourcesOf, error) {
-	labels, err := h.o.Store.SourceLabels(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
+// sourcesFor reads what the answer about a channel's releases rs (one channel's) shows of their
+// sources: the labels of the sources it names (spec 0053 phase 5b-5: those only).
+func (h *Handler) sourcesFor(ctx context.Context, tenantID string, rs []store.Candidate) (*sourcesOf, error) {
+	channelID := channelIDOf(rs)
 	sel, err := h.o.Store.ChannelSources(ctx, channelID)
 	if err != nil {
 		return nil, err
@@ -420,7 +421,18 @@ func (h *Handler) sourcesFor(ctx context.Context, tenantID, channelID string) (*
 	if err != nil {
 		return nil, err
 	}
-	return &sourcesOf{labels: labels, selected: sel, replaced: replaced}, nil
+	var sources []string
+	for _, x := range rs {
+		sources = append(sources, x.Source)
+	}
+	for n, x := range sel {
+		sources = append(sources, x.Source, replaced[n])
+	}
+	labels, err := h.o.Store.SourceLabelsOf(ctx, sources...)
+	if err != nil {
+		return nil, err
+	}
+	return &sourcesOf{labels: labels, selected: sel, replaced: replaced, own: store.TenantSource(tenantID)}, nil
 }
 
 // channelIDOf is the channel of a list of releases ("" when empty).
@@ -437,7 +449,7 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 	o := releaseJSON{ID: x.ID, Name: x.Name, Version: x.PackageVersion, Platform: x.Platform, Slot: x.Slot, ABI: x.ABI,
 		DuckDBVersion: x.DuckDBVersion, State: x.State, Visibility: x.Visibility, Seq: x.Seq, BodyHash: x.BodyHash,
 		CreatedAt: timeOf(x.CreatedAt), StateChangedAt: timeOf(x.StateChangedAt), Origin: x.Origin,
-		Provenance: provenanceView(x.Provenance, c, admin), ETag: versionTag(x.Version),
+		ETag:      versionTag(x.Version),
 		Withdrawn: x.Withdrawn, WithdrawnReason: x.WithdrawnReason}
 	if x.State == store.ReleaseRetired {
 		o.RetiredFrom, o.RetiredAt = x.RetiredFrom, timeOf(x.RetiredAt)
@@ -446,6 +458,7 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 		// served: the rule's source, or the removed one it replaced until its source has a current release (spec 0053 phase 4d)
 		sel, ruled := src.selected[x.Name]
 		o.Source, o.Selected = store.Label(src.labels, x.Source), ruled && store.Served(sel.Source, src.replaced[x.Name], src.labels) == x.Source
+		o.Provenance = provenanceView(x.Provenance, c, admin, x.Source == src.own)
 	}
 	if admin {
 		o.CreatedBy, o.StateChangedBy = createdBy(x.CreatedBy, c), createdBy(x.StateChangedBy, c)
@@ -456,19 +469,37 @@ func releaseView(x store.Candidate, c caller, admin bool, src *sourcesOf) releas
 	return o
 }
 
-// provenanceView shows a release's provenance: who made it appears to the extension's
-// administrators as created_by does (server identities masked), and not to its publishers.
-func provenanceView(raw string, c caller, admin bool) any {
+// provenanceView shows a release's provenance: who made it and who placed it appear to the
+// extension's administrators as created_by does (server identities masked; placed_by too, the
+// coordinator's review of 5b-5), and not to its publishers. A release whose build is not the
+// channel's tenant's own source's (own false: another tenant's, or an upstream's) keeps only who
+// placed it and how (placed_by, placed; spec 0053 phase 5b-5): no upstream URL, credential, key or
+// key fingerprint, nor who published it.
+func provenanceView(raw string, c caller, admin, own bool) any {
 	var m map[string]any
 	if raw == "" || json.Unmarshal([]byte(raw), &m) != nil {
 		return nil
 	}
-	if a, ok := m["actor"].(string); ok {
-		if admin {
-			m["actor"] = createdBy(a, c)
-		} else {
-			delete(m, "actor")
+	if !own {
+		for k := range m {
+			if k != "placed_by" && k != "placed" {
+				delete(m, k)
+			}
 		}
+	}
+	// who made it and who placed it, as created_by is shown (spec 0053 phase 5b-5, the coordinator's
+	// review: placed_by too)
+	for _, k := range []string{"actor", "placed_by"} {
+		if a, ok := m[k].(string); ok {
+			if admin {
+				m[k] = createdBy(a, c)
+			} else {
+				delete(m, k)
+			}
+		}
+	}
+	if len(m) == 0 {
+		return nil
 	}
 	return m
 }
@@ -505,7 +536,7 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request, c caller,
 	}
 	rs, next := paged(rs, releaseKey, limit, after) // oldest first: a cursor survives new releases
 	admin := h.isAdmin(r, c, p)
-	src, err := h.sourcesFor(r.Context(), c.tenant.ID, channelIDOf(rs))
+	src, err := h.sourcesFor(r.Context(), c.tenant.ID, rs)
 	if err != nil {
 		h.fail(w, err)
 		return
@@ -532,7 +563,7 @@ func (h *Handler) getRelease(w http.ResponseWriter, r *http.Request, c caller, p
 		h.serviceErr(w, err, false)
 		return
 	}
-	src, err := h.sourcesFor(r.Context(), c.tenant.ID, channelIDOf(rs))
+	src, err := h.sourcesFor(r.Context(), c.tenant.ID, rs)
 	if err != nil {
 		h.fail(w, err)
 		return

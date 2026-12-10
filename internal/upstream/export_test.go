@@ -392,7 +392,7 @@ func TestExportOutcomes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.rel.TakeBack(ctx, admin, "", store.UpstreamSource(repo.ID), "", "takenback", "1.0", "recalled"); err != nil {
+			if _, err := g.rel.TakeBack(ctx, admin, "", "upstream:"+repo.Name, "", "takenback", "1.0", "recalled"); err != nil {
 				t.Fatal(err)
 			}
 			id := func(name string) string { return g.releases(t, name)[0].ID }
@@ -545,7 +545,7 @@ func TestExportUnfollowed(t *testing.T) {
 			}
 
 			// spec 0053 phase 5b-1: a taken-back build's cell is rejected with its take-back's reason
-			if _, err := g.rel.TakeBack(ctx, admin, "", store.UpstreamSource(u.ID), "", "tresor", "1.0", "CVE-2026-9"); err != nil {
+			if _, err := g.rel.TakeBack(ctx, admin, "", "upstream:"+u.Name, "", "tresor", "1.0", "CVE-2026-9"); err != nil {
 				t.Fatal(err)
 			}
 			_, data = g.export(t, plan, upstream.ExportOptions{})

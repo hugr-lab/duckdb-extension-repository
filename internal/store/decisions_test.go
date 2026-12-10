@@ -286,7 +286,7 @@ func TestDecisionWriteRaces(t *testing.T) {
 		}
 		// the collector deletes the entry's last build
 		write("geo", func(tx *store.Tx) error {
-			vs, err := tx.EntryVersions(ctx, tn.ID, "duckdb_extension", pub, "geo")
+			vs, err := tx.EntryVersions(ctx, "duckdb_extension", pub, "geo")
 			if err == nil && len(vs) != 1 {
 				t.Fatalf("the entry's versions: %v", vs)
 			}
@@ -304,7 +304,7 @@ func TestDecisionWriteRaces(t *testing.T) {
 		b2.Source = pub
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b2) })
 		write("tiles", func(tx *store.Tx) error {
-			live, err := tx.LiveSource(ctx, tn.ID, pub)
+			live, err := tx.LiveSource(ctx, pub)
 			if err == nil && !live {
 				t.Fatal("the upstream is not live")
 			}

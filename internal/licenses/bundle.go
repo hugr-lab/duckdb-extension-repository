@@ -107,7 +107,16 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 	if len(ok) == 0 {
 		return res
 	}
-	lb, err := s.labels(ctx, t.ID)
+	// the entries' server licence locks, of every upstream a licence may go into, in one order, and
+	// their labels
+	var locks, entries []string
+	for _, it := range ok {
+		for _, u := range it.Upstreams {
+			entries = append(entries, store.UpstreamSource(u.ID))
+			locks = append(locks, store.ServerLicenseLock(store.UpstreamSource(u.ID)))
+		}
+	}
+	lb, err := s.labels(ctx, entries...)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -116,13 +125,6 @@ func (s *Service) ApplyBundle(ctx context.Context, t store.Tenant, actor, holder
 	var counts map[string]int
 	var per map[string]map[string]int // by target
 	var refused []Refusal
-	// the entries' server licence locks, of every upstream a licence may go into, in one order
-	var locks []string
-	for _, it := range ok {
-		for _, u := range it.Upstreams {
-			locks = append(locks, store.ServerLicenseLock(store.UpstreamSource(u.ID)))
-		}
-	}
 	slices.Sort(locks)
 	err = s.Store.InTenantTx(ctx, t.ID, slices.Compact(locks), func(tx *store.Tx) error {
 		counts, per, refused = map[string]int{}, map[string]map[string]int{}, nil

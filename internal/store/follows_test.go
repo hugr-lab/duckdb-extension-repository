@@ -243,7 +243,7 @@ func TestFollowModes(t *testing.T) {
 		b2 := cppBuild(tn, "tiles", "1.0", "b")
 		b2.Source = srcs[0]
 		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, tn.ID, &b2) })
-		if names, err := s.SourceNamesSince(ctx, tn.ID, b.PackageType, srcs[0], since); err != nil || len(names) != 1 || !names["tiles"] {
+		if names, err := s.SourceNamesSince(ctx, b.PackageType, srcs[0], since); err != nil || len(names) != 1 || !names["tiles"] {
 			t.Fatalf("names since: %v %v", names, err)
 		}
 		var followers []store.Channel

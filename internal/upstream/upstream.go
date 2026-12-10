@@ -169,7 +169,7 @@ func (s *Service) CheckSource(ctx context.Context, tenant string, sp Spec) (stor
 	}
 	u := store.Upstream{Name: sp.Name, Kind: sp.Kind, Mode: sp.Mode, Visibility: sp.Visibility, State: store.UpstreamActive,
 		FetchMode: sp.FetchMode}
-	if err := store.ValidName(sp.Name); err != nil {
+	if err := store.ValidUpstreamName(sp.Name); err != nil {
 		return u, err
 	}
 	var err error
@@ -370,7 +370,7 @@ var errPlanned = errors.New("upstream: planned, not added")
 // lock too).
 func (s *Service) insert(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, u *store.Upstream, followIn string) error {
 	if _, err := tx.GetUpstream(ctx, t.ID, u.Name); err == nil {
-		return fmt.Errorf("%w: upstream %s", store.ErrExists, u.Name)
+		return fmt.Errorf("%w: upstream %s: %w", store.ErrExists, u.Name, store.ErrUpstreamName)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}

@@ -88,7 +88,7 @@ type entryMetaJSON struct {
 	// or a token's write's time (to the microsecond)
 	SignedAt string `json:"signed_at,omitempty"`
 	// SetBy is who wrote it last: to tenant administrators and server administrators only, never to a
-	// publisher key
+	// publisher key, and only of the tenant's own sources (spec 0053 phase 5b-5)
 	SetBy string `json:"set_by,omitempty"`
 	// Limits are what a write is checked against (spec 0050)
 	Limits metaLimitsJSON `json:"limits"`
@@ -101,7 +101,7 @@ func (h *Handler) answerMeta(w http.ResponseWriter, r *http.Request, c caller, v
 	if !v.SignedAt.IsZero() {
 		out.SignedAt = v.SignedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if c.pub == nil && v.SetBy != "" {
+	if c.pub == nil && v.SetBy != "" && v.Own {
 		out.SetBy = createdBy(v.SetBy, c)
 	}
 	reply(w, r, http.StatusOK, out, "", noStore)

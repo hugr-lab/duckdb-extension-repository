@@ -69,15 +69,36 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	if _, err := activeKey(ctx, s.Store, ch.ID); err != nil {
 		return nil, false, err
 	}
-	src, err := s.Store.ResolveSource(ctx, ch.TenantID, o.Source)
+	src, err := s.Store.ResolveSource(ctx, o.Source)
 	switch {
 	case errors.Is(err, store.ErrNoSource) && !admin:
 		return nil, false, missing
 	case errors.Is(err, store.ErrNoSource):
-		return nil, false, fmt.Errorf("%w: %q is not a source of the tenant (tenant:<the tenant>, upstream:<an upstream>)",
-			store.ErrInvalid, o.Source)
+		return nil, false, fmt.Errorf("%w: %q is no source (tenant:<a tenant>, upstream:<an upstream>)", store.ErrInvalid, o.Source)
 	case err != nil:
 		return nil, false, err
+	}
+	if err := s.takesSource(ctx, nil, ch.TenantID, src, o.Source); err != nil {
+		if !admin {
+			return nil, false, missing
+		}
+		return nil, false, err
+	}
+	// spec 0053 phase 5b-5: a removed source brings no new release (but the tenant's own removed
+	// upstream's leftovers); read without a lock, checked again under the channel's lock
+	if live, err := s.Store.LiveSource(ctx, src); err != nil {
+		return nil, false, err
+	} else if !live {
+		owner, err := s.Store.SourceOwner(ctx, src)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := leftover(ch.TenantID, src, owner, o.Source); err != nil {
+			if !admin {
+				return nil, false, missing
+			}
+			return nil, false, err
+		}
 	}
 	var placed map[string][]store.Placed
 	prev := "" // the previous channel of the order, whose live releases a promote holder places (spec 0053)
@@ -102,7 +123,7 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		}
 	}
 	vis := s.visibilities()
-	builds, err := s.Store.SourceBuilds(ctx, ch.TenantID, ch.PackageType, src, name)
+	builds, err := s.Store.SourceBuilds(ctx, ch.PackageType, src, name)
 	if err != nil {
 		return nil, false, err
 	}
@@ -403,7 +424,7 @@ type ruleLook struct {
 // lookAt reads a rule's look: the source's builds of the name in the channel's catalogue, and the
 // source's releases of it in the channel.
 func (s *Service) lookAt(ctx context.Context, ch store.Channel, source, name string) (ruleLook, error) {
-	builds, err := s.Store.SourceBuilds(ctx, ch.TenantID, ch.PackageType, source, name)
+	builds, err := s.Store.SourceBuilds(ctx, ch.PackageType, source, name)
 	if err != nil || len(builds) == 0 {
 		return ruleLook{}, err
 	}
@@ -659,7 +680,7 @@ func (s *Service) placeRule(ctx context.Context, r store.DueRule, renew func(con
 	var live bool
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
-		live, err = tx.LiveSource(ctx, r.TenantID, r.Source)
+		live, err = tx.LiveSource(ctx, r.Source)
 		return err
 	}); err != nil || !live {
 		return lookResult{}, err

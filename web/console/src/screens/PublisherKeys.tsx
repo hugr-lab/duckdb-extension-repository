@@ -108,9 +108,9 @@ export function PublisherKeys() {
               <div><Button type="submit" tone="brand" disabled={busy}>Add</Button></div>
             </form>
           )}
-          <Note>A key holds no grant: it publishes any name into the tenant's catalogue, writes the metadata of its own entries and attaches
-            their documents, and does nothing else. The channels whose rules or follows take <Mono>{ownSource(tenant)}</Mono> place what it
-            publishes.</Note>
+          <Note>A key holds no grant: it publishes any name into the catalogue as the tenant's own source, writes the metadata of its own entries
+            and attaches their documents, and does nothing else. The channels whose rules or follows take <Mono>{ownSource(tenant)}</Mono>, the
+            tenant's and any other tenant's, place what it publishes.</Note>
           {tenantKeys === false && <Note>The server keeps tenant keys to its administrators (publishers.tenant_keys is off): a server
             administrator adds and removes this tenant's keys.</Note>}
           {failure != null && <ErrorBox error={failure} />}

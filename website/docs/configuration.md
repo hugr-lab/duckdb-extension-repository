@@ -945,7 +945,10 @@ bootstrap:
   - an issuer with any field different;
   - another console client;
   - another C API for a major a version already has;
-  - a suspended or deleted tenant.
+  - a suspended or deleted tenant;
+  - an upstream whose name another live upstream holds on the server, another tenant's too ("an
+    upstream of the name exists on the server: names are unique across tenants", spec 0053 phase
+    5b-5).
 
   A version's C APIs the server does not have yet are added (`add`).
 

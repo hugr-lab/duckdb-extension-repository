@@ -139,7 +139,13 @@ func (s *Service) BlockBuilds(ctx context.Context, a authz.Actor, tenant, hash s
 	if err != nil || len(out) == 0 {
 		return out, err
 	}
-	labels, err := s.Store.SourceLabels(ctx, t.ID)
+	var sources []string
+	for _, bs := range out {
+		for _, b := range bs {
+			sources = append(sources, b.Source)
+		}
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
 	if err != nil {
 		return nil, err
 	}

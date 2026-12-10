@@ -138,7 +138,9 @@ func TestRetentionRows(t *testing.T) {
 		}
 		other := store.Tenant{Name: "globex", DisplayName: "Globex"}
 		inTx(t, s, func(tx *store.Tx) error { return tx.CreateTenant(ctx, &other) })
-		if uses, err := s.BodyUses(ctx, other.ID, []string{bd.BodyHash}); err != nil || len(uses) != 0 {
+		// another tenant: none of its releases hold it, the catalogue's build is every tenant's (spec 0053
+		// phase 5b-5)
+		if uses, err := s.BodyUses(ctx, other.ID, []string{bd.BodyHash}); err != nil || len(uses[bd.BodyHash].Holders) != 0 || uses[bd.BodyHash].Len != 4096 {
 			t.Fatalf("another tenant's: %+v %v", uses, err)
 		}
 		if _, err := s.DuckDBVersionCAPIs(ctx, "v9.9.9"); !errors.Is(err, store.ErrNotFound) {

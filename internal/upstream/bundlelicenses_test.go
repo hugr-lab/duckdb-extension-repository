@@ -194,7 +194,7 @@ func TestBundleLicenses(t *testing.T) {
 						!errors.Is(err, store.ErrNotFound) {
 						t.Fatal(err)
 					}
-					if err := svc.ServerRemove(ctx, admin, "", "tresor", store.UpstreamSource(u.ID), 0); err != nil && !errors.Is(err, store.ErrNotFound) {
+					if err := svc.ServerRemove(ctx, admin, "", "tresor", "upstream:"+u.Name, 0); err != nil && !errors.Is(err, store.ErrNotFound) {
 						t.Fatal(err)
 					}
 				}

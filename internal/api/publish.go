@@ -214,7 +214,7 @@ func (h *Handler) answerReleases(w http.ResponseWriter, r *http.Request, c calle
 	for _, x := range all {
 		byID[x.ID] = x
 	}
-	src, err := h.sourcesFor(r.Context(), c.tenant.ID, channelIDOf(all))
+	src, err := h.sourcesFor(r.Context(), c.tenant.ID, all)
 	if err != nil {
 		h.fail(w, err)
 		return

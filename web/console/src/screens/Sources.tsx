@@ -5,17 +5,19 @@ import { useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { type Client, ownSource, seg, sourceSeg } from '../lib/http'
 import { PlaceDialog, compareVersions, modeWords, placeBody, removedSource } from './Catalogue'
-import { passthroughUpstreams } from './Channels'
+import { catalogueSources } from '../lib/sources'
+import { passthroughUpstreams, upstreamCandidates } from './Channels'
 import { HoldForm } from './Holds'
-import type { Upstream } from './Upstreams'
 
-// A channel's rules (specs 0031, 0033): the channel serves each extension name from one source (an
-// upstream, or the tenant's own source, tenant:<name>), and takes that source's versions from the tenant's catalogue
-// by the rule's mode: auto, each new version once the channel's hold (its delay) has passed; manual,
-// the versions placed by hand (a placement by hand writes it); follow, a rule a follow of the whole
-// source wrote, as the follow's mode (spec 0053: auto or manual; phase 4d: every rule has a mode). A
-// signed channel may follow whole sources and delay its automatic placements; a passthrough channel's
-// rules are its one follow's, its duckdb-core upstream's, shown and never changed here.
+// A channel's rules (specs 0031, 0033): the channel serves each extension name from one source (any
+// tenant's own source, tenant:<name>, or one of the tenant's upstreams until upstreams are the
+// server's), and takes that source's versions from the catalogue (spec 0053 phase 5b-5: every
+// source's) by the rule's mode: auto, each new version once the channel's hold (its delay) has
+// passed; manual, the versions placed by hand (a placement by hand writes it); follow, a rule a
+// follow of the whole source wrote, as the follow's mode (spec 0053: auto or manual; phase 4d: every
+// rule has a mode). A signed channel may follow whole sources and delay its automatic placements; a
+// passthrough channel's rules are its one follow's, its duckdb-core upstream's, shown and never
+// changed here.
 
 export interface SourceRow {
   name: string
@@ -85,15 +87,15 @@ export function followBody(mode: string) {
 }
 
 /** The sources a tenant administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
- * channel, a channel follows it): the tenant's upstreams, as upstream:<name>, and its own source
- * (own, tenant:<name>: spec 0053 phase 5a-3, its keys' publications and its administrators' builds);
- * a passthrough channel's, the upstreams it may follow. */
-export async function followChoices(client: Client, api: string, passthrough: boolean, own: string): Promise<string[]> {
-  const ups = await client.get<{ upstreams: Upstream[] }>(`${api}/upstreams?limit=500`).then((r) => r.data.upstreams)
-  return [
-    ...(passthrough ? passthroughUpstreams(ups) : ups.map((u) => u.name)).map((n) => `upstream:${n}`),
-    ...(passthrough ? [] : [own]),
-  ].sort()
+ * channel, a channel follows it; phase 5b-5: the live sources it reads, GET …/catalogue/sources): the
+ * tenants listed, as tenant:<name> (its own: its keys' publications and its administrators' builds;
+ * another's own), and its own upstreams, as upstream:<name> (until upstreams are the server's, 5b-6,
+ * another tenant's is refused); a passthrough channel's, its own upstreams it may follow. A source not
+ * listed (another tenant's with no build yet) is followed by typing its name. */
+export async function followChoices(client: Client, api: string, passthrough: boolean): Promise<string[]> {
+  const srcs = await catalogueSources(client, api)
+  if (passthrough) return passthroughUpstreams(upstreamCandidates(srcs)).map((n) => `upstream:${n}`)
+  return srcs.filter((s) => !s.removed && (s.kind === 'tenant' || s.own)).map((s) => s.source).sort()
 }
 
 /** A hold as the API answers it (a Go duration) in words: "24h0m0s" is 24h, "0s" none. */
@@ -148,7 +150,8 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   return (
     <>
       <Note>
-        The channel serves each extension from one source: an upstream, or the tenant's own (<Mono>{own}</Mono>). Its rule takes that source's versions
+        The channel serves each extension from one source: the tenant's own (<Mono>{own}</Mono>), another tenant's own, or one of the tenant's
+        upstreams (another tenant's once upstreams are the server's). Its rule takes that source's versions
         from the catalogue: <b>auto</b> each new version once the channel's hold (its delay) has passed, <b>manual</b> the versions placed by hand
         (and their later builds; a placement by hand writes it), <b>follow</b> as its follow's mode while the channel follows the source.
         Other sources' releases stay stored and unserved; switching serves the new source's at once.
@@ -216,8 +219,9 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
       <Confirm open={changing !== null} title={`The rule for ${changing?.name ?? ''}`} confirm="Save" disabled={busy || !to}
         onConfirm={doChange}
         onClose={() => setChanging(null)}>
-        <p>Only the chosen source's releases of <Mono>{changing?.name}</Mono> are served in <Mono>{channel}</Mono>. A source of the
-          tenant without releases here yet is named as <Mono>upstream:&lt;name&gt;</Mono>, or <Mono>{own}</Mono> for its own.</p>
+        <p>Only the chosen source's releases of <Mono>{changing?.name}</Mono> are served in <Mono>{channel}</Mono>. A source without
+          releases here yet is named as <Mono>{own}</Mono> for the tenant's own, <Mono>tenant:&lt;name&gt;</Mono> for another tenant's own,
+          or <Mono>upstream:&lt;name&gt;</Mono> for one of the tenant's upstreams.</p>
         <Field label="Source">
           <input className="field font-mono" list="source-choices" value={to} onChange={(e) => setTo(e.target.value.trim())} data-autofocus
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); doChange() } }} />
@@ -291,8 +295,8 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const home = useHome()
   const path = `${api}/channels/${seg(channel)}/follows`
   const own = ownSource(tenant)
-  // the tenant's sources suggested, read for a tenant administrator only (they read the lists)
-  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed, own) : Promise.resolve([])), [api, fixed, perms.tenantAdmin, own])
+  // every source suggested, read for a tenant administrator only (they read the catalogue)
+  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, perms.tenantAdmin])
   const choices = [...new Set([...known, ...(offered.data ?? [])])].sort()
   const [source, setSource] = useState('')
   const [mode, setMode] = useState('')
@@ -350,7 +354,7 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
               }
             })
           }}>
-            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : `upstream:<name>, or ${own} for the tenant's own`}>
+            <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : `tenant:<name> (${own}: the tenant's own) or upstream:<name>`}>
               <input className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
             </Field>
             <datalist id="follow-choices">{choices.map((s) => <option key={s} value={s} />)}</datalist>

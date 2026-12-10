@@ -24,8 +24,8 @@ interface Block {
   builds?: BlockedBuild[]
 }
 
-/** What a blocked body is, in words: its first build in the tenant's catalogue and how many more;
- * nothing the tenant holds (blocked ahead of time, or collected since). */
+/** What a blocked body is, in words: its first build in the catalogue (every source's, spec 0053 phase
+ * 5b-5) and how many more; nothing the catalogue holds (blocked ahead of time, or collected since). */
 export function whatItIs(bs: BlockedBuild[] | undefined) {
   if (!bs || bs.length === 0) return ''
   const b = bs[0]

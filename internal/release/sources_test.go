@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -106,12 +107,18 @@ func TestSources(t *testing.T) {
 		if got := served("staging"); strings.Join(got, " ") != "1.0@"+own+" 3.0@"+own {
 			t.Fatalf("served after the arrival: %v", got)
 		}
-		// a source the channel may not take
+		// a source the channel may not take: none, or another tenant's upstream (spec 0053 phase 5b-5: the
+		// interim until 5b-6)
 		must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "beta", ""); return err })
-		for _, bad := range []string{"upstream:nope", "publisher:nope", "tenant", "tenant:beta", "everyone"} {
+		upstreamIn(t, en, "beta", "betas")
+		for _, bad := range []string{"upstream:nope", "publisher:nope", "tenant", "upstream:betas", "everyone"} {
 			if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", bad, ""); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("%s: %v", bad, err)
 			}
+		}
+		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "upstream:betas", ""); err == nil ||
+			!strings.Contains(err.Error(), "another tenant's upstream") {
+			t.Errorf("another tenant's upstream: %v", err)
 		}
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "Bad-Name", "tenant:acme", ""); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("a bad name: %v", err)
@@ -120,6 +127,11 @@ func TestSources(t *testing.T) {
 		if err != nil || len(vs) != 1 || vs[0].Name != "tresor" || vs[0].Source != "tenant:acme" || vs[0].Available["tenant:acme"] != 2 ||
 			vs[0].Available["upstream:theirs"] != 2 {
 			t.Fatalf("sources: %+v %v", vs, err)
+		}
+		// spec 0053 phase 5b-5: another tenant's own source is a channel's rule like any
+		if v, err := en.rel.SetSource(ctx, admin, "acme", "staging", "geo", "tenant:beta", ""); err != nil || v.Source != "tenant:beta" ||
+			v.Mode != store.RuleManual {
+			t.Fatalf("another tenant's own source: %+v %v", v, err)
 		}
 	})
 }
@@ -373,6 +385,48 @@ func TestSlotsPerSource(t *testing.T) {
 		switchTo("tenant:acme")
 		if r, existed, err := en.add(t, mine, release.AddedOptions{Name: "tresor"}); err != nil || !existed || r.ID != t1.ID {
 			t.Fatalf("the tenant's 1.0 again: %+v %v %v", r, existed, err)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-5 (the coordinator's review): a removed upstream a rule replaced orders its
+// versions as they arrived, as it did while live (phase 4b), so the channel's current version of the
+// name is the one that arrived last, not the highest.
+func TestReplacedArrivalOrder(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		newPlacing(t, en)
+		old := upstreamOf(t, en, "old")
+		first := landUpstream(t, en, old, "json", "2.0", "v2.0.0")
+		last := landUpstream(t, en, old, "json", "1.5", "v2.0.0")
+		now := en.st.Now()
+		for b, at := range map[string]time.Time{first.ID: now.Add(-time.Hour), last.ID: now} {
+			must(t, func() error {
+				return store.ExecRaw(ctx, en.st, "UPDATE builds SET created_at = ? WHERE id = ?", store.TimeArg(en.st, at), b)
+			})
+		}
+		for _, v := range []string{"2.0", "1.5"} {
+			if _, _, err := en.rel.Place(ctx, admin, "acme", "staging", "json", release.PlaceOptions{Source: "upstream:old", Version: v}); err != nil {
+				t.Fatalf("place %s: %v", v, err)
+			}
+		}
+		must(t, func() error {
+			_, err := en.rel.SetSource(ctx, admin, "acme", "staging", "json", "upstream:old", store.RuleManual)
+			return err
+		})
+		if sv, err := en.rel.Source(ctx, admin, "acme", "staging", "json"); err != nil || sv.Current != "1.5" {
+			t.Fatalf("the live upstream's current: %+v %v", sv, err)
+		}
+		must(t, func() error {
+			return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.DeleteUpstream(ctx, old, 0) })
+		})
+		upstreamOf(t, en, "new")
+		must(t, func() error {
+			_, err := en.rel.SetSource(ctx, admin, "acme", "staging", "json", "upstream:new", store.RuleManual)
+			return err
+		})
+		sv, err := en.rel.Source(ctx, admin, "acme", "staging", "json")
+		if err != nil || sv.Source != "upstream:new" || sv.Serving == "" || sv.Current != "1.5" {
+			t.Fatalf("the removed upstream it replaced: %+v %v", sv, err)
 		}
 	})
 }

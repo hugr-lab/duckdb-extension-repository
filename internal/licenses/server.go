@@ -21,13 +21,16 @@ import (
 // a server administrator.
 
 // tellServerRow writes a server row's event (spec 0053 phase 5b-3, the coordinator's review: a tenant
-// gets one event per effect in its channels): at the server, its entry as the server's routes name it
-// (upstream:<id>), and in the tenant whose sources hold the entry while it is writable (until 5b-6 the
-// upstream's tenant), its entry as that tenant's licence routes name it (upstream:<name>, or a removed
-// upstream's upstream-id:<id>).
+// gets one event per effect in its channels): at the server and in the tenant whose sources hold the
+// entry while it is writable (until 5b-6 the upstream's tenant), its entry as both name it (spec 0053
+// phase 5b-5: upstream:<name>, or a removed upstream's upstream-id:<id>).
 func tellServerRow(ctx context.Context, tx *store.Tx, actor string, kind audit.Kind, l store.License, f map[string]any) error {
+	label, err := tx.ServerLabel(ctx, l.Entry)
+	if err != nil {
+		return err
+	}
 	at := typed(maps.Clone(f), l.PackageType)
-	at["source"] = l.Entry
+	at["source"] = label
 	if err := tx.Event(ctx, "", actor, kind, "license:"+l.Name, at); err != nil {
 		return err
 	}
@@ -36,17 +39,12 @@ func tellServerRow(ctx context.Context, tx *store.Tx, actor string, kind audit.K
 		return err
 	}
 	in := typed(maps.Clone(f), l.PackageType)
-	in["source"] = idLabel(l.Entry)
-	if u, err := tx.GetUpstreamByID(ctx, l.Upstream()); err == nil {
-		in["source"] = store.SourceUpstreamPrefix + u.Name
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
-	}
+	in["source"] = label
 	return tx.Event(ctx, tid, actor, kind, "license:"+l.Name, in)
 }
 
-// serverEntry authorizes a server administrator and reads the entry the caller names: its stored
-// form, upstream:<id>, as the server's routes name an upstream until 5b-5, a removed one's too (its
+// serverEntry authorizes a server administrator and reads the entry the caller names (spec 0053
+// phase 5b-5): upstream:<name> for a live upstream, upstream-id:<id> for any, a removed one's too (its
 // rows stay); tenant:<name> names a tenant's source, which no server row has. Invalid when it names
 // none.
 func (s *Service) serverEntry(ctx context.Context, a authz.Actor, packageType, label string, required bool) (string, string, error) {
@@ -61,7 +59,7 @@ func (s *Service) serverEntry(ctx context.Context, a authz.Actor, packageType, l
 		return packageType, "", nil
 	}
 	if label == "" {
-		return "", "", fmt.Errorf("%w: ?source= names the licence's entry: upstream:<id>", store.ErrInvalid)
+		return "", "", fmt.Errorf("%w: ?source= names the licence's entry: upstream:<name> or upstream-id:<id>", store.ErrInvalid)
 	}
 	src, _, err := s.Store.ServerSource(ctx, label)
 	if errors.Is(err, store.ErrNoSource) {
@@ -70,8 +68,9 @@ func (s *Service) serverEntry(ctx context.Context, a authz.Actor, packageType, l
 	return packageType, src, err
 }
 
-// serverViews are server rows as the server's routes show them: the entry as stored (upstream:<id>),
-// the upstream's name and its tenant's, read at once.
+// serverViews are server rows as the server's routes show them: the entry as they name it (spec 0053
+// phase 5b-5: upstream:<name>, a removed upstream's upstream-id:<id>), the upstream's name and its
+// tenant's, read at once.
 func (s *Service) serverViews(ctx context.Context, ls []store.License) ([]View, error) {
 	ids := make([]string, 0, len(ls))
 	for _, l := range ls {
@@ -84,7 +83,11 @@ func (s *Service) serverViews(ctx context.Context, ls []store.License) ([]View, 
 	out := make([]View, 0, len(ls))
 	for _, l := range ls {
 		un := names[l.Upstream()]
-		v := s.view(l, l.Entry, un.Name)
+		entry := store.SourceUpstreamPrefix + un.Name
+		if un.Removed || un.Name == "" {
+			entry = idLabel(l.Entry)
+		}
+		v := s.view(l, entry, un.Name)
 		v.UpstreamTenant = un.Tenant
 		out = append(out, v)
 	}
@@ -92,7 +95,7 @@ func (s *Service) serverViews(ctx context.Context, ls []store.License) ([]View, 
 }
 
 // ServerList lists the server rows of a package type ("": the default), of one entry (?source=,
-// upstream:<id>; "": every entry), by entry and name: a server administrator's.
+// upstream:<name> or upstream-id:<id>; "": every entry), by entry and name: a server administrator's.
 func (s *Service) ServerList(ctx context.Context, a authz.Actor, packageType, source string) ([]View, error) {
 	packageType, src, err := s.serverEntry(ctx, a, packageType, source, false)
 	if err != nil {

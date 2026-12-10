@@ -90,8 +90,8 @@ type View struct {
 	PackageType string `json:"package_type,omitempty"`
 	Name        string `json:"name"`
 	// Entry is the licence's catalogue entry (spec 0035), by its source: upstream:<name>,
-	// tenant:<name>, or a removed upstream's upstream-id:<id>; on the server's routes as stored,
-	// upstream:<id> (spec 0053 phase 5b-3).
+	// tenant:<name>, or a removed upstream's upstream-id:<id>, on the server's routes too (spec 0053
+	// phase 5b-5).
 	Entry      string            `json:"entry"`
 	ID         string            `json:"id"`
 	Issuer     string            `json:"issuer"`
@@ -122,13 +122,52 @@ type View struct {
 func seconds(n int64) string { return time.Unix(n, 0).UTC().Format(time.RFC3339) }
 
 // labels names entries by their sources as the licence routes do (spec 0033 phase B; spec 0035): a
-// live upstream's or the tenant's as spec 0031 does (upstream:<name>, tenant:<name>), a removed
-// upstream's by its id (upstream-id:<id>; the tenant's own is named while the tenant is, spec 0053
-// phase 5a-3).
+// live source as spec 0031 does (upstream:<name>, tenant:<name>), a removed upstream's by its id
+// (upstream-id:<id>), a deleted tenant's by its name, never reused (spec 0053 phase 5b-5: an entry
+// may be any tenant's, and a licence of it outlives that tenant). Read for the entries an answer
+// names only.
 type labels map[string]string
 
-func (s *Service) labels(ctx context.Context, tenantID string) (labels, error) {
-	return s.Store.SourceLabels(ctx, tenantID)
+func (s *Service) labels(ctx context.Context, sources ...string) (labels, error) {
+	lb, err := s.Store.SourceLabelsOf(ctx, sources...)
+	if err != nil {
+		return nil, err
+	}
+	return deletedTenants(ctx, lb, sources, s.Store.SourceLabel)
+}
+
+// txLabels is labels read in a transaction.
+func txLabels(ctx context.Context, tx *store.Tx, sources ...string) (labels, error) {
+	lb, err := tx.SourceLabelsOf(ctx, sources...)
+	if err != nil {
+		return nil, err
+	}
+	return deletedTenants(ctx, lb, sources, tx.SourceLabel)
+}
+
+// deletedTenants adds the labels of the tenant sources a live source's labels miss: a deleted
+// tenant's, by its name.
+func deletedTenants(ctx context.Context, lb map[string]string, sources []string, label func(context.Context, string) (string, error)) (labels, error) {
+	for _, src := range sources {
+		if _, ok := lb[src]; ok || !strings.HasPrefix(src, store.SourceTenantPrefix) {
+			continue
+		}
+		l, err := label(ctx, src)
+		if err != nil {
+			return nil, err
+		}
+		lb[src] = l
+	}
+	return labels(lb), nil
+}
+
+// entriesOf are the entries licences name.
+func entriesOf(ls []store.License) []string {
+	out := make([]string, len(ls))
+	for i, l := range ls {
+		out[i] = l.Entry
+	}
+	return out
 }
 
 func (lb labels) of(src string) string {
@@ -141,7 +180,7 @@ func (lb labels) of(src string) string {
 // idLabel is an upstream's source by its id: upstream-id:<id>.
 func idLabel(src string) string {
 	if id, ok := strings.CutPrefix(src, store.SourceUpstreamPrefix); ok {
-		return store.KeySourceUpstream + "-id:" + id
+		return store.SourceUpstreamIDPrefix + id
 	}
 	return src
 }
@@ -277,7 +316,7 @@ func (s *Service) List(ctx context.Context, a authz.Actor, tenant, packageType, 
 	if err != nil {
 		return nil, err
 	}
-	lb, err := s.labels(ctx, t.ID)
+	lb, err := s.labels(ctx, entriesOf(ls)...)
 	if err != nil {
 		return nil, err
 	}
@@ -310,20 +349,25 @@ func pick(ls []store.License, lb labels, name, source string) ([]store.License, 
 }
 
 // licenseOf reads a licence a caller names, in a transaction: of its entry's candidates, the one the
-// tenant serves (served), else the first: its own, or the server row when it has none.
-func (s *Service) licenseOf(ctx context.Context, tx *store.Tx, lb labels, tenantID, packageType, name, source string) (store.License, error) {
+// tenant serves (served), else the first: its own, or the server row when it has none; with the
+// labels of the name's entries.
+func (s *Service) licenseOf(ctx context.Context, tx *store.Tx, tenantID, packageType, name, source string) (store.License, labels, error) {
 	ls, err := tx.NameLicenses(ctx, tenantID, packageType, name)
 	if err != nil {
-		return store.License{}, err
+		return store.License{}, nil, err
+	}
+	lb, err := txLabels(ctx, tx, entriesOf(ls)...)
+	if err != nil {
+		return store.License{}, nil, err
 	}
 	cands, err := pick(ls, lb, name, source)
 	if err != nil {
-		return store.License{}, err
+		return store.License{}, nil, err
 	}
 	if l, ok, err := s.served(ctx, tx, tenantID, cands); err != nil || ok {
-		return l, err
+		return l, lb, err
 	}
-	return cands[0], nil
+	return cands[0], lb, nil
 }
 
 // Get reads the licence a tenant serves for a package (type, "": the default; name) in an entry (its
@@ -337,13 +381,10 @@ func (s *Service) Get(ctx context.Context, a authz.Actor, tenant, packageType, n
 	if packageType, err = parseType(packageType); err != nil {
 		return View{}, err
 	}
-	lb, err := s.labels(ctx, t.ID)
-	if err != nil {
-		return View{}, err
-	}
 	var l store.License
+	var lb labels
 	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
-		l, err = s.licenseOf(ctx, tx, lb, t.ID, packageType, name, source)
+		l, lb, err = s.licenseOf(ctx, tx, t.ID, packageType, name, source)
 		return err
 	}); err != nil {
 		return View{}, err
@@ -365,13 +406,9 @@ func (s *Service) Token(ctx context.Context, a authz.Actor, tenant, packageType,
 	if packageType, err = parseType(packageType); err != nil {
 		return "", err
 	}
-	lb, err := s.labels(ctx, t.ID)
-	if err != nil {
-		return "", err
-	}
 	var l store.License
 	err = s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
-		l, err = s.licenseOf(ctx, tx, lb, t.ID, packageType, name, source)
+		l, _, err = s.licenseOf(ctx, tx, t.ID, packageType, name, source)
 		return err
 	})
 	return l.Token, err
@@ -447,45 +484,44 @@ func (s *Service) verifyIn(ctx context.Context, tx *store.Tx, tenantID, packageT
 	return s.verify(tok, keys, " from "+label)
 }
 
-// entry reads the catalogue entry a caller names by its source (spec 0035): a live upstream of the
-// tenant, or the tenant itself (spec 0053 phase 5a-3), whose builds can declare licence keys
-// (upstream:<name>, tenant:<the tenant's name>, upstream-id:<id>). With removed set (a
-// removal), the id form of a removed source names its entry too, live false. Anything else is
-// invalid, naming why.
-func (s *Service) entry(ctx context.Context, tenantID, label string, removed bool) (src string, live bool, err error) {
+// entry reads the catalogue entry a caller names by its source (spec 0035): a live upstream or tenant
+// (spec 0053 phase 5a-3; phase 5b-5: any tenant's, an entry being the server's), whose builds can
+// declare licence keys (upstream:<name>, tenant:<a tenant's name>, upstream-id:<id>). With removed
+// set (a removal), a removed upstream's id form names its entry too, live false. A deleted tenant's
+// name names its entry, live false, only to a tenant that has to do with it (spec 0053 phase 5b-5, the
+// coordinator's review: it releases a build of it, or holds a licence of it, the renewal path); to
+// any other it is no source, as an unknown name. Anything else is invalid, naming why.
+func (s *Service) entry(ctx context.Context, tenantID, packageType, label string, removed bool) (src string, live bool, err error) {
 	invalid := func(why string) (string, bool, error) {
 		return "", false, fmt.Errorf("%w: ?source= %s", store.ErrInvalid, why)
 	}
-	idForm := false
-	switch label {
-	case "":
-		return invalid("names the licence's entry: upstream:<name>, tenant:<the tenant's name> or upstream-id:<id>")
+	switch {
+	case label == "":
+		return invalid("names the licence's entry: upstream:<name>, tenant:<a tenant's name> or upstream-id:<id>")
+	case !store.SourceForm(label):
+		return invalid(fmt.Sprintf("%q is malformed: upstream:<name>, tenant:<a tenant's name> or upstream-id:<id>", label))
 	}
-	if id, ok := strings.CutPrefix(label, store.KeySourceUpstream+"-id:"); ok {
-		if src, idForm = store.SourceUpstreamPrefix+id, true; !store.ValidLicenseEntry(src) {
-			return invalid(fmt.Sprintf("%q is malformed", label))
-		}
+	noSource := func() (string, bool, error) { return invalid(fmt.Sprintf("%q is no source", label)) }
+	if src, err = s.Store.ResolveAnySource(ctx, label); errors.Is(err, store.ErrNoSource) {
+		return noSource()
+	} else if err != nil {
+		return "", false, err
 	}
-	if !idForm {
-		if !strings.HasPrefix(label, store.SourceUpstreamPrefix) && !strings.HasPrefix(label, store.SourceTenantPrefix) {
-			return invalid(fmt.Sprintf("%q is malformed: upstream:<name>, tenant:<the tenant's name> or upstream-id:<id>", label))
-		}
-		if src, err = s.Store.ResolveSource(ctx, tenantID, label); errors.Is(err, store.ErrNoSource) {
-			return invalid(fmt.Sprintf("%q is no upstream of the tenant, nor the tenant", label))
-		} else if err != nil {
-			return "", false, err
-		}
-	}
-	live, kind, err := s.Store.LicenseEntrySource(ctx, tenantID, src)
+	live, kind, err := s.Store.LicenseEntrySource(ctx, src)
 	switch {
 	case err != nil:
 		return "", false, err
-	case !live && removed && idForm:
+	case !live && strings.HasPrefix(src, store.SourceTenantPrefix):
+		if ok, err := s.hasToDo(ctx, tenantID, packageType, src); err != nil {
+			return "", false, err
+		} else if !ok {
+			return noSource()
+		}
 		return src, false, nil
-	case !live && idForm:
-		return invalid(fmt.Sprintf("%q is removed, or no upstream of the tenant, nor the tenant", label))
+	case !live && removed && strings.HasPrefix(label, store.SourceUpstreamIDPrefix):
+		return src, false, nil
 	case !live:
-		return invalid(fmt.Sprintf("%q is no upstream of the tenant, nor the tenant", label))
+		return invalid(fmt.Sprintf("%q is removed", label))
 	case kind != "" && kind != store.UpstreamRepo:
 		return invalid(fmt.Sprintf("%q is a DuckDB %s upstream: it declares no licence keys, so its entries carry no licence", label,
 			strings.TrimPrefix(kind, "duckdb-")))
@@ -493,18 +529,36 @@ func (s *Service) entry(ctx context.Context, tenantID, label string, removed boo
 	return src, true, nil
 }
 
-// recheck reads a write's entry again in its transaction, under the tenant's licence lock, which an
-// upstream's removal takes too (spec 0035): a source removed since the entry was read (label, as the
-// caller named it) takes no import and no visibility change.
-func recheck(ctx context.Context, tx *store.Tx, tenantID, entry, label string) error {
-	ok, _, err := tx.LicenseEntrySource(ctx, tenantID, entry)
+// hasToDo reports whether a tenant has to do with a deleted tenant's entry (entry): it releases a
+// build of it, or holds a licence of it (of the type).
+func (s *Service) hasToDo(ctx context.Context, tenantID, packageType, src string) (bool, error) {
+	if ok, err := s.Store.ReleasesEntry(ctx, tenantID, packageType, src, ""); err != nil || ok {
+		return ok, err
+	}
+	ls, err := s.Store.ListLicenses(ctx, tenantID, packageType)
 	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(ls, func(l store.License) bool { return l.Entry == src }), nil
+}
+
+// importable reads a write's entry again in its transaction, under the tenant's licence lock, which
+// an upstream's removal takes too (spec 0035): a source removed since the entry was read (label, as
+// the caller named it) takes no import and no visibility change, but a deleted tenant's entry where
+// the tenant still releases a build of the name, as its keys count there (spec 0053 phase 5b-5, the
+// coordinator's review: its versions stay in the channels that took them, so a licence of one is
+// renewed and made public); otherwise "is removed".
+func importable(ctx context.Context, tx *store.Tx, tenantID, packageType, name, entry, label string) error {
+	ok, _, err := tx.LicenseEntrySource(ctx, entry)
+	if err != nil || ok {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("%w: ?source= %q was removed", store.ErrInvalid, label)
+	if strings.HasPrefix(entry, store.SourceTenantPrefix) {
+		if ok, err = tx.ReleasesEntry(ctx, tenantID, packageType, entry, name); err != nil || ok {
+			return err
+		}
 	}
-	return nil
+	return fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, label)
 }
 
 // older refuses (rule older) a licence l when its entry holds a later one, by iat, of the same
@@ -554,22 +608,34 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	if !s.Enabled {
 		return View{}, ErrOff
 	}
-	src, _, err := s.entry(ctx, t.ID, source, false)
+	// a deleted tenant's entry too, where the tenant releases its build (checked under the lock below)
+	src, live, err := s.entry(ctx, t.ID, packageType, source, true)
 	if err != nil {
 		return View{}, err
+	}
+	if !live && !strings.HasPrefix(src, store.SourceTenantPrefix) {
+		return View{}, fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, source)
+	}
+	// spec 0053 phase 5b-5 (the coordinator's review; the interim until 5b-6): no entry of another
+	// tenant's upstream, which no channel of the tenant takes
+	if foreign, err := s.Store.ForeignUpstream(ctx, t.ID, src); err != nil {
+		return View{}, err
+	} else if foreign {
+		return View{}, fmt.Errorf("%w: ?source= %s is another tenant's upstream: a licence's entry is any tenant's own source, "+
+			"or one of this tenant's upstreams, until upstreams are the server's", store.ErrInvalid, source)
 	}
 	tok, err := s.parse(token)
 	if err != nil {
 		return View{}, err
 	}
-	lb, err := s.labels(ctx, t.ID)
+	lb, err := s.labels(ctx, src)
 	if err != nil {
 		return View{}, err
 	}
 	l := record(tok, t.ID, packageType, token, a.String())
 	l.Entry = src
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		if err := recheck(ctx, tx, t.ID, src, source); err != nil {
+		if err := importable(ctx, tx, t.ID, l.PackageType, l.Name, src, source); err != nil {
 			return err
 		}
 		// the entry's live keys: those its source recorded on its own live builds anywhere in the
@@ -633,11 +699,11 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType
 	if packageType, err = parseType(packageType); err != nil {
 		return err
 	}
-	src, live, err := s.entry(ctx, t.ID, source, true)
+	src, live, err := s.entry(ctx, t.ID, packageType, source, true)
 	if err != nil {
 		return err
 	}
-	lb, err := s.labels(ctx, t.ID)
+	lb, err := s.labels(ctx, src)
 	if err != nil {
 		return err
 	}
@@ -671,17 +737,21 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 	if packageType, err = parseType(packageType); err != nil {
 		return View{}, err
 	}
-	src, _, err := s.entry(ctx, t.ID, source, false)
+	// a deleted tenant's entry too, where the tenant releases its build (importable, under the lock)
+	src, live, err := s.entry(ctx, t.ID, packageType, source, false)
 	if err != nil {
 		return View{}, err
 	}
-	lb, err := s.labels(ctx, t.ID)
+	if !live && !strings.HasPrefix(src, store.SourceTenantPrefix) {
+		return View{}, fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, source)
+	}
+	lb, err := s.labels(ctx, src)
 	if err != nil {
 		return View{}, err
 	}
 	var l store.License
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		if err := recheck(ctx, tx, t.ID, src, source); err != nil {
+		if err := importable(ctx, tx, t.ID, packageType, name, src, source); err != nil {
 			return err
 		}
 		if l, err = tx.GetLicense(ctx, t.ID, packageType, name, src); errors.Is(err, store.ErrNotFound) {
@@ -709,12 +779,12 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 
 // serverRow is a tenant's write's refusal where its entry holds no row of the tenant (notFound):
 // ErrServerRow when a server row of the entry is there and the entry is one of the tenant's sources,
-// live or removed (OfTenant: a server row it may serve), else notFound, so no tenant learns of
-// another's server rows (the coordinator's review of 5b-3).
+// live or removed (a server row it may serve: until 5b-6 its own upstreams' only), else notFound, so
+// no tenant learns of another's server rows (the coordinator's review of 5b-3).
 func serverRow(ctx context.Context, tx *store.Tx, tenantID, packageType, name, entry string, notFound error) error {
-	if own, err := tx.OfTenant(ctx, tenantID, entry); err != nil {
+	if owner, _, err := tx.SourceTenantOf(ctx, entry); err != nil {
 		return err
-	} else if !own {
+	} else if owner != tenantID {
 		return notFound
 	}
 	if _, err := tx.GetLicense(ctx, "", packageType, name, entry); err == nil {
@@ -791,8 +861,22 @@ func (s *Service) LicenseKeys(ctx context.Context, a authz.Actor, tenant, packag
 	}
 	src := ""
 	if source != "" {
-		if src, _, err = s.entry(ctx, t.ID, source, false); err != nil {
+		var live bool
+		if src, live, err = s.entry(ctx, t.ID, packageType, source, false); err != nil {
 			return nil, err
+		}
+		// a deleted tenant's entry where the tenant releases a build of it (of the name): the renewal
+		// path's read (spec 0053 phase 5b-5, the coordinator's review)
+		if !live {
+			ok := false
+			if strings.HasPrefix(src, store.SourceTenantPrefix) {
+				if ok, err = s.Store.ReleasesEntry(ctx, t.ID, packageType, src, name); err != nil {
+					return nil, err
+				}
+			}
+			if !ok {
+				return nil, fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, source)
+			}
 		}
 	}
 	ks, err := s.Store.TenantLicenseKeys(ctx, t.ID, packageType, name, src)

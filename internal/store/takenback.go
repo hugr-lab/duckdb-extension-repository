@@ -545,30 +545,19 @@ func (s *Store) MarkTakeBacksFanned(ctx context.Context, ids []string, reason st
 	})
 }
 
-// ServerSource reads a source as a server administrator names it (spec 0053 phase 5b-1, until 5b-5):
-// tenant:<a tenant's name> (any tenant's: a tenant's name is never reused) or upstream:<id>, the
-// stored form; it answers the stored form and the tenant the source is attributed to
-// (sources.tenant_id until 5b). ErrNoSource for none.
+// ServerSource reads a source as a server administrator names it (spec 0053 phase 5b-5: as anyone
+// names it, ResolveSource): tenant:<a tenant's name>, upstream:<a live upstream's name> or
+// upstream-id:<id> (a removed upstream's too); it answers the stored form and the tenant the source
+// is attributed to (sources.tenant_id until 5b-6). ErrInvalid for another form, ErrNoSource for none.
 func (s *Store) ServerSource(ctx context.Context, label string) (source, tenantID string, err error) {
-	var q, prefix string
-	var arg string
-	if name, ok := strings.CutPrefix(label, SourceTenantPrefix); ok && name != "" {
-		q, prefix, arg = "SELECT id, id FROM tenants WHERE name = ?", SourceTenantPrefix, name
-	} else if id, ok := strings.CutPrefix(label, SourceUpstreamPrefix); ok && id != "" && ValidSource(label) {
-		q, prefix, arg = "SELECT id, tenant_id FROM sources WHERE kind = 'upstream' AND id = ?", SourceUpstreamPrefix, id
-	} else {
-		return "", "", fmt.Errorf("%w: a source is tenant:<name> or upstream:<id>", ErrInvalid)
+	if !SourceForm(label) {
+		return "", "", fmt.Errorf("%w: a source is tenant:<name>, upstream:<name> or upstream-id:<id>", ErrInvalid)
 	}
-	var id string
-	var tid sql.NullString
-	err = s.db.QueryRowContext(ctx, s.d.rebind(q), arg).Scan(&id, &tid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", ErrNoSource
-	}
-	if err != nil {
+	if source, err = s.ResolveAnySource(ctx, label); err != nil { // a deleted tenant's too: the server's
 		return "", "", err
 	}
-	return prefix + id, tid.String, nil
+	tenantID, err = s.SourceOwner(ctx, source)
+	return source, tenantID, err
 }
 
 // BuildWithdrawn reads whether a build is taken back (its mark), with a shared row lock its
@@ -583,8 +572,9 @@ func (t *Tx) BuildWithdrawn(ctx context.Context, id string) (bool, error) {
 	return !w.IsZero(), err
 }
 
-// WithdrawnVersions are the taken-back versions of a type of a tenant's sources (spec 0033 phase B;
-// spec 0053 phase 5b-1): those of each (source, name) with a marked build.
-func (s *Store) WithdrawnVersions(ctx context.Context, tenantID, packageType string) (map[[2]string][]string, error) {
-	return s.versionsWhere(ctx, tenantID, packageType, "withdrawn_at IS NOT NULL")
+// WithdrawnVersions are the taken-back versions of a type (spec 0033 phase B; spec 0053 phase 5b-1;
+// phase 5b-5: every source's): those of each (source, name) with a marked build, of the sources and
+// names given only (none: every one).
+func (s *Store) WithdrawnVersions(ctx context.Context, packageType string, sources, names []string) (map[[2]string][]string, error) {
+	return s.versionsWhere(ctx, packageType, "withdrawn_at IS NOT NULL", sources, names)
 }

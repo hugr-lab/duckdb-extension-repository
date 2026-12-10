@@ -64,7 +64,7 @@ registered (a development build only for a `repository` upstream):
 `POST …/upstreams/{name}/duckdb-versions` with `{"duckdb_versions": [...]}` (`[]`: the server's), or
 in the console, the new upstream's **DuckDB versions** and its page's card of that name (spec 0053
 phase 4c), set by the upstream's administrators (a tenant's,
-until spec 0053 phase 5a makes upstreams the server's). No channel drives the matrix: a channel serves
+until spec 0053 phase 5b-6 makes upstreams the server's). No channel drives the matrix: a channel serves
 what its DuckDB versions take of the catalogue, and adding a version to a channel changes no
 matrix. Registering a DuckDB version grows the matrix of every upstream without a list of its own
 and makes those mirrors due at once; it is refused (`400`, naming them) when it would take one of
@@ -157,7 +157,12 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
-An upstream's name is unique among the tenant's live upstreams (`409` otherwise); a removed one's is free again. Spec 0053's phase 5b makes upstream names server-wide.
+An upstream's name is unique among the server's live upstreams, whatever their tenants (spec 0053
+phase 5b-5; `409` otherwise, "an upstream of the name exists on the server: names are unique across
+tenants", and the [bootstrap](#from-the-bootstrap) refuses it the same way, writing nothing):
+`upstream:<name>` names one source for every tenant. A name shaped as an id (a UUID) is refused
+(`400`, "… is shaped as an id (a UUID): choose another"), so `upstream:<…>` never reads as an id. A
+removed one's name is free again, its source then named by its id, `upstream-id:<id>`.
 
 | Flag | Field | Meaning |
 | --- | --- | --- |
@@ -234,10 +239,11 @@ once the follow was removed (only an apply does, after `-rearm` and with `-adopt
 | `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <tenant> <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
 
 `POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`). An
-upstream's answer, and `upstream list` and `upstream show`, carry its `id`: the server's catalogue
-routes ([take-backs](#take-backs), [purges](#purging-a-build)) name an upstream source
-`upstream:<id>` until a later phase of spec 0053 names it by its name too, and a source they do not
-find is `404` with a detail naming that form.
+upstream's answer, and `upstream list` and `upstream show`, carry its `id`, which names its source
+once it is removed (`upstream-id:<id>`). The server's catalogue routes ([take-backs](#take-backs),
+the [server licence rows](licensing.md#server-rows), the server's documents) name a live upstream
+`upstream:<name>` and a removed one `upstream-id:<id>`, and take either; a source they do not find
+is `404`, the detail naming the forms.
 The upstream's `ETag` moves with every change to it or its lists; a sync does not move it.
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
@@ -248,7 +254,9 @@ form, and the [server rows](licensing.md#server-rows) its relay or a bundle wrot
 ended by the expiry pass, removable by a server administrator
 (see [Licensing](licensing.md#a-licences-entry)). Its source stays, removed: nothing arrives from it, a fetch in
 flight included, and the tenant still lists and purges its builds until the collector or the trim
-takes them. An upstream added again, under the same name or another, is another source and another
+takes them. It brings no new release: no channel follows it again (`400`, "… was removed"), and a
+placement by hand of its build is `400` but in its own tenant's channels, whose administrators still
+place its leftovers (spec 0053 phase 5b-5). An upstream added again, under the same name or another, is another source and another
 entry: it takes none of the removed one's rules or releases, and its relay supplies a name only once
 a build of it the upstream fetched itself is in the catalogue.
 
@@ -403,7 +411,7 @@ A channel serves each extension name from one **source** (spec 0031):
 | Source | Its releases |
 | --- | --- |
 | `upstream:<name>` | mirrored by that upstream (a run, a lazy or pull-through fetch, a bundle import) and placed by the channel's rule |
-| `tenant:<tenant>` | the tenant's own (spec 0053 phase 5a-3): published into the catalogue with one of its publisher keys, or uploaded by hand by a tenant administrator (the builds route, `catalogue add`) |
+| `tenant:<tenant>` | a tenant's own (spec 0053 phase 5a-3): published into the catalogue with one of its publisher keys, or uploaded by hand by a tenant administrator (the builds route, `catalogue add`); the channel's tenant's, or another tenant's (spec 0053 phase 5b-5) |
 
 A placement keeps the source of the build it places: a build the tenant published into the
 catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod` too.
@@ -419,8 +427,10 @@ catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod
   usage. The others stay stored, in their state, listed to administrators with `selected: false`.
 - **A channel administrator switches it** (admin on the channel, or a tenant administrator):
   `kista admin channel source <tenant>/<channel> <name> -set <source>`, or `PUT
-  /api/v1/tenants/{t}/channels/{c}/sources/{name}` with `{"source": "…"}`. Any source of the tenant:
-  `tenant:<tenant>` or any of its upstreams, whether it has releases there yet or not. The new
+  /api/v1/tenants/{t}/channels/{c}/sources/{name}` with `{"source": "…"}`. Any tenant's own source
+  (`tenant:<tenant>`, the channel's tenant's or another's: spec 0053 phase 5b-5) or any upstream of
+  the channel's tenant, whether it has releases there yet or not; another tenant's upstream is `400`
+  until upstreams are the server's. The new
   source's releases are served at once; with a mode, the rule places what the catalogue holds of it
   at the placement pass's next look, and a lazy or pull-through upstream is asked from then on. Switching back serves the first source's releases again. `-clear` (`DELETE`) removes the
   source: nothing serves the name until a rule names a source again (a follow takes it, an
@@ -510,7 +520,7 @@ Every rule has a mode.
   its upstream is now (private while the upstream is private or removed), a publication's as it
   arrived; and a version private in a channel stays private in the slots a `manual` rule completes. A
   release is public only if its build is, unless the build's source is the tenant itself (spec
-  0053); the credential or bundle a mirror's build came through is a
+  0053: another tenant's private build is released private); the credential or bundle a mirror's build came through is a
   ceiling besides (`allow_public`). Making a release private no longer makes its build private.
 - **The placement pass** runs every minute on one replica per channel, for the rules whose source
   has builds it has not looked at, and every hour for all of them; adding a DuckDB version to a
@@ -533,9 +543,11 @@ Every rule has a mode.
   the name from that source, private where it is private there.
 - **Following a whole source**: `kista admin channel follow <tenant>/<channel> <source> [-mode
   auto|manual]`, or `PUT …/channels/{c}/follows/{source}` with an optional `{"mode": "auto"}` or
-  `{"mode": "manual"}` (a channel administrator; an upstream, or the tenant's own source,
-  `tenant:<tenant>`; a passthrough channel's one follow is its upstream's). An upstream is in no channel (spec 0053
-  phase 4d): any channel may follow it, each taking its builds as its own rules say. A follow has a
+  `{"mode": "manual"}` (a channel administrator; an upstream of the tenant's, or any tenant's own
+  source, `tenant:<tenant>`, its own or another's: spec 0053 phase 5b-5; a passthrough channel's one
+  follow is its upstream's). An upstream is in no channel (spec 0053 phase 4d): any channel of its
+  tenant may follow it, each taking its builds as its own rules say; another tenant's channel is
+  refused (`400`) until upstreams are the server's. A follow has a
   mode as a rule has
   (spec 0053): `auto` (a new follow's default) places each new version, `manual` takes the names and
   leaves their versions to be placed by hand. The same command or `PUT` with another mode changes it
@@ -606,7 +618,7 @@ a server administrator lifts it. Versions are immutable: a fix is a new version.
 | Who | Which source | Route | CLI |
 | --- | --- | --- | --- |
 | the tenant's administrators | its own, `tenant:<tenant>` | `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back[?type=]` | the console's **Take back…** |
-| a server administrator | any: `tenant:<tenant>` or `upstream:<id>` | `POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=]` | `kista admin catalogue take-back <source> <name> <version> -reason <text>` |
+| a server administrator | any: `tenant:<tenant>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>` | `POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=]` | `kista admin catalogue take-back <source> <name> <version> -reason <text>` |
 
 ```bash
 kista admin -config /etc/kista/kista.yaml \
@@ -622,9 +634,9 @@ The body is `{"reason": …}`, 1 to 400 bytes of printable text. A publisher key
 (`401`): a stolen key is removed with `take_back_since` ([Holds](#holds)). On the tenant's route
 the version needs a build in the source, a purged build's tombstone included (`404` otherwise); the
 server's route also takes back a version that has not arrived yet, so it never arrives. An
-upstream's version is the server's to take back, named by the upstream's id (`upstream:<id>`, which
-`upstream show` prints and the `install` events name its builds' source by; by name from a later
-phase). A server administrator on a tenant's route acts as its administrators.
+upstream's version is the server's to take back, the upstream named by its name (`upstream:<name>`),
+or by its id once removed (`upstream-id:<id>`, the `id` `upstream show` prints). A server
+administrator on a tenant's route acts as its administrators.
 
 **A take-back binds one source.** The same bytes brought by another source (another upstream of the
 same repository, or another tenant publishing them) are that source's and are not taken back. To
@@ -693,11 +705,14 @@ version has no take-back.
 ### Purging a build
 
 A build no release holds may be purged, a once-released or taken-back one too: by its tenant's
-administrators (`DELETE /api/v1/tenants/{t}/catalogue/builds/{id}`; until a later phase an
-upstream's builds too) or a server administrator, any source's, a deleted tenant's included
+administrators (`DELETE /api/v1/tenants/{t}/catalogue/builds/{id}`; until a later phase its
+upstreams' builds too; another tenant's build is `404`) or a server administrator, any source's, a deleted tenant's included
 (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). A build a
-release holds is `409`: yank and purge the releases first; for a taken-back build the server's
-`?releases=drop` (`-drop-releases`) purges its dead releases first, their slots kept. The purge
+release holds is `409`: "a release holds the build: yank and purge its releases first"; a tenant's
+build held only by another tenant's channel (spec 0053 phase 5b-5) is "a release holds the build,
+in another tenant's channel: take the version back, after which a server administrator drops its
+releases". For a taken-back build the server's `?releases=drop` (`-drop-releases`) purges its dead
+releases first, their slots kept. The purge
 deletes the body and keeps the build's row as a tombstone, so the version stays immutable: another
 body of it is refused for every tenant (`409`), and the same body published again, or fetched again
 by the mirror that brought it, brings the build back. A take-back's rows survive it. Each purge is a
@@ -750,9 +765,11 @@ kista admin -config /etc/kista/kista.yaml channel versions acme/autoload -add v1
 ```
 
 Over the API, `POST /api/v1/tenants/{t}/channels {"name": "autoload", "kind": "passthrough",
-"upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the tenant's
-upstreams that fit. The upstream is checked there: `duckdb-core`, an eager mirror or a bundle-mode
-one, public (`400` otherwise, and for `upstream` on a signed channel).
+"upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the tenant's own upstreams
+that fit, from the [sources list](catalogue.md#the-sources-a-tenant-reads) (`channel create -upstream` names one
+without reading it). The upstream is checked there:
+`duckdb-core`, an eager mirror or a bundle-mode one, public, the tenant's own until upstreams are the
+server's (`400` otherwise, another tenant's naming that, and for `upstream` on a signed channel).
 
 ```sql
 SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';

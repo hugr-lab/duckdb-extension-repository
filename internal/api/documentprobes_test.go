@@ -112,7 +112,10 @@ func TestDocumentProbes(t *testing.T) {
 	if got := ids(T+"/extensions/tresor/attachments", tom); slices.Contains(got, oid) {
 		t.Fatalf("acme sees other's: %v", got)
 	}
-	call(400, "GET", T+"/extensions/tresor/attachments?source=tenant:other", tom, "")
+	// spec 0053 phase 5b-5: ?source= names any source; the three rules decide what acme sees of it
+	if got := ids(T+"/extensions/tresor/attachments?source=tenant:other", tom); len(got) != 0 {
+		t.Fatalf("acme reads other's by naming it: %v", got)
+	}
 	call(404, "GET", T+"/extensions/tresor/attachments/"+oid, tom, "")
 	// events: nothing of acme's documents in other's stream
 	if evs := call(200, "GET", O+"/events", olga, ""); strings.Contains(string(evs.body), aid) || strings.Contains(string(evs.body), sid) {

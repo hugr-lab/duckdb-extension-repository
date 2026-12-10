@@ -199,6 +199,18 @@ func Effective(name string, own store.EntryMeta) (*info.Meta, *info.Ref) {
 	return &meta, icon
 }
 
+// servingOf are the sources a channel serves names from (spec 0053 phase 5b-5: their metadata read
+// by source and name).
+func servingOf(snap *release.Snapshot, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if src := snap.Serving[n]; src != "" {
+			out = append(out, src)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
 // EffectiveOf reads the effective metadata of a name in a channel: of the source the channel
 // serves it from (Snapshot.Serving).
 func EffectiveOf(ctx context.Context, st *store.Store, snap *release.Snapshot, name string) (*info.Meta, *info.Ref, error) {
@@ -206,7 +218,7 @@ func EffectiveOf(ctx context.Context, st *store.Store, snap *release.Snapshot, n
 	if source == "" {
 		return nil, nil, nil
 	}
-	own, _, err := st.EntryMeta(ctx, snap.Channel.TenantID, snap.Channel.PackageType, source, name)
+	own, _, err := st.EntryMeta(ctx, snap.Channel.PackageType, source, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -548,10 +560,14 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 	in := make(map[string]*input, len(names))
 	again := names // the names to compute
 	if prev == nil || prev.err != nil || prev.snap != snap {
-		// everything, in one read
-		metas, err := b.Store.EntryMetas(ctx, c.TenantID, c.PackageType)
-		if err != nil {
-			return nil, nil, err
+		// everything, in one read (of the channel's names: spec 0053 phase 5b-5, the catalogue's
+		// metadata is every source's)
+		var metas map[[2]string]store.EntryMeta
+		if srcs := servingOf(snap, names); len(srcs) > 0 {
+			var err error
+			if metas, err = b.Store.EntryMetas(ctx, c.PackageType, srcs, names); err != nil {
+				return nil, nil, err
+			}
 		}
 		for _, n := range names {
 			src := snap.Serving[n]
@@ -570,17 +586,18 @@ func (b *Builder) build(ctx context.Context, prev *entry, c store.Channel, snap 
 				in[n], idx.names[n] = prev.in[n], prev.idx.names[n]
 			}
 		}
-		// one name is one row; more are read with the type's, in one statement
+		// one name is one row; more are read with the type's, in one statement (by their sources and
+		// names: spec 0053 phase 5b-5)
 		var metas map[[2]string]store.EntryMeta
-		if len(again) > 1 {
-			if metas, err = b.Store.EntryMetas(ctx, c.TenantID, c.PackageType); err != nil {
+		if srcs := servingOf(snap, again); len(again) > 1 && len(srcs) > 0 {
+			if metas, err = b.Store.EntryMetas(ctx, c.PackageType, srcs, again); err != nil {
 				return nil, nil, err
 			}
 		}
 		for _, n := range again {
 			x := &input{source: snap.Serving[n], meta: metas[[2]string{snap.Serving[n], n}]}
 			if metas == nil && x.source != "" {
-				if x.meta, _, err = b.Store.EntryMeta(ctx, c.TenantID, c.PackageType, x.source, n); err != nil {
+				if x.meta, _, err = b.Store.EntryMeta(ctx, c.PackageType, x.source, n); err != nil {
 					return nil, nil, err
 				}
 			}

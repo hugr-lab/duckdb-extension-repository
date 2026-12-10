@@ -9,33 +9,36 @@ import (
 )
 
 // Spec 0031: sources as answers name them, resolved from a caller's names, and a removed upstream;
-// spec 0053 phase 5a-3: the tenant's own source is tenant:<id>, shown and named tenant:<its name>.
+// spec 0053 phase 5a-3: the tenant's own source is tenant:<id>, shown and named tenant:<its name>;
+// phase 5b-5: resolved server-wide (another tenant's source, an upstream by its id), the labels read
+// for the sources named only.
 func TestChannelSources(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fullTenant(t, s, "acme", "1")
-		labels, err := s.SourceLabels(ctx, tn.ID)
+		up := "1" + "0000000-0000-0000-0000-00000000000u"
+		own := store.TenantSource(tn.ID)
+		labels, err := s.SourceLabelsOf(ctx, "upstream:"+up, "upstream:gone", own, "tenant:gone")
 		if err != nil {
 			t.Fatal(err)
 		}
-		up := "1" + "0000000-0000-0000-0000-00000000000u"
-		own := store.TenantSource(tn.ID)
-		if store.Label(labels, "upstream:"+up) != "upstream:core" || store.Label(labels, "upstream:gone") != "upstream:(removed)" ||
+		if len(labels) != 2 || store.Label(labels, "upstream:"+up) != "upstream:core" || store.Label(labels, "upstream:gone") != "upstream:(removed)" ||
 			store.Label(labels, own) != "tenant:acme" || store.Label(labels, "tenant:gone") != "tenant:(removed)" {
 			t.Fatalf("labels %v", labels)
 		}
 		if l, err := s.SourceLabel(ctx, own); err != nil || l != "tenant:acme" {
 			t.Fatalf("one label: %q %v", l, err)
 		}
-		for label, want := range map[string]string{"upstream:core": "upstream:" + up, "tenant:acme": own} {
-			if src, err := s.ResolveSource(ctx, tn.ID, label); err != nil || src != want {
+		other := store.Tenant{Name: "beta"}
+		inTx(t, s, func(tx *store.Tx) error { return tx.CreateTenant(ctx, &other) })
+		for label, want := range map[string]string{"upstream:core": "upstream:" + up, "tenant:acme": own, "upstream-id:" + up: "upstream:" + up,
+			"tenant:beta": store.TenantSource(other.ID)} {
+			if src, err := s.ResolveSource(ctx, label); err != nil || src != want {
 				t.Fatalf("resolve %s: %q %v", label, src, err)
 			}
 		}
-		other := store.Tenant{Name: "beta"}
-		inTx(t, s, func(tx *store.Tx) error { return tx.CreateTenant(ctx, &other) })
-		for _, bad := range []string{"upstream:nope", "publisher:nope", "tenant:beta", "tenant", "core", ""} {
-			if _, err := s.ResolveSource(ctx, tn.ID, bad); err != store.ErrNoSource {
+		for _, bad := range []string{"upstream:nope", "upstream-id:nope", "upstream-id:", "publisher:nope", "tenant:", "tenant", "core", ""} {
+			if _, err := s.ResolveSource(ctx, bad); err != store.ErrNoSource {
 				t.Errorf("%q: %v", bad, err)
 			}
 		}

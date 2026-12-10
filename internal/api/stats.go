@@ -277,7 +277,11 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 	}
 	var labels map[string]string // spec 0036 phase 2: a source as answers name it
 	if has("source") {
-		if labels, err = h.o.Store.SourceLabels(r.Context(), c.tenant.ID); err != nil {
+		sources := make([]string, 0, len(rows))
+		for _, row := range rows {
+			sources = append(sources, row.Source)
+		}
+		if labels, err = h.o.Store.SourceLabelsOf(r.Context(), sources...); err != nil {
 			h.fail(w, err)
 			return
 		}

@@ -48,6 +48,9 @@ function api() {
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
     calls.push(c)
     if (c.method !== 'GET') return json({})
+    if (c.path === '/catalogue/sources') {
+      return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }, { source: 'upstream:ci', kind: 'upstream', name: 'ci', own: true }] })
+    }
     if (c.path === '/catalogue') {
       return json({ entries: [
         { source: 'tenant:acme', name: 'maps', versions: ['1.2', '1.1', '1.0'], rules: {}, withdrawn: ['1.1', '1.0'] },

@@ -10,7 +10,8 @@ import { ServerLicenses, serverLicensePath } from './ServerLists'
 // Spec 0053 phase 5b-3: the server rows. A tenant's Licences list its own row and the server row of an
 // entry side by side, mark the server's and offer no change of it; the server's Licences list them by
 // package type, make one public and remove one with its "s<N>" ETag on the server's routes, the entry
-// named as upstream:<id>.
+// named as the server's routes name it (spec 0053 phase 5b-5: upstream:<name>, a removed one's
+// upstream-id:<id>).
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -78,7 +79,7 @@ describe('server licence rows', () => {
   })
 
   it("the server's view lists them, makes one public and removes one on the server's routes", async () => {
-    const entry = 'upstream:0190a0b0-0000-7000-8000-000000000001'
+    const entry = 'upstream:enterest'
     const calls = api({ '/licenses': { licenses: [licence(entry, 'server', 'enterest')] } })
     const client = new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
     render(<MemoryRouter><ServerLicenses client={client} /></MemoryRouter>)

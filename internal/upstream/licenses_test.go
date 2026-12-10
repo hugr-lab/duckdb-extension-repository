@@ -195,7 +195,7 @@ func TestLicenseRelay(t *testing.T) {
 			if err := svc.Remove(ctx, admin, "acme", "", "tresor", "upstream:acme-repo", 0); !errors.Is(err, licenses.ErrServerRow) {
 				t.Fatalf("the tenant removes a server row: %v", err)
 			}
-			if _, err := svc.ServerSetVisibility(ctx, admin, "", "tresor", store.UpstreamSource(u.ID), store.Public, 0); err != nil {
+			if _, err := svc.ServerSetVisibility(ctx, admin, "", "tresor", "upstream:"+u.Name, store.Public, 0); err != nil {
 				t.Fatal(err)
 			}
 			en.answer(t, lic.sign("tresor", "enterprise", now-30, now+30*day))
@@ -374,10 +374,11 @@ func TestLicenseRelay(t *testing.T) {
 				}
 				return out
 			}
-			if err := svc.ServerRemove(ctx, admin, "", "tresor", store.UpstreamSource(u.ID), 0); err != nil {
+			if err := svc.ServerRemove(ctx, admin, "", "tresor", "upstream-id:"+u.ID, 0); err != nil {
 				t.Fatalf("the server removes a removed upstream's row: %v", err)
 			}
-			if r := reasons(audit.ServerTenant); !r["revoked "+store.UpstreamSource(u.ID)] || !r["admin "+store.UpstreamSource(u.ID)] || len(r) != 2 {
+			// spec 0053 phase 5b-5: the server names a live upstream by its name, a removed one by its id
+			if r := reasons(audit.ServerTenant); !r["revoked upstream:acme-repo"] || !r["admin upstream-id:"+u.ID] || len(r) != 2 {
 				t.Fatalf("license.remove at the server: %v", r)
 			}
 			// in the tenant: the revocation and the server's removal, the tenant's own removal of its import
@@ -514,7 +515,7 @@ func TestServerRowExpiry(t *testing.T) {
 				slices.Sort(out)
 				return out
 			}
-			if got := told(audit.ServerTenant); !slices.Equal(got, []string{"expired lic- " + entry}) {
+			if got := told(audit.ServerTenant); !slices.Equal(got, []string{"expired lic- upstream:acme-repo"}) {
 				t.Fatalf("at the server: %v", got)
 			}
 			if got := told(en.tenantID(t)); !slices.Equal(got, []string{"expired lic- upstream:acme-repo", "expired lic-" + en.tenantID(t) + " upstream:acme-repo"}) {
@@ -537,7 +538,7 @@ func TestServerRowExpiry(t *testing.T) {
 			if n, err := store.CountRaw(ctx, en.st, "licenses", "entry_source = ?", entry); err != nil || n != 0 {
 				t.Fatalf("left after the expiry pass in a deleting tenant: %d %v", n, err)
 			}
-			if got := told(audit.ServerTenant); !slices.Equal(got, []string{"expired lic- " + entry, "expired lic-late " + entry}) {
+			if got := told(audit.ServerTenant); !slices.Equal(got, []string{"expired lic- upstream:acme-repo", "expired lic-late upstream:acme-repo"}) {
 				t.Fatalf("at the server, its tenant deleting: %v", got)
 			}
 			if got := told(tid); len(got) != 2 {

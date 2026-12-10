@@ -11,10 +11,10 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// Spec 0033: the catalogue, read through a tenant's sources by its administrators.
+// Spec 0033: the catalogue, read by a tenant's administrators (spec 0053 phase 5b-5: every source's).
 
-// CatalogueEntry is a name from one of a tenant's sources in the catalogue: its versions (newest
-// first), and the channels whose rule for the name takes the source, with the rule's mode.
+// CatalogueEntry is a name from a source in the catalogue: its versions (newest first), and the
+// channels of the reading tenant whose rule for the name takes the source, with the rule's mode.
 type CatalogueEntry struct {
 	Source, Name string
 	Versions     []string
@@ -43,19 +43,46 @@ func (s *Service) mayAdminTenant(ctx context.Context, a authz.Actor, tenant stri
 	return s.Store.GetTenant(ctx, tenant)
 }
 
-// Catalogue lists the catalogue of a package type through a tenant's sources (spec 0034): every
-// (source, name), or those of one source or name (as answers name them), by source and name: its
-// administrators'.
-func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]CatalogueEntry, error) {
+// Catalogue lists the catalogue of a package type (spec 0034; spec 0053 phase 5b-5: every source's):
+// every (source, name), or those of the sources and the name given (as callers name them), by source
+// and name: a tenant's administrators', its channels' rules beside each entry. A source a form
+// resolves is matched by its stored form (upstream-id:<id> names a live upstream too, the coordinator's
+// review); one none resolves ("upstream:(removed)") by the label answers give it, every source then
+// read.
+func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageType string, sources []string, name string) ([]CatalogueEntry, error) {
 	t, err := s.mayAdminTenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
 	}
-	vers, err := s.Store.SourceVersions(ctx, t.ID, packageType)
+	// an empty value names no source (?source= with nothing: every entry)
+	sources = slices.DeleteFunc(slices.Clone(sources), func(l string) bool { return l == "" })
+	var srcs, unresolved, names []string
+	for _, l := range sources {
+		switch r, err := s.Store.ResolveSource(ctx, l); {
+		case err == nil:
+			srcs = append(srcs, r)
+		case errors.Is(err, store.ErrNoSource):
+			unresolved = append(unresolved, l)
+		default:
+			return nil, err
+		}
+	}
+	read := srcs // the sources the reads are narrowed to (none: every one)
+	if len(unresolved) > 0 {
+		read = nil
+	}
+	if name != "" {
+		names = []string{name}
+	}
+	vers, err := s.Store.SourceVersions(ctx, packageType, read, names)
 	if err != nil {
 		return nil, err
 	}
-	labels, err := s.Store.SourceLabels(ctx, t.ID)
+	named := make([]string, 0, len(vers))
+	for k := range vers {
+		named = append(named, k[0])
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, named...)
 	if err != nil {
 		return nil, err
 	}
@@ -63,11 +90,11 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	if err != nil {
 		return nil, err
 	}
-	withdrawn, err := s.Store.WithdrawnVersions(ctx, t.ID, packageType)
+	withdrawn, err := s.Store.WithdrawnVersions(ctx, packageType, read, names)
 	if err != nil {
 		return nil, err
 	}
-	metas, err := s.Store.EntryMetas(ctx, t.ID, packageType) // spec 0036
+	metas, err := s.Store.EntryMetas(ctx, packageType, read, names) // spec 0036
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +103,7 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	var out []*CatalogueEntry
 	for k, vs := range vers {
 		label := store.Label(labels, k[0])
-		if source != "" && label != source || name != "" && k[1] != name {
+		if len(sources) > 0 && !slices.Contains(srcs, k[0]) && !slices.Contains(unresolved, label) || name != "" && k[1] != name {
 			continue
 		}
 		wv := withdrawn[k]
@@ -105,22 +132,35 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	return res, nil
 }
 
+// CatalogueSources lists the sources a tenant reads (spec 0053 phase 5b-5, P24; the owner's,
+// 2026-12-10): those with a build in the catalogue, removed ones included, and the tenant's own (its
+// source and its upstreams, marked own), each with what a follow and a passthrough channel depend on.
+// The catalogue's readers' (a tenant's administrators).
+func (s *Service) CatalogueSources(ctx context.Context, a authz.Actor, tenant string) ([]store.CatalogueSource, error) {
+	t, err := s.mayAdminTenant(ctx, a, tenant)
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.CatalogueSources(ctx, t.ID)
+}
+
 // CatalogueVersions are an entry's versions (newest first) with their builds and where each is
-// released; an entry the tenant has no build of (of the type) is not found. Its administrators'.
+// released in the tenant; an entry with no build (of the type) is not found. The tenant's
+// administrators', of any source (spec 0053 phase 5b-5).
 func (s *Service) CatalogueVersions(ctx context.Context, a authz.Actor, tenant, packageType, source, name string) ([]CatalogueVersion, error) {
 	t, err := s.mayAdminTenant(ctx, a, tenant)
 	if err != nil {
 		return nil, err
 	}
-	src, err := s.Store.ResolveSource(ctx, t.ID, source)
+	src, err := s.Store.ResolveSource(ctx, source)
 	if errors.Is(err, store.ErrNoSource) {
-		// a removed source's entries are not reached by name
-		return nil, fmt.Errorf("%w: no source %q in the tenant", store.ErrNotFound, source)
+		// a removed upstream's entries are reached by its id (upstream-id:<id>), not its name
+		return nil, fmt.Errorf("%w: no source %q", store.ErrNotFound, source)
 	}
 	if err != nil {
 		return nil, err
 	}
-	builds, err := s.Store.SourceBuilds(ctx, t.ID, packageType, src, name)
+	builds, err := s.Store.SourceBuilds(ctx, packageType, src, name)
 	if err != nil {
 		return nil, err
 	}

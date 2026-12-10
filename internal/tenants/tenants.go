@@ -260,6 +260,9 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 	return c, err
 }
 
+// errNotTenants is a passthrough channel's upstream that is none of its tenant's.
+var errNotTenants = errors.New("tenants: not an upstream of the tenant")
+
 // CreatePassthrough creates a passthrough channel that follows an upstream of the tenant (spec 0053
 // phase 4b: an upstream fills the catalogue; phase 4d: it has no home channel). Its one follow is
 // checked here, at its creation: a duckdb-core upstream, an eager mirror
@@ -277,7 +280,7 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.TenantUpstreamLock(t.ID)}, func(tx *store.Tx) error {
 		u, err := tx.GetUpstream(ctx, t.ID, upstream)
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: upstream %s is not one of the tenant's", store.ErrInvalid, upstream)
+			return errNotTenants
 		}
 		if err != nil {
 			return err
@@ -299,6 +302,15 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 		return tx.Event(ctx, t.ID, a.String(), "follow.set", "channel:"+c.Name,
 			map[string]any{"source": store.SourceUpstreamPrefix + u.Name, "mode": store.RuleAuto})
 	})
+	if errors.Is(err, errNotTenants) {
+		// spec 0053 phase 5b-5: upstream names are the server's; another tenant's upstream is not followed
+		// until upstreams are the server's (5b-6)
+		if _, rerr := s.Store.ResolveSource(ctx, store.SourceUpstreamPrefix+upstream); rerr == nil {
+			return c, fmt.Errorf("%w: upstream %s is another tenant's: a passthrough channel follows its tenant's own duckdb-core "+
+				"upstream until upstreams are the server's", store.ErrInvalid, upstream)
+		}
+		return c, fmt.Errorf("%w: upstream %s is not one of the tenant's", store.ErrInvalid, upstream)
+	}
 	return c, err
 }
 

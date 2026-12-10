@@ -125,6 +125,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0071_documents` | 71 | a document is a source's entry's, written by the source or the server, with no tenant; a tenant's visibility of an entry's documents is a row of `tenant_documents`: an older replica reads documents by tenant; it refuses a store holding an upstream, a build, a row naming a source or a document (start from a fresh store) |
 | `0072_server_licences` | 72 | a licence is a tenant's row or a server row (no tenant: relayed or brought by a bundle), keyed by an id, one per entry and level: an older replica reads a licence by its tenant alone; it refuses a store holding an upstream, a build or a row naming a source, a licence or a document's visibility among them (start from a fresh store) |
 | `0073_server_credentials` | 73 | credentials are the server's rows (`credentials`), signed by one client key, a setting; `tenant_credentials` and `client_keys` go: an older replica reads the dropped tables; it refuses a store holding an upstream, a build, a row naming a source or a tenant's credential (start from a fresh store) |
+| `0074_upstream_names` | 74 | an upstream's name is unique among the server's live upstreams, and every tenant reads every source: an older replica resolves `upstream:<name>` within a tenant and reads a tenant's own sources only; it refuses a store holding an upstream, a build or a row naming a source, a licence and a document among them (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -189,7 +190,68 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 73)
+## Upgrading to the next release (schema 74)
+
+### Every tenant reads every source (spec 0053, phase 5b-5)
+
+A tenant reads the whole catalogue: every source's entries, any tenant's own and every upstream's
+([The catalogue](../catalogue.md#take-another-tenants-builds)), and a channel takes another tenant's
+own source as it takes its own.
+
+- **Check before the upgrade, with the old binary**: migration `0074_upstream_names` refuses what
+  `0072_server_licences` refuses (an upstream, a build, or a row naming a source, a licence, a
+  document and a document's visibility among them), naming the first and ending "start from a fresh
+  store"; it applies nothing, as every migration of spec 0053's phase 5 that changes meaning. A
+  freshly bootstrapped store passes, its tenants, channels, keys, issuers, grants and credential rows
+  with it; one whose bootstrap made upstreams does not.
+- **Migration `0074_upstream_names`** makes an upstream's name unique among the server's live
+  upstreams, whatever their tenants (a removed one's name is free again). It raises **`min_reader`
+  to 74**: stop every older replica first.
+- **What changes:**
+  - Adding an upstream whose name another tenant's live upstream holds is `409` ("an upstream of the
+    name exists on the server: names are unique across tenants"), and the bootstrap refuses it the
+    same way, writing nothing. A name shaped as an id (a UUID) is `400`.
+  - `GET …/catalogue/sources` (and `kista admin catalogue sources <tenant>`) lists the sources with a
+    build and the tenant's own, marked `"own": true`; another source is still named by typing it.
+  - Sources resolve server-wide wherever a caller names one: `tenant:<a tenant's name>` (any
+    tenant's, a deleted one's too), `upstream:<name>` (a live upstream), `upstream-id:<id>` (any
+    upstream, a removed one too) ([The sources a tenant reads](../catalogue.md#the-sources-a-tenant-reads)).
+  - The catalogue (`GET …/catalogue`, `kista admin catalogue list|show`), an entry's metadata and icon
+    (another tenant's source's without `set_by`), a block's builds, the licence keys
+    (`…/license-keys`), decisions and the attachment list's `?source=` take or show any source. The
+    catalogue's `?source=` may repeat, each matched by the source it names. `…/license-keys` without
+    `?source=` lists the entries the tenant has to do with (its own sources, its licences' entries,
+    the sources its channels take).
+  - A rule, a follow, a placement by hand take any tenant's own source; another tenant's upstream is
+    `400` until upstreams are the server's (and as a passthrough channel's `upstream`, and as a
+    licence import's entry).
+  - A removed source brings no new release: a follow of a removed upstream and a placement by hand
+    of a removed source's build are `400` ("… was removed"), but a leftover of the channel's
+    tenant's own removed upstream. A deleted tenant's name answers as an unknown one ("… is no
+    source"), but on the licence routes of a tenant that releases its build or holds a licence of it.
+  - A tenant's deletion drops the other tenants' follows of its source and their decisions of it,
+    each follower told (`follow.clear`); the releases they took stay, its licence keys keep counting
+    there, and a licence of it is renewed (imported, made public or private) where the tenant still
+    releases a build of it.
+  - `?source=` with an empty value on the catalogue names no source: every entry.
+  - A release of another tenant's or of an upstream's build shows only `placed_by` and `placed` in
+    its `provenance` (no upstream URL, credential, key or fingerprint); `placed_by` is masked as
+    `created_by` is.
+  - Writes stay on the tenant's sources: another tenant's metadata is `403`, its build's purge
+    `404`. A purge of the tenant's build that another tenant's channel holds is `409`, "a release
+    holds the build, in another tenant's channel: take the version back, after which a server
+    administrator drops its releases".
+  - In a take-back's or a lift's events, `channels` counts the source's tenant's own channels in that
+    tenant, and every tenant's at the server.
+- **Before the upgrade, change what you run:** the server's routes and commands name an upstream
+  `upstream:<name>` (a removed one `upstream-id:<id>`), no longer `upstream:<id>`: the take-back,
+  the lift and the take-backs list (`/api/v1/catalogue/…`, `kista admin catalogue take-back|lift|
+  take-backs`), the server licence rows (`/api/v1/licenses?source=`, `kista admin license … -server
+  -source`), the server's documents (`/api/v1/catalogue/{source}/…/attachments`) and the visibility
+  rows (`…/tenants/{t}/documents/{source}/…`); their answers and the server's events
+  (`license.change`, `license.remove`) name it so too. `upstream:<id>` names no upstream (no name is
+  shaped as an id), so a script that sent it gets `404` (`400` on the licence routes): send the name,
+  or `upstream-id:<id>`.
 
 ### Credentials at the server (spec 0053, phase 5b-4)
 
@@ -282,7 +344,8 @@ channel serves the entry, a tenant's own row of the entry winning there while it
   - A tenant's removal or visibility change of a relayed licence (`DELETE` or `POST
     …/tenants/{t}/licenses/{name}/public|private?source=upstream:<name>`): `403` with the problem
     type `forbidden`. A server administrator removes a server row or changes its visibility at
-    `DELETE /api/v1/licenses/{name}?source=upstream:<id>` and `POST …/{name}/public|private` (or
+    `DELETE /api/v1/licenses/{name}?source=upstream:<name>` (phase 5b-5; a removed upstream's
+    `upstream-id:<id>`) and `POST …/{name}/public|private` (or
     `kista admin license remove|public|private -server`); the tenant imports a licence of its own into
     the entry, which then wins in it while it counts.
   - Expecting the relay or a bundle to replace a tenant's import, or `license.change` naming the
@@ -308,8 +371,8 @@ channel serves the entry, a tenant's own row of the entry winning there while it
     by that tenant alone (no other tenant's channel takes its builds), and they verify against the
     keys live for its entry in that tenant.
   - **Events**: a server row's changes (`license.remove` by the relay, the expiry pass or a server
-    administrator; `license.change`) are told at the server, naming the entry as `upstream:<id>`, and
-    in the tenant whose sources hold the entry, as it names it; `license.sync`, the relay's run, stays
+    administrator; `license.change`) are told at the server and in the tenant whose sources hold the
+    entry, naming it `upstream:<name>` (phase 5b-5; a removed upstream's `upstream-id:<id>`); `license.sync`, the relay's run, stays
     the upstream's tenant's. A relay no longer writes `license.change`.
   - **The console**: a tenant's Licences mark a server row and offer no change of it; the server
     scope has **Licences**, the server rows of a package type with **Make public**, **Make private**
@@ -334,7 +397,7 @@ kind, and says which tenants see an entry's documents.
   - A report posted on a tenant's route by a tenant's principal (`POST /api/v1/tenants/{t}/extensions/{ext}/attachments?kind=report`):
     `403` with the problem type `forbidden`. Post it with a server token (at `POST
     /api/v1/catalogue/{source}/extensions/{ext}/attachments`, the source named `tenant:<name>` or
-    `upstream:<id>`, or on the tenant's route), or with `kista admin attachment add` (the CLI writes as
+    `upstream:<name>` (phase 5b-5), or on the tenant's route), or with `kista admin attachment add` (the CLI writes as
     the server), and make the entry's documents visible to each tenant that should read them: `PUT
     /api/v1/tenants/{t}/documents/{source}/extensions/{ext}`.
   - A tenant's document about a body of another of its sources (an upstream's build): `400`. A
@@ -421,8 +484,8 @@ alone.
     their own source's versions that have a build (the console's **Take back…**); a server
     administrator any source's, a version not arrived yet too, by `POST
     /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back`, naming an upstream
-    `upstream:<id>` (its `id` is now in the upstream's answer and in `upstream list` and `upstream
-    show`). Only a server administrator lifts one (`DELETE /api/v1/catalogue/take-backs?source=&name=&version=`,
+    `upstream:<name>` (phase 5b-5; a removed one `upstream-id:<id>`, its `id` in the upstream's answer
+    and in `upstream list` and `upstream show`). Only a server administrator lifts one (`DELETE /api/v1/catalogue/take-backs?source=&name=&version=`,
     `kista admin catalogue lift`); `GET /api/v1/catalogue/take-backs` lists every source's. A
     take-back reaches every tenant holding the version, and no build of it arrives again from that
     source; taking it back again replaces the reason (on the tenant's route, not over a take-back

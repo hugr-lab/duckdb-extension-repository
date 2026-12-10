@@ -402,7 +402,7 @@ func TestPlaceByHand(t *testing.T) {
 			t.Fatalf("the upstream has no build of 1.0: %v", err)
 		}
 		// the catalogue: the entry, its versions, its builds and where they are released
-		es, err := p.rel.Catalogue(ctx, admin, "acme", pkgtype.DuckDBExtension, "tenant:acme", "tresor")
+		es, err := p.rel.Catalogue(ctx, admin, "acme", pkgtype.DuckDBExtension, []string{"tenant:acme"}, "tresor")
 		if err != nil || len(es) != 1 || es[0].Source != "tenant:acme" || strings.Join(es[0].Versions, " ") != "1.5 1.4 1.3 1.1 1.0" ||
 			es[0].Rules["prod"] != "manual" || es[0].Rules["staging"] != "" {
 			t.Fatalf("the catalogue: %+v %v", es, err)
@@ -421,7 +421,13 @@ var keyActor = authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme
 // upstreamOf adds an upstream of the tenant (a second source, beside the tenant's own).
 func upstreamOf(t *testing.T, en *env, name string) store.Upstream {
 	t.Helper()
-	tn, err := en.st.GetTenant(ctx, "acme")
+	return upstreamIn(t, en, "acme", name)
+}
+
+// upstreamIn adds an upstream of a tenant.
+func upstreamIn(t *testing.T, en *env, tenant, name string) store.Upstream {
+	t.Helper()
+	tn, err := en.st.GetTenant(ctx, tenant)
 	if err != nil {
 		t.Fatal(err)
 	}

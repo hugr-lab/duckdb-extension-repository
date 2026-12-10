@@ -45,20 +45,55 @@ func TestMigrationInfoVersion(t *testing.T) {
 }
 
 // Spec 0050: what moves a channel's index without a release moves channels.info_version and marks
-// the name, in every signed channel of the tenant of the package's type, and moves no other
-// counter: an entry's metadata.
+// the name, in every signed channel of the package's type whose rule of the name or release of it
+// names the entry's source (spec 0053 phase 5b-5: of any tenant; a follow alone is no clause), and
+// moves no other counter: an entry's metadata.
 func TestInfoVersion(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
 		tn, ch := fixture(t, s)
 		beta := store.Channel{TenantID: tn.ID, Name: "beta", Kind: store.ChannelSigned}
 		mirror := store.Channel{TenantID: tn.ID, Name: "mirror", Kind: store.ChannelPassthrough}
+		own := store.TenantSource(tn.ID)
+		// another tenant's channels: one rules tresor from acme's source (no release), one holds a
+		// release of it (no rule), one takes nothing of it
+		globex := store.Tenant{Name: "globex", DisplayName: "Globex"}
+		gx, gy, gz := store.Channel{Name: "gx", Kind: store.ChannelSigned}, store.Channel{Name: "gy", Kind: store.ChannelSigned},
+			store.Channel{Name: "gz", Kind: store.ChannelSigned}
 		inTx(t, s, func(tx *store.Tx) error {
 			if err := tx.CreateChannel(ctx, &beta); err != nil {
 				return err
 			}
-			return tx.CreateChannel(ctx, &mirror)
+			if err := tx.CreateChannel(ctx, &mirror); err != nil {
+				return err
+			}
+			if err := tx.CreateTenant(ctx, &globex); err != nil {
+				return err
+			}
+			gx.TenantID, gy.TenantID, gz.TenantID = globex.ID, globex.ID, globex.ID
+			for _, c := range []*store.Channel{&gx, &gy, &gz} {
+				if err := tx.CreateChannel(ctx, c); err != nil {
+					return err
+				}
+			}
+			b := cppBuild(tn, "tresor", "1.0", "7")
+			if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
+				return err
+			}
+			r := store.Release{TenantID: globex.ID, ChannelID: gz.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+				Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Private}
+			return tx.InsertRelease(ctx, &r, "os:1:t")
 		})
+		rule := func(c store.Channel, name string) {
+			t.Helper()
+			noErr(t, store.ExecRaw(ctx, s, "INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, ?, ?, 'manual', 'os:1:t', ?)",
+				c.ID, name, own, store.TimeArg(s, time.Now())))
+		}
+		for _, c := range []store.Channel{ch, beta, mirror} {
+			rule(c, "tresor")
+			rule(c, "acl")
+		}
+		rule(gx, "tresor")
 		at := func(name string) store.Channel {
 			t.Helper()
 			c, err := s.GetChannel(ctx, "acme", name)
@@ -106,8 +141,29 @@ func TestInfoVersion(t *testing.T) {
 		meta := store.EntryMeta{PackageType: pkgtype.DuckDBExtension, Source: store.TenantSource(tn.ID), Name: "tresor",
 			Summary: "A vault", SetBy: "os:1:t", SetAt: time.Now().UTC().Truncate(time.Microsecond)}
 		step("an entry's metadata", []string{"tresor"}, func(tx *store.Tx) error { return tx.PutEntryMeta(ctx, tn.ID, meta) })
+		// another tenant's channels that rule the name from the source, or hold a release of it, are
+		// marked; one that takes nothing of it is not
+		marked := func(name string, want int64, names ...string) {
+			t.Helper()
+			c, err := s.GetChannel(ctx, "globex", name)
+			if err != nil || c.InfoVersion != want {
+				t.Fatalf("another tenant's %s: %+v %v", name, c, err)
+			}
+			if got, err := s.InfoNamesSince(ctx, c.ID, 0); err != nil || !slices.Equal(got, names) {
+				t.Fatalf("%s's marks: %v %v", name, got, err)
+			}
+		}
+		marked("gx", 1, "tresor")
+		marked("gz", 1, "tresor")
+		marked("gy", 0)
 		step("a name marked alone", []string{"acl"}, func(tx *store.Tx) error {
-			return tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, "acl")
+			return tx.TouchInfoName(ctx, pkgtype.DuckDBExtension, own, "acl")
+		})
+		marked("gx", 1, "tresor") // no rule, no release of acl there
+		marked("gz", 1, "tresor")
+		// another source's name: no channel takes it
+		step("another source's name", nil, func(tx *store.Tx) error {
+			return tx.TouchInfoName(ctx, pkgtype.DuckDBExtension, store.UpstreamSource(store.NewID()), "acl")
 		})
 		for _, name := range []string{"prod", "beta"} {
 			if got := since(name, 0); !slices.Equal(got, []string{"acl", "tresor"}) {
@@ -121,7 +177,7 @@ func TestInfoVersion(t *testing.T) {
 			t.Fatalf("a new channel: %v", got)
 		}
 		step("a name of a type no channel serves", nil, func(tx *store.Tx) error {
-			return tx.TouchInfoName(ctx, tn.ID, "other_type", "tresor")
+			return tx.TouchInfoName(ctx, "other_type", own, "tresor")
 		})
 
 		// a release does not move it, and a metadata write moves no counter of the snapshot (since)
@@ -143,6 +199,17 @@ func TestInfoVersionConcurrent(t *testing.T) {
 		}
 		tn, ch := fixture(t, stores[0])
 		const rounds = 21
+		// spec 0053 phase 5b-5: the channel rules each name marked from the source
+		ruled := map[string]bool{}
+		for w := range stores {
+			for i := range rounds {
+				ruled[[]string{"shared", "own" + strconv.Itoa(w), "n" + strconv.Itoa(w) + "x" + strconv.Itoa(i)}[i%3]] = true
+			}
+		}
+		for name := range ruled {
+			noErr(t, store.ExecRaw(ctx, stores[0], "INSERT INTO channel_sources (channel_id, name, source, mode, set_by, set_at) VALUES (?, ?, ?, 'manual', 'os:1:t', ?)",
+				ch.ID, name, store.TenantSource(tn.ID), store.TimeArg(stores[0], time.Now())))
+		}
 		type seen struct {
 			version int64
 			names   []string
@@ -159,7 +226,7 @@ func TestInfoVersionConcurrent(t *testing.T) {
 					names := []string{[]string{"shared", "own" + strconv.Itoa(w), "n" + strconv.Itoa(w) + "x" + strconv.Itoa(i)}[i%3]}
 					var at int64
 					err := s.InTx(ctx, "", func(tx *store.Tx) error {
-						if err := tx.TouchInfoName(ctx, tn.ID, pkgtype.DuckDBExtension, names[0]); err != nil {
+						if err := tx.TouchInfoName(ctx, pkgtype.DuckDBExtension, store.TenantSource(tn.ID), names[0]); err != nil {
 							return err
 						}
 						c, err := tx.GetChannel(ctx, "acme", "prod")

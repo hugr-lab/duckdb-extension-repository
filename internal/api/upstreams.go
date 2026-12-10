@@ -22,8 +22,8 @@ type entryJSON struct {
 }
 
 type upstreamJSON struct {
-	// ID is the upstream's id: the server's catalogue routes name its source upstream:<id> (spec 0053
-	// phase 5b-1, until 5b-5)
+	// ID is the upstream's id: upstream-id:<id> names its source, the one form that reaches it once it
+	// is removed (spec 0053 phase 5b-5: a live one is named upstream:<name>)
 	ID         string          `json:"id"`
 	Name       string          `json:"name"`
 	Kind       string          `json:"kind"`

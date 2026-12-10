@@ -58,13 +58,21 @@ func TestLicenseRoutes(t *testing.T) {
 	if r := m.call(t, "POST", T, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 		t.Fatalf("an import without its entry: %d %s", r.status, r.body)
 	}
-	// spec 0053 phase 5a-3: the entries are the tenant's own source and its repository upstreams
+	// spec 0053 phase 5a-3: the entries are the tenant sources and the repository upstreams; phase 5b-5:
+	// any tenant's, verified against the entry's live keys in the importing tenant
 	other := m.repoUpstream(t, "other")
-	if r := m.call(t, "POST", T+"?source=upstream:other", tom, pro); r.status != 400 || !strings.Contains(string(r.body), "kid_untrusted") ||
-		!strings.Contains(string(r.body), "upstream:other") {
-		t.Fatalf("an import into an entry with no key: %d %s", r.status, r.body)
+	for _, entry := range []string{"upstream:other", "tenant:other"} {
+		if r := m.call(t, "POST", T+"?source="+entry, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "kid_untrusted") ||
+			!strings.Contains(string(r.body), entry) {
+			t.Fatalf("an import into an entry with no key, %s: %d %s", entry, r.status, r.body)
+		}
 	}
-	for _, bad := range []string{"tenant", "tenant:other", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
+	// the interim until 5b-6 (the coordinator's review): another tenant's upstream is no entry of a licence
+	if r := m.call(t, "POST", "/api/v1/tenants/other/licenses?source=upstream:other", m.toks["other admin"], pro); r.status != 400 ||
+		!strings.Contains(string(r.body), "another tenant's upstream") {
+		t.Fatalf("an import into another tenant's upstream: %d %s", r.status, r.body)
+	}
+	for _, bad := range []string{"tenant", "tenant:nope", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
 		if r := m.call(t, "POST", T+"?source="+bad, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
 			t.Fatalf("an import into %s: %d %s", bad, r.status, r.body)
 		}
@@ -91,7 +99,11 @@ func TestLicenseRoutes(t *testing.T) {
 		len(r.json(t)["names"].([]any)) != 0 {
 		t.Fatalf("an entry with no key: %d %s", r.status, r.body)
 	}
-	for _, bad := range []string{"publisher:nope", "tenant", "tenant:other", "x"} {
+	if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source=tenant:other", tom, ""); r.status != 200 ||
+		len(r.json(t)["names"].([]any)) != 0 {
+		t.Fatalf("another tenant's entry with no key: %d %s", r.status, r.body)
+	}
+	for _, bad := range []string{"publisher:nope", "tenant", "tenant:nope", "x"} {
 		if r := m.call(t, "GET", "/api/v1/tenants/acme/license-keys?source="+bad, tom, ""); r.status != 400 {
 			t.Fatalf("the keys of %s: %d %s", bad, r.status, r.body)
 		}
@@ -221,6 +233,10 @@ func TestLicenseRoutes(t *testing.T) {
 	if err := store.ExecRaw(ctx, m.st, "DELETE FROM upstreams WHERE id = ?", other); err != nil {
 		t.Fatal(err)
 	}
+	// its source's row marked, as a removal marks it (spec 0053 phase 5b-5: the labels read it)
+	if err := store.ExecRaw(ctx, m.st, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", store.TimeArg(m.st, time.Now()), other); err != nil {
+		t.Fatal(err)
+	}
 	gone := "upstream-id:" + other
 	if r := m.call(t, "GET", T+"/tresor?source="+gone, tom, ""); r.status != 200 || r.json(t)["entry"] != gone {
 		t.Fatalf("a removed source's: %d %s", r.status, r.body)
@@ -278,3 +294,96 @@ func TestLicenseRoutes(t *testing.T) {
 }
 
 func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }
+
+// Spec 0053 phase 5b-5 (the coordinator's review): a deleted tenant's versions stay in the channels
+// that took them, and its keys count there, so a licence of its entry is imported where the importing
+// tenant still releases its build (a renewal); elsewhere the entry is removed (400).
+func TestLicenseDeletedTenantEntry(t *testing.T) {
+	m := newMgmt(t)
+	pemKey, err := extfile.MarshalPublicKeyPEM(&m.licKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := m.env.ten.CreateTenant(ctx, admin, "gone", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.env.ten.CreateChannel(ctx, admin, "other", "prod", store.ChannelSigned, ""); err != nil {
+		t.Fatal(err)
+	}
+	// gone's build of geo, its key recorded, released in other's prod under its rule
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		b := store.Build{Source: store.TenantSource(gone.ID), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64",
+			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("8", 64), Origin: "admin", CreatedBy: "os:1:t", Checked: true}
+		if err := tx.FindOrInsertBuild(ctx, gone.ID, &b); err != nil {
+			return err
+		}
+		if _, err := tx.RecordLicenseKeys(ctx, b.ID, store.KeySourceTenant, gone.ID, []store.LicenseKey{{Kid: vectors.Kid(&m.licKey.PublicKey), PEM: pemKey}}); err != nil {
+			return err
+		}
+		prod, err := tx.GetChannel(ctx, "other", "prod")
+		if err != nil {
+			return err
+		}
+		r := store.Release{TenantID: prod.TenantID, ChannelID: prod.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+			Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
+		if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+			return err
+		}
+		if _, err := tx.SetChannelRule(ctx, prod.ID, b.Name, b.Source, store.RuleManual, "os:1:t"); err != nil {
+			return err
+		}
+		cur, err := tx.GetTenantForUpdate(ctx, "gone")
+		if err != nil {
+			return err
+		}
+		return tx.SetTenantState(ctx, &cur, store.TenantSuspended)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.env.ten.Delete(ctx, admin, "gone", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// other releases it: its import (a renewal) is taken, its keys read, and it made public (the
+	// renewal path); acme has nothing to do with it: no source, exactly as an unknown name
+	const OL = "/api/v1/tenants/other/licenses"
+	oa, ta := m.toks["other admin"], m.toks["tenant admin"]
+	if r := m.call(t, "POST", OL+"?source=tenant:gone", oa, m.licence("geo", "pro")); r.status != 201 ||
+		r.json(t)["entry"] != "tenant:gone" || r.json(t)["status"] != "valid" {
+		t.Fatalf("other's licence of the deleted tenant's entry: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "GET", "/api/v1/tenants/other/license-keys/geo?source=tenant:gone", oa, ""); r.status != 200 ||
+		!strings.Contains(string(r.body), vectors.Kid(&m.licKey.PublicKey)) {
+		t.Fatalf("other's keys of the deleted tenant's entry: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", OL+"/geo/public?source=tenant:gone", oa, "", "If-Match", "*"); r.status != 200 || r.json(t)["visibility"] != "public" {
+		t.Fatalf("other makes the renewal public: %d %s", r.status, r.body)
+	}
+	unknown := m.call(t, "POST", "/api/v1/tenants/acme/licenses?source=tenant:nope", ta, m.licence("geo", "pro"))
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/tenants/acme/licenses?source=tenant:gone", m.licence("geo", "pro")},
+		{"GET", "/api/v1/tenants/acme/license-keys?source=tenant:gone", ""},
+	} {
+		r := m.call(t, c.method, c.path, ta, c.body)
+		if r.status != 400 || strings.ReplaceAll(string(r.body), "gone", "nope") != string(unknown.body) {
+			t.Fatalf("acme's %s %s: %d %s (an unknown name: %s)", c.method, c.path, r.status, r.body, unknown.body)
+		}
+	}
+	// other's release yanked: it holds the licence, so the entry is named, but renews nothing: removed
+	if err := store.ExecRaw(ctx, m.st, "UPDATE releases SET state = 'yanked' WHERE source = ?", store.TenantSource(gone.ID)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", OL + "?source=tenant:gone", m.licence("geo", "max")},
+		{"GET", "/api/v1/tenants/other/license-keys/geo?source=tenant:gone", ""},
+		{"POST", OL + "/geo/private?source=tenant:gone", ""},
+	} {
+		h := []string{}
+		if c.method == "POST" && strings.HasSuffix(c.path, "private?source=tenant:gone") {
+			h = []string{"If-Match", "*"}
+		}
+		if r := m.call(t, c.method, c.path, oa, c.body, h...); r.status != 400 || !strings.Contains(string(r.body), "is removed") {
+			t.Fatalf("other's %s %s once nothing is released: %d %s", c.method, c.path, r.status, r.body)
+		}
+	}
+}

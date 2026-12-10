@@ -106,13 +106,14 @@ What holds a name in a channel is the channel's **rule** for it
 ([A name's source in a channel](upstreams.md#a-names-source-in-a-channel)):
 
 - a channel serves each name from one source. The first rule written for a name names its source
-  (the tenant itself, `tenant:<tenant>`, or an upstream): a follow's, a placement by hand's
-  (`manual`), or an administrator's;
+  (the tenant itself, `tenant:<tenant>`, another tenant's own source, or one of the tenant's
+  upstreams; another tenant's upstream once upstreams are the server's): a follow's, a placement by
+  hand's (`manual`), or an administrator's;
 - a placement under a name whose rule names another source is refused (`409`, problem type
   `…/source`), whatever the caller's grants. An administrator of the channel switches the source to
   let it in;
 - a channel that must take a name from one source gets a rule for it beforehand: a channel
-  administrator writes a rule for any name and any source of the tenant before a build exists.
+  administrator writes a rule for any name and any such source before a build exists.
 
 A client gets a signed channel's `httpfs` only by `INSTALL httpfs FROM <repo>`: DuckDB autoloads
 core extensions under its own keys only ([DuckDB](duckdb.md#autoloading-and-the-passthrough-channel)).
@@ -278,7 +279,10 @@ places it when the delay ends, by the placement pass), a `manual` one no new ver
 waits for an administrator, who places it by hand; the versions it holds are completed). A channel
 that takes nothing from the tenant's source serves nothing of it. A placement that fails leaves the
 build in the catalogue for the placement pass, which finishes it; the publication succeeds all the
-same.
+same. Another tenant's channels may take the source too (spec 0053 phase 5b-5: every tenant reads
+every source): they place its builds by their own rules and follows through the placement pass, and
+a private build is released private there (only the tenant itself releases its private build as
+public).
 
 The request is [above](#publishing-over-the-api): the body is the file, a key signs it as any
 request (the signed statement is checked, not recorded on the build: the build records the key in
@@ -320,10 +324,12 @@ DuckDB extensions only: another type is refused (`409`).
 
 ## Placing from the catalogue
 
-Every build that arrives in a tenant is a build of its source in the tenant's
-[catalogue](upstreams.md#the-catalogue-and-a-channels-rules). Placing releases a version of a name from a source of the
-tenant in a channel: every build of the version the channel serves, all or none, signed with the
-channel's key.
+Every build that arrives is a build of its source in the server's one
+[catalogue](upstreams.md#the-catalogue-and-a-channels-rules), which every tenant reads (spec 0053
+phase 5b-5). Placing releases a version of a name from a source in a channel: any tenant's own
+source, or one of the channel's tenant's upstreams (another tenant's upstream is `400` until
+upstreams are the server's); every build of the version the channel serves, all or none, signed
+with the channel's key.
 
 ```text
 POST /api/v1/tenants/{t}/channels/{c}/extensions/{ext}/releases/place
@@ -361,6 +367,9 @@ curl --fail-with-body -sS -X POST \
   `404`. A placement under a name whose rule names another source is `409` (problem type
   `…/source`). A build whose body a purge took is never placed again (until the same body brings it
   back), and a taken-back version is placed by no one (`409`, problem type `…/withdrawn`).
+- A removed source brings no new release: a placement of its build is `400` ("… was removed: it
+  brings no new release"), but for the channel's tenant's own removed upstream, whose leftovers its
+  administrators still place.
 - A placement by hand never waits for the channel's delay.
 - The version's builds that arrive later for another DuckDB version or platform the channel serves
   are placed by the placement pass: the channel holds the version, not its builds.
@@ -779,8 +788,11 @@ mirror's, also when placed from the catalogue); a release made before spec 0053 
 a publisher key's fingerprint, or the upstream's fetch; with who placed it and how, as
 [Observability](observability.md#provenance) lists; for an older promotion, the source channel and
 release) is shown to the
-extension's administrators and to holders of `promote` covering it. Who made the
-release is shown to administrators only.
+extension's administrators and to holders of `promote` covering it; a release whose build is not
+the tenant's own source's (another tenant's, or an upstream's) shows only who placed it and how
+(`placed_by`, `placed`; spec 0053 phase 5b-5). Who made the
+release, and who placed it, is shown to administrators only, as `created_by` is: a server
+identity masked to anyone but a server administrator.
 
 ## Signatures and key rotation
 

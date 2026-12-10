@@ -74,7 +74,7 @@ func checkSource(ctx context.Context, tx *store.Tx, tenantID, channelID, name, s
 	if err != nil || !had || sel.Source == source {
 		return had, err
 	}
-	if live, err := tx.LiveSource(ctx, tenantID, sel.Source); err != nil || !live {
+	if live, err := tx.LiveSource(ctx, sel.Source); err != nil || !live {
 		return false, err
 	}
 	label, err := tx.SourceLabel(ctx, sel.Source)
@@ -467,12 +467,15 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 			upVis := map[string]string{} // a mirror's upstream's visibility, read once per source in this transaction
 			for i, it := range items {
 				b := it.b
-				// spec 0053 phase 5a-4: a channel takes a build of its tenant's sources only, whatever
-				// placed it (a rule, a follow, by hand); the store refuses another tenant's too
-				if ok, err := tx.OfTenant(ctx, c.TenantID, b.Source); err != nil {
+				// spec 0053 phase 5b-5: a channel takes a build of any source, whatever placed it (a rule, a
+				// follow, by hand), but not of another tenant's upstream until 5b-6 (the store refuses it
+				// too)
+				label, err := tx.SourceLabel(ctx, b.Source) // what errors name: the source as answers name it
+				if err != nil {
 					return err
-				} else if !ok {
-					return fmt.Errorf("%w: %s is not a source of the channel's tenant", store.ErrInvalid, b.Source)
+				}
+				if err := s.takesSource(ctx, tx, c.TenantID, b.Source, label); err != nil {
+					return err
 				}
 				// spec 0008: a body blocked after the caller's first check is never released
 				if blocked, err := tx.Blocked(ctx, c.TenantID, b.BodyHash); err != nil || blocked {
@@ -491,12 +494,19 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
 				}
 				// spec 0053 phase 4d (post-PR review): a rule's placement of a removed source's build is
-				// never made (by hand, an administrator may still place a leftover)
-				if !it.hand {
-					if live, err := tx.LiveSource(ctx, c.TenantID, it.source); err != nil || !live {
-						if err == nil {
-							err = fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
-						}
+				// never made; by hand, an administrator may still place a leftover of the tenant's own
+				// removed upstream, and nothing else of a removed source (phase 5b-5, the owner's: its
+				// releases stay, no new ones)
+				if live, err := tx.LiveSource(ctx, it.source); err != nil {
+					return err
+				} else if !live && !it.hand {
+					return fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
+				} else if !live {
+					owner, _, err := tx.SourceTenantOf(ctx, it.source)
+					if err != nil {
+						return err
+					}
+					if err := leftover(c.TenantID, it.source, owner, label); err != nil {
 						return err
 					}
 				}
@@ -652,7 +662,7 @@ func newerLive(ctx context.Context, tx *store.Tx, tenantID, channelID string, ca
 	}
 	order := versionOrder(byStrings)
 	if id, ok := strings.CutPrefix(it.source, store.SourceUpstreamPrefix); ok {
-		builds, err := tx.SourceBuilds(ctx, tenantID, it.b.PackageType, it.source, it.b.Name)
+		builds, err := tx.SourceBuilds(ctx, it.b.PackageType, it.source, it.b.Name)
 		if err != nil {
 			return false, err
 		}

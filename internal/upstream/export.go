@@ -729,7 +729,7 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 		return missing(rec.Detail), nil, nil
 	default:
 		var err error
-		if b, found, err = x.s.Store.BuildOf(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(u.ID), pc.Name, rec.BodyHash); err != nil {
+		if b, found, err = x.s.Store.BuildOf(ctx, pkgtype.DuckDBExtension, store.UpstreamSource(u.ID), pc.Name, rec.BodyHash); err != nil {
 			return bundle.Cell{}, nil, err
 		}
 	}
@@ -783,7 +783,7 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 // serving the cell's DuckDB version that may leave (not taken back or blocked, public unless
 // -private, of the plan's versions), the newest landed.
 func (x *exporter) kept(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell) (store.Build, bool, error) {
-	bs, err := x.s.Store.SourceBuilds(ctx, x.t.ID, pkgtype.DuckDBExtension, store.UpstreamSource(xu.u.ID), pc.Name)
+	bs, err := x.s.Store.SourceBuilds(ctx, pkgtype.DuckDBExtension, store.UpstreamSource(xu.u.ID), pc.Name)
 	if err != nil {
 		return store.Build{}, false, err
 	}

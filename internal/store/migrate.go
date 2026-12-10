@@ -60,6 +60,7 @@ var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	71: liftClean(71), // spec 0053 phase 5b-2
 	72: liftClean(72), // spec 0053 phase 5b-3
 	73: liftClean(73), // spec 0053 phase 5b-4
+	74: liftClean(74), // spec 0053 phase 5b-5
 }
 
 // oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053

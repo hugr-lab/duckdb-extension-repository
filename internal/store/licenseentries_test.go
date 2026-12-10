@@ -37,8 +37,9 @@ func nameLicense(ctx context.Context, s *store.Store, tenantID, packageType, nam
 // Spec 0035: the live keys of an entry are those its source recorded on its own builds of the name
 // that count (spec 0053 phase 4d, post-PR review): the tenant's own released in a channel (spec 0053
 // phase 5a-3: the tenant's source records them), an upstream's in the catalogue; never a taken-back
-// or blocked build's, another source's build's, or a removed source's (a tenant being deleted is
-// one).
+// or blocked build's, another source's build's, or a removed upstream's. A tenant being deleted keeps
+// its keys counting where its build is released (spec 0053 phase 5b-5, the coordinator's review),
+// another tenant's channel included.
 func TestLiveKeysPerEntry(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s := e.Open(t)
@@ -138,6 +139,43 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		if live("json", us) != "3" || listed("json") != "3@upstream" {
 			t.Fatalf("placed: %q %q", live("json", us), listed("json"))
 		}
+		// another tenant (spec 0053 phase 5b-5: every tenant reads every source): its keys of every entry
+		// are those of the entries it has to do with (the coordinator's review), not the upstream's it
+		// takes nothing of
+		beta := store.Tenant{Name: "beta", DisplayName: "Beta"}
+		betaProd := store.Channel{Name: "prod", Kind: store.ChannelSigned}
+		inTx(t, s, func(tx *store.Tx) error {
+			if err := tx.CreateTenant(ctx, &beta); err != nil {
+				return err
+			}
+			betaProd.TenantID = beta.ID
+			return tx.CreateChannel(ctx, &betaProd)
+		})
+		betaKeys := func() (string, string) {
+			t.Helper()
+			var ks []store.LicenseKey
+			inTx(t, s, func(tx *store.Tx) (err error) {
+				ks, err = tx.LiveLicenseKeys(ctx, beta.ID, pkgtype.DuckDBExtension, "geo", ps)
+				return err
+			})
+			nks, err := s.TenantLicenseKeys(ctx, beta.ID, pkgtype.DuckDBExtension, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var a, b []string
+			for _, k := range ks {
+				a = append(a, k.Kid[7:8])
+			}
+			for _, k := range nks {
+				for _, src := range k.Sources {
+					b = append(b, k.Name+":"+k.Kid[7:8]+"@"+src.Kind)
+				}
+			}
+			return strings.Join(a, ","), strings.Join(b, ",")
+		}
+		if l, n := betaKeys(); l+n != "" {
+			t.Fatalf("another tenant taking nothing: %q %q", l, n)
+		}
 
 		// spec 0053 phase 4d (post-PR review): an upstream's build taken back (spec 0053 phase 5b-1: its
 		// mark) or whose body the tenant blocked counts for nothing, nor supplies the name
@@ -210,14 +248,47 @@ func TestLiveKeysPerEntry(t *testing.T) {
 		if live("json", us)+listed("json") != "" {
 			t.Fatalf("a removed source's: %q %q", live("json", us), listed("json"))
 		}
-		// the tenant's own source, once its deletion started (as StartDeletion does: its sources removed)
+
+		// the other tenant releases the tenant's own build: its keys count there, for that tenant, in the
+		// snapshot of its channel too
+		inTx(t, s, func(tx *store.Tx) error {
+			r := store.Release{TenantID: beta.ID, ChannelID: betaProd.ID, BuildID: geo.ID, Name: geo.Name, Source: geo.Source,
+				PackageVersion: geo.PackageVersion, Platform: geo.Platform, Slot: geo.Slot(), State: store.ReleaseActive, Visibility: store.Private}
+			if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+				return err
+			}
+			_, err := tx.SetChannelRule(ctx, betaProd.ID, geo.Name, geo.Source, store.RuleManual, "os:1:t")
+			return err
+		})
+		kids := func() string {
+			t.Helper()
+			m, err := s.BuildKids(ctx, betaProd.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, k := range m[geo.ID] {
+				out = append(out, k[7:8])
+			}
+			return strings.Join(out, ",")
+		}
+		if l, n := betaKeys(); l != "2" || n != "geo:2@tenant" || kids() != "2" {
+			t.Fatalf("another tenant releasing the tenant's build: %q %q %q", l, n, kids())
+		}
+		// the tenant's own source, once its deletion started (as StartDeletion does: its sources removed):
+		// its keys still count where its build is released (spec 0053 phase 5b-5, the coordinator's
+		// review: a deleted tenant's versions stay in the channels that took them, so a licence of them
+		// keeps working there; its own channels serve nothing once it is deleting)
 		for _, q := range []string{"UPDATE tenants SET deleting_at = ? WHERE id = ?", "UPDATE sources SET removed_at = ? WHERE tenant_id = ?"} {
 			if err := store.ExecRaw(ctx, s, q, store.TimeArg(s, clock), tn.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if live("geo", ps)+listed("geo") != "" {
-			t.Fatalf("a deleting tenant's own: %q %q", live("geo", ps), listed("geo"))
+		if live("geo", ps) != "2" {
+			t.Fatalf("a deleting tenant's own, released: %q", live("geo", ps))
+		}
+		if l, n := betaKeys(); l != "2" || n != "geo:2@tenant" || kids() != "2" {
+			t.Fatalf("another tenant releasing a deleting tenant's build: %q %q %q", l, n, kids())
 		}
 	})
 }

@@ -12,8 +12,8 @@ import (
 // Migration 0069 (spec 0053 phase 5a-4) on a level-68 store holding a live, a deleting and a deleted
 // tenant (raw rows): each tenant gets its source's row, removed at its deletion's start for the
 // deleting and the deleted one; the catalogue's tables lose tenant_id (and builds legacy_duplicate),
-// a release's source its default; a live upstream's name is unique in its tenant (until 5b); a
-// level-68 binary no longer runs here (min_reader 69).
+// a release's source its default; a live upstream's name is unique in its tenant (at 69: 0074 makes
+// it unique server-wide); a level-68 binary no longer runs here (min_reader 69).
 func TestMigrationSources(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
 		s, at, id := level67(t, e)
@@ -30,7 +30,9 @@ func TestMigrationSources(t *testing.T) {
 				t.Fatalf("%s: %v", q[0], err)
 			}
 		}
-		if err := s.Migrate(ctx); err != nil {
+		// at 69: 0074 (spec 0053 phase 5b-5) makes an upstream's name unique server-wide
+		// (TestMigrationUpstreamNamesServerWide)
+		if err := store.MigrateTo(ctx, s, 69); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.CheckAs(ctx, s, 68); !errors.Is(err, store.ErrSchemaTooNew) {
@@ -78,7 +80,7 @@ func TestMigrationSources(t *testing.T) {
 			t.Error("a release without its source stored")
 		}
 		// a live upstream's name is unique in its tenant, a removed one's is free; another tenant's
-		// upstream has a name of its own (until 5b)
+		// upstream has a name of its own (at 69; 0074, spec 0053 phase 5b-5, makes it server-wide)
 		upstream := func(sid, tenant string, removed bool) error {
 			q := "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)"
 			args := []any{sid, tenant}

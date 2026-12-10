@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 implemented (documents and their visibility), 5b-3 implemented (server licence rows), 5b-4 implemented (credentials at the server)
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b planned, 5b-1 implemented (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 implemented (documents and their visibility), 5b-3 implemented (server licence rows), 5b-4 implemented (credentials at the server), 5b-5 implemented (every tenant reads every source)
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -293,8 +293,9 @@ sources                          the catalogue (the server's)      a tenant
   `withdrawn_reason`, for every source and every reader *(coordinator, review of 5b-1)*.
 - **The tenant's answer** (`GET /api/v1/tenants/{t}`) carries `tenant_keys`, the server's
   `publishers.tenant_keys`, so the console hides what the tenant's principals may not do
-  *(coordinator, review of 5b-1)*. An upstream's answer carries its `id`, by which the server's
-  routes name it (`upstream:<id>`) until 5b-5.
+  *(coordinator, review of 5b-1)*. An upstream's answer carries its `id`: the server's routes name a
+  live upstream `upstream:<name>`, its name unique among live upstreams, and a removed one by its
+  id, `upstream-id:<id>` (5b-5; they named it `upstream:<id>` before).
 - **The server's**: `/api/v1/catalogue…`, `/upstreams…`, `/credentials…`.
 - **Statistics**: per tenant as today. One read by source for a server administrator:
   `GET /api/v1/stats/downloads?source=`.
@@ -2221,8 +2222,8 @@ and works after it, in the interim written with it. No new test waits out a real
      `SourceNamesSince`, `FollowOffers`, `sourceBuilds`, `ChannelRuleReads`, `NeverPlaced`, `BuildOf`,
      `BodyUses`, `BlockedBuilds`, the licence keys' reads, `DueRules` and `DueFollows` (`b.source =
      cs.source` alone); the reading tenant's channels, blocks and releases stay their parameter.
-     Writes stay on the tenant's sources until 5b-6 (`PutEntryMeta`, `TouchBuild`, `PublishedBy`,
-     `DeleteEntry`, the take-back, `SourceUsage`).
+     Writes stay on the tenant's sources until 5b-6 (`PutEntryMeta`, `TouchBuild`, `PublishedBy`, the
+     take-back, `SourceUsage`).
    - `OfTenant` goes: a channel takes any live source's build (the public rule unchanged).
      `ResolveSource`, `LiveSource` and `LicenseEntrySource` resolve server-wide (`tenant:<any
      tenant's name>`, `upstream:<name>` among live upstreams, a removed one by id); labels are read
@@ -2241,6 +2242,277 @@ and works after it, in the interim written with it. No new test waits out a real
      source only, never another tenant's upstream (`400`): an upstream's credential, its privacy, its
      licence relay, the passthrough guards and the delays it is held by stay its tenant's until the
      lift.
+   - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*; about
+     1,020 lines of Go and SQL written and 590 removed, 800 and 280 in tests, 100 and 50 in the
+     console):
+     - **Migration `0074_upstream_names`** (three dialects, `min_reader` 74): `ux_sources_upstream`
+       made again on `(name)` where `kind = 'upstream' AND removed_at IS NULL` (it was on
+       `(tenant_id, name)`); `upstreams`' own `UNIQUE (tenant_id, name)` stays until 5b-6 drops its
+       `tenant_id`. Its precheck is `liftClean(74)` *(coordinator, review: the drafting's
+       `upstreamNames`, which let a store with upstreams through, goes)*: a store holding an upstream,
+       a build or a row naming a source is refused, "start from a fresh store", nothing applied, so
+       "Clean stores only" above holds for every migration of phase 5 that changes meaning.
+       `TestMigrationUpstreamNamesServerWide` (three dialects: a level-73 store with an upstream
+       refused, `ErrNotClean`; a fresh one migrated, `min_reader` 74; a second live upstream of a name
+       refused whatever its tenant, a removed row keeping its name and freeing it, a tenant source
+       bearing an upstream's name). `TestMigrationSources` stops at 69.
+     - **Resolution and naming** (`internal/store/sources.go`): `ResolveSource(label)` reads
+       `tenant:<name>` (any tenant's but a deleted one's, which answers as an unknown name: the
+       post-PR review below; `ResolveAnySource` resolves it too, `tenants.name` never reused),
+       `upstream:<name>` (a live upstream, by `ux_sources_upstream`) and `upstream-id:<id>` (any
+       upstream's source row, a removed one's too) *(drafting: the id form the tenant's licence routes
+       took since 5b-3, everywhere: a name may look like an id, so `upstream:<id>` is no form)*;
+       `SourceForm` checks the forms (a name by the name rule), so the server's routes answer `400`
+       for a malformed one and `404` for none. `ServerSource` is `ResolveSource` with the source's
+       tenant. `LiveSource(source)` and `LicenseEntrySource(source)` read the source's row
+       (`removed_at`), any tenant's. `SourceLabelsOf(sources...)` (store and transaction) labels the
+       live sources an answer names, a read per kind and 500 sources; `SourceLabels(tenant)` goes, and
+       every answer collects its sources first (the catalogue, a channel's sources view and releases,
+       follows, decisions, blocks, the retention plan, statistics, the snapshot's live check, a
+       follow's look). `SourceLabel` names an upstream from its source row (live: its name; removed:
+       `upstream:(removed)`, its name may be another's) and a tenant by name. `ServerLabel` names as
+       the server's routes do: a removed upstream `upstream-id:<id>`. `OfTenant` goes:
+       `ForeignUpstream` (the interim, below) and `SourceTenantOf` (the writes) replace it.
+     - **The reads** take any source, the plan's list; `SourceNames` (no caller) goes. Where the plan's
+       reads would now read every source, they read by the sources and names they need *(drafting,
+       for the reads to stay indexed)*: `SourceVersions`, `WithdrawnVersions` and `EntryMetas` take
+       sources and names (none: every one); a follow's look reads its own source's names only, and the
+       labels of the follows' and the rules' sources; a channel's sources view the versions of its
+       rules' sources of its names; an index build the metadata of the sources it serves its names
+       from. `SuppliedBy`'s filter named its own upstream, so its removal changes nothing.
+     - **Writes stay on the tenant's sources** (until 5b-6): `PutEntryMeta` refuses another tenant's
+       source by `SourceTenantOf` (`ErrInvalid`), its update by `sourcesOf`; `PurgeBuild`,
+       `SourceUsage` and the take-back keep their filters. The metadata route answers a write of
+       another tenant's source `403` `forbidden` (`authz.ErrServerOnly`: "its metadata is its own to
+       write"); its reads show no `set_by` of another tenant's source (`EntryMetaView.Own`). The
+       catalogue's build answers name no `created_by`, provenance or key (as before).
+     - **The interim** (`ForeignUpstream`, `Service.takesSource`): `SetSource`, `SetFollow`, a
+       passthrough channel's follow and `Place` (a promote holder's answer stays `404`) refuse another
+       tenant's upstream (`400`, "… is another tenant's upstream: a channel takes another tenant's own
+       source, not its upstreams, until upstreams are the server's"), and so does the release service's
+       insert under the channel's lock, and the store's `InsertRelease` *(drafting: every placement
+       path, the store's the last word, as `OfTenant` was)*; `CreatePassthrough` reads the tenant's own
+       upstream of the name, and answers another tenant's `400` "upstream <name> is another tenant's: a
+       passthrough channel follows its tenant's own duckdb-core upstream until upstreams are the
+       server's" (one of no tenant's: "is not one of the tenant's"). `channel create -upstream` does
+       not read the sources list: it sends the name, and `CreatePassthrough` decides. `SetFollow`
+       checks the source live before the interim (a removed upstream, whosever, answers `400` "… was
+       removed"; a deleted tenant is no source) and again under the channel's lock (`upstream-id:<id>`
+       resolves now). A licence import naming another tenant's upstream entry is `400` too (below).
+     - **`GET /api/v1/tenants/{t}/catalogue/sources`** (P24; `tenant admin`, the catalogue's readers):
+       `{"sources": [{"source", "kind", "name", "removed", "own", "upstream": {"kind", "mode", "fetch",
+       "visibility"}}]}` by kind and name, `source` as routes name it (a removed upstream
+       `upstream-id:<id>`), `upstream` a live upstream's only. It lists the sources with a build in the
+       catalogue (a purged build's tombstone is none) and the caller's own (its own source and its
+       upstreams, removed ones too), `"own": true` on those *(owner, 2026-12-10)*; a source not listed
+       (another tenant's with no build yet) is still followed or ruled by typing its name.
+       `release.Service.CatalogueSources`, read-only in the audit registry; `kista admin catalogue
+       sources <tenant>` prints it (below).
+     - **Release detail**: `provenanceView` keeps only `placed_by` and `placed` of a release whose
+       source is not the channel's tenant's own (`tenant:<its id>`): another tenant's, or any
+       upstream's, the tenant's own upstreams included; omitted when neither is there. The stored
+       provenance is unchanged *(drafting: a release's credential stays there, read by `SetPublic`'s
+       check)*. The release lists, a release's answer, a placement's answer and the index API's rows.
+     - **The server's routes and answers** name an upstream `upstream:<name>`, a removed one
+       `upstream-id:<id>` (`ServerLabel`): the take-back, lift and take-backs list, the licence rows
+       (`serverViews`; a server row's events at the server and in its tenant, both one label), the
+       server's documents and the visibility rows (the attachment service's `labeler`), and their
+       not-found hint. A tenant's answers name another tenant's upstream by name too (5b-2's
+       `upstream:<id>` goes) and a removed one `upstream:(removed)` (Q13); a tenant's licence answers
+       keep `upstream-id:<id>` for a removed upstream, and name a deleted tenant's entry by its name
+       (a licence of another tenant's entry outlives it); its removal takes that name. `?source=` on a
+       tenant's attachment routes names any source (the three rules decide what it shows; 5b-2's
+       "until 5b-5"). The upstream's answer, `upstream show` and `upstream list` keep its `id`, now
+       what names its source once it is removed.
+     - **Licences**: an entry is any tenant's source or a repository upstream (`entry`), verified
+       against its live keys in the importing tenant (a tenant source's build counts once the
+       importing tenant releases it, as before); the candidates a tenant serves stay its rows and its
+       sources' server rows (`sourcesOf`, until 5b-6); `serverRow` asks `SourceTenantOf`, so another
+       tenant's write naming an entry with a server row answers as for one without (no oracle).
+     - **Console** (the owner's `own`, 2026-12-10): `lib/sources.ts` reads the sources list
+       (the home's reads carry the own sources' labels, `reads.own`, for the matrix and the entry page:
+       see the post-PR review below). The Follow form offers the live tenants and the
+       tenant's own upstreams, a passthrough channel's its own fitting DuckDB core upstreams, and New
+       channel's passthrough choice its own ("…, and the tenant has none"); another tenant's upstream
+       is offered nowhere until 5b-6. On an entry's page and the matrix, `anotherTenant(source, own)`
+       is any live source not among the own (another tenant's own source, or an upstream not the
+       tenant's) and gets no **Edit…** nor **Purge…**; `foreignUpstream` (an upstream not the
+       tenant's) gets no **Place…**, no **+ Rule**, no rule source and no licence panel. The Purge
+       dialog says a release in another tenant's channel refuses it, and the `409`'s text shows. The
+       home (`readHome`) reads the catalogue of the tenant's own sources and those its signed
+       channels rule or follow (`homeSources`, repeated `?source=`), so "In no channel" covers only
+       those, until 5c *(coordinator, review)*; an upstream's page shows `upstream-id:<id>`; the
+       server's Licences name an entry `upstream:<name>`. `surfaces.test.tsx`,
+       `catalogue-meta.test.tsx`, `home.test.tsx`, `server-licenses.test.tsx`.
+     - **CLI**: help texts (`channel source`, `channel follow`, `catalogue list`, `catalogue take-back`,
+       `license … -server -source upstream:<name>`, `license keys`); one new command, `kista admin
+       catalogue sources <tenant>` (`SOURCE KIND NAME OWN REMOVED UPSTREAM`, no flag) *(coordinator,
+       review: small enough; the CLI's other surfaces wait for 5c)*; `catalogue list -source` matches
+       the stored source (below).
+     - **Tests**: the store's `TestTwoTenantsOneBody` (two tenants whose own sources and upstreams hold
+       one body: every read class above sees both tenants' sources whoever reads, the reading tenant a
+       parameter for rules, follows, blocks, purged slots and live keys; every write class keeps to
+       the writer's sources; a release of another tenant's own source's build taken, of its upstream's
+       refused; names resolved and labelled server-wide, an upstream's name unique among live ones and
+       freed by its removal), mutation-checked per filter: each of the 23 reads with the tenant's
+       filter put back and each of the 6 writes without it fails an assertion (SQLite; the probe kept
+       outside the repository), `TestServerSource`, `TestChannelSources`; the release's
+       `TestFollowAnotherTenant` (beta follows `tenant:acme`, the pass places 1.0 and then 1.1, beta's
+       catalogue and versions, a rule and a placement by hand of it; acme's upstreams refused to beta's
+       follow, rule and placement) and `TestSources`; the API's `TestCatalogueSources` (the list to
+       each reader, a removed upstream, no prefix or credential; a follow of another tenant's own
+       source, its upstream `400`; a placed release's provenance `placed` and `placed_by` only;
+       another source's metadata read without `set_by`, its write `403`). Moved onto upstream names:
+       the take-back, licence, document and audit tests naming `upstream:<id>`; fixtures of two
+       tenants' upstreams of one name renamed.
+     - **Performance** *(coordinator's request)*: on PostgreSQL with 300 tenants and 600 upstreams (900
+       sources), 162,000 builds (30 names, 3 versions, 2 platforms each), 27,000 entries' metadata,
+       16,200 licence-key rows and 18,000 rules, `EXPLAIN (ANALYZE, BUFFERS)` of the per-source and
+       per-name reads: `SourceVersions` by source (index scan, `ux_builds_slot`, 0.13 ms), by the
+       rules' sources and names (0.15 ms), `WithdrawnVersions` by sources and names (0.06 ms),
+       `SourceBuilds`, `BuildOf` (`ix_builds_name`), `EntryExists` (0.01 to 0.03 ms),
+       `SourceNamesSince` (`ix_builds_source_created`, 0.05 ms), `EntryMeta` and `EntryMetas` by
+       sources and names (`entry_meta_pkey`, 0.04 ms), `FollowOffers` (0.3 ms), `ChannelRuleReads` (0.3
+       ms), `BlockedBuilds` (`ix_builds_body`, 0.04 ms), `LiveLicenseKeys` (0.2 ms), `ResolveSource`
+       (`ux_sources_upstream`, `tenants_name_key`) and `SourceLabelsOf` (`sources_pkey`), each under
+       0.1 ms; `DueRules` 110 to 120 ms (an indexed `EXISTS` per rule, as before the filter went) and
+       `DueFollows` 28 ms. The reads of everything stay sequential by design: the catalogue unfiltered
+       (83 ms), the licence keys of every entry (`TenantLicenseKeys` with no source, 65 ms; narrowed
+       since, below) and the sources list (1 ms). Before the narrowing, `SourceVersions` by names alone
+       read a third of `builds` there (41 ms, a sequential scan: the probe's names are every source's).
+       The probe and its plans are kept outside the repository.
+     - **The reviews' decisions** (three reviews, no blocker; applied 2026-12-10):
+       - The sources list and the console's `own` *(owner, 2026-12-10)*: above.
+       - `0074` is `liftClean` *(coordinator, review)*: above.
+       - An upstream's name shaped as an id (a UUID) is refused *(coordinator, review)*:
+         `store.ValidUpstreamName`, in the upstream service's checks and the store's insert, `400`
+         "an upstream's name "<n>" is shaped as an id (a UUID): choose another", so `upstream:<x>`
+         never names what `upstream-id:<x>` names.
+       - A name another tenant's live upstream holds *(coordinator, review)*: the upstream add's `409`
+         says "an upstream of the name exists on the server: names are unique across tenants"
+         (`store.ErrUpstreamName`), and the bootstrap's plan refuses its upstream with that text
+         (`ResolveSource`), nothing written.
+       - A removed source brings no new release *(coordinator, review; the owner's "no new
+         versions")*: a placement by hand of a removed source's build is `400` ("… was removed: it
+         brings no new release"), but for the channel's tenant's own removed upstream (its leftovers,
+         phase 4d), checked in `Place` and again under the channel's lock in the insert (`leftover`);
+         a rule's or a follow's placement of one is never made (phase 4d, unchanged).
+       - A deleted tenant's source *(coordinator, review; the owner's: a deleted organisation's
+         versions stay)*: `StartDeletion` drops the other tenants' follows of it and their decisions
+         (`dropFollows`, after its sources are marked, as an upstream's removal does); its licence
+         keys keep counting wherever a reading tenant still releases its build (`sourceCounts`: a
+         tenant's key rows count whatever its state, a removed upstream's for nothing; the snapshot's
+         `BuildKids` too), so a paid extension keeps working there; a licence import into its entry is
+         taken where the importing tenant still releases a build of it (`ReleasesEntry`, the
+         condition its keys count under: a renewal), and is `400` "is removed" elsewhere
+         *(coordinator, review)*.
+       - A take-back's and a lift's events told in the source's tenant count its own channels
+         holding the version (`channels`); the server's copy keeps the total *(coordinator, review)*.
+       - An entry's metadata or icon write marks the name in every signed channel of the type, of any
+         tenant, whose rule of the name or release of the name from it names the source
+         (`TouchInfoName(type, source, name)`, the channels read first, then updated one by one in id
+         order; no follow clause: the post-PR review below) *(coordinator, review)*.
+       - `placed_by` is masked as `created_by` is (`provenanceView`) *(coordinator, review)*.
+       - `?source=` on the catalogue may repeat, and a source a form resolves is matched by its stored
+         form (`upstream-id:<id>` of a live upstream finds it); one no form resolves
+         (`upstream:(removed)`) by the label answers give it, every source then read. `catalogue list
+         -source` too *(coordinator, review)*.
+       - A purge held only by another tenant's release is `409` "a release holds the build, in another
+         tenant's channel: take the version back, after which a server administrator drops its
+         releases"; the tenant's own release's "… yank and purge its releases first"
+         (`store.ErrReleased`: "a release holds the build") *(coordinator, review)*.
+       - The console's home and decision queue read the catalogue of the tenant's own sources and
+         those its channels rule or follow, until 5c *(coordinator, review)*: above.
+       - `TenantLicenseKeys` of every entry reads the entries the tenant has to do with: its own
+         sources, the entries its licences name and the sources its channels take (rules, follows,
+         releases), read first, then the keys by those sources (500 a statement) *(coordinator,
+         review)*; below.
+       - A licence import naming another tenant's upstream's entry is `400` ("?source= … is another
+         tenant's upstream: …"), the interim *(coordinator, review)*.
+       - A channel's sources view reads the versions of the removed source a rule replaced too
+         (`replaced[n]` among the rules' sources), so it orders them as they arrived *(coordinator,
+         review)*.
+       - A deleted tenant's source is `tenant:(removed)` in a list (`SourceLabelsOf` labels live
+         sources) and `tenant:<name>` in a one-source answer and an event (`SourceLabel`): both forms
+         are accepted until 5c settles one *(coordinator, review)*.
+       - Kept *(coordinator, review)*: provenance hidden for the tenant's own upstreams too;
+         `upstream-id:<id>` the one id form; one new command only.
+       - **Tests**: the store's `TestReapTenant` (another tenant's follow and decision of the deleting
+         tenant's source gone, its own kept), `TestLiveKeysPerEntry` (another tenant releasing the
+         tenant's build: its keys live there, in `TenantLicenseKeys` and `BuildKids`, before and after
+         the deletion starts; a tenant taking nothing lists no upstream's key), `TestInfoVersion`
+         (another tenant's channel following the source marked, one taking nothing not); the release's
+         `TestFollowAnotherTenant` (the take-back's and the lift's channels per tenant and at the
+         server, a purge beta's release holds and one acme's staging holds, a follow of a removed
+         upstream by id `400` "was removed" and of a deleted tenant by name `400` "is no source" from
+         either tenant, a hand placement of a deleted tenant's build "is no source", of acme's removed
+         upstream by beta `400` as another tenant's upstream and by acme placed, the catalogue by `upstream-id:<id>` of a live upstream and by two sources) and
+         `TestReplacedArrivalOrder`; the API's `TestCatalogueSources` (the list's build filter and
+         `own` per reader; a build carrying an actor, a publisher key, a credential and an upstream
+         URL: stripped to `placed` and `placed_by` for another tenant in the list, a release, a
+         placement's answer and an index row, all of it for the own tenant, `placed_by` masked as
+         `created_by`), `TestLicenseRoutes` (another tenant's upstream entry `400`),
+         `TestLicenseDeletedTenantEntry` (a deleted tenant's entry: imported where the tenant releases
+         its build, `400` "is removed" elsewhere),
+         `TestPullThroughOffers` (another tenant's name `409` with the text, the tenant's own too, an
+         id-shaped name `400`), `TestPurgeRoutes`; the bootstrap's `TestBootstrapUpstreamNameTaken`;
+         the CLI's `catalogue sources`; the console's `home.test.tsx` (`homeSources` and the read),
+         `catalogue-meta.test.tsx` (`anotherTenant`, `foreignUpstream`), `surfaces.test.tsx` (another
+         tenant's upstream offered nowhere); the DuckDB end to end `TestFollowAnotherTenant` (beta's
+         prod follows `tenant:acme`, the pass places `kista_demo` an acme key published, DuckDB at the
+         pin installs and loads it from beta's prod with beta's token, and the licence beta imported
+         into acme's entry is served: `valid`, its plan and holder). Mutation-checked (SQLite): 21 of
+         22 changes undone fail an assertion; the one that does not is the insert's own removed-source
+         check, a race guard behind the pass's look, which checks first.
+       - **Performance** of `TenantLicenseKeys` of every entry, through the store's call on PostgreSQL
+         with JIT on (the probe above, one tenant with 4 sources of its own, licences and rules):
+         one statement with the sources as a subquery planned at a cost above `jit_above_cost`, 33 ms
+         a call, 29 ms of it JIT compilation; with the sources read first and named by value, 5.2 ms
+         (median of 7), the per-source call 2 ms.
+     - **The post-PR review** (no blocker; applied 2026-12-10, each *(coordinator, review)*):
+       - A tenant's deletion tells: `StartDeletion` reads the other tenants' channels that follow its
+         source and those whose rules name it before `dropFollows`, writes `follow.clear` in each
+         follower's tenant ("its tenant was deleted", the source `tenant:<name>`), and bumps those
+         channels' `release_version` in id order, so `Snapshot.Gone` refreshes, as an upstream's
+         removal does.
+       - The renewal path is one rule: an import, `…/public` and `…/private` (`importable`, under the
+         licence lock) and `GET …/license-keys?source=` take a deleted tenant's entry where the tenant
+         releases a build of the name (`ReleasesEntry`, the name optional for the keys' read);
+         otherwise `400` "is removed". `recheck` goes.
+       - Tenant names: `ResolveSource` resolves no deleted tenant, which answers every tenant's
+         route as an unknown name ("is no source"); `ResolveAnySource` resolves it, for the server's
+         routes (`ServerSource`) and the licence entry of a tenant that releases a build of it or holds
+         a licence of it (`hasToDo`). A tenant's name stays readable by typing it (the owner accepted
+         following a tenant not listed by name); its deletion history does not.
+       - `TouchInfoName` takes no follow clause (an index serves `snap.Serving`: a follow serves a
+         name through its rule) and bumps one channel per statement in id order, as
+         `bumpBuildChannels` does, so the rows lock in one order on every engine.
+       - `Place`'s pre-check reads the source with the unlocked `Store.LiveSource` and runs `leftover`
+         (now a pure check of the source's owner) only when it is not live; no write transaction for
+         a read. Errors under the channel's lock name the source by `SourceLabel` (the insert's
+         interim and leftover checks, the store's `InsertRelease` guard), never the stored form.
+         `leftover`'s refusal of another tenant's removed upstream becomes reachable in 5b-6: until
+         then the interim refuses it first ("… is another tenant's upstream"), and a deleted tenant
+         is no source.
+       - An empty `?source=` value on the catalogue names no source: every entry.
+       - Console: `useOwnSources` goes (it fell back to the tenant's own source alone); the matrix
+         and the entry page read `reads.own` from the home (`lib/sources.ts`'s `Owns`: unknown while
+         read or failed, the gated actions hidden and the home's failure shown; `null` for a caller
+         who reads no home, the API deciding), `mayTake` gating Place, + Rule, the rule sources and
+         the licence panel.
+       - Tests: `TestReapTenant` (the follower's `follow.clear` with its reason, a third tenant's
+         ruled channel bumped and told nothing), `TestLicenseDeletedTenantEntry` (the keys' read and
+         `…/public` of the renewal; another tenant's answers byte for byte as an unknown name; once
+         nothing is released, the import, the keys' read and `…/private` `400` "is removed"),
+         `TestInfoVersion` (another tenant's channels by a manual rule alone and by a release alone,
+         each marked), `TestCatalogueSources` (a source holding tombstones only is not listed),
+         `TestFollowAnotherTenant` (a deleted tenant "is no source", another tenant's removed upstream
+         refused with its text, an empty `?source=`), the console's `home.test.tsx` (the sources'
+         read failing: no Edit, Place or licence, the failure shown) and `mayTake`. Mutation-checked:
+         each of the review's mutations (the rule and the release clauses, the tombstones'
+         `purged_at`, `dropFollows`, `sourceCounts`, `importable`) and the new ones (the event, each
+         bump, the deleted-tenant filter, `hasToDo`, the keys' and the visibility's renewal check,
+         the empty value) fail an assertion.
 6. **5b-6, upstreams and bundles at the server** (migration `0075_server_upstreams`, precheck with
    `bundle_imports` and `bundle_uploads`; about 1,800 written, 1,400 removed, the moved tests mostly
    edits).
@@ -2318,7 +2590,9 @@ routes land with it (P2).
 
 **What a tenant reads (from 5b-5).**
 
-- Every source, removed ones included, by label and kind (P24); every entry's names, summary,
+- Every source, removed ones included, by label and kind (P24; as built, the list names those with a
+  build and the tenant's own, marked `own` *(owner, 2026-12-10)*, any other named by typing it);
+  every entry's names, summary,
   icon and links, its versions; every build's facts: version, platform, ABI, DuckDB version or C
   API, body hash and length, visibility, arrival, and whether it is taken back.
 - Of its own: its channels' rules and follows, delays, placements ("where released"), decisions,
@@ -2330,8 +2604,9 @@ routes land with it (P2).
   take-back's `by` (the source's and the server's; its `reason` shows with the mark); an
   upstream's prefix, credential,
   keys, platforms, entries, cells and runs; a document, but by the three rules.
-- Who reads stays (the catalogue: the tenant's administrators; metadata and icons: any verified
-  caller of the tenant); 5c adds spec 0041's channel administrators, their channels.
+- Who reads stays (the catalogue: the tenant's administrators; metadata and icons: the tenant's
+  administrators, any source's, and a publisher key, its own source's); 5c adds spec 0041's channel
+  administrators, their channels.
 
 **What 5c then does**: the server's builds route
 (`POST /api/v1/catalogue/{source}/extensions/{ext}/builds`); the CLI for the server's documents, visibility and credentials (the licence rows' landed in 5b-3); the read by
@@ -2393,7 +2668,30 @@ events, with `allow_public` in place of `key` and `fingerprint` *(5b-4)*),
 `catalogue.withdrawn` by `system:take-back` in each customer tenant whose channels hold it, at
 least once *(coordinator, review)*, and the act's `catalogue.withdrawn` and `catalogue.lift` are
 server events too, so a server watcher sees every take-back and lift *(coordinator, review of
-5b-1)*.
+5b-1)*; a customer's "add to my organisation" writes its tenant's rule or follow of the developer
+organisation's own source (`PUT …/channels/{c}/sources/{name}` with `tenant:<the developer
+organisation>`, or `PUT …/channels/{c}/follows/tenant:<the developer organisation>`), which the
+placement pass then places into the customer's channel; every tenant reads every source's entries
+(`GET …/tenants/{t}/catalogue`, by source and name) and the sources (`GET
+…/tenants/{t}/catalogue/sources`: those with a build, plus their own); a customer's own licence names the developer organisation's entry
+(`?source=tenant:<the developer organisation>`), verified against the keys of the builds its channels
+released; an upstream's name is unique on the server (`409`), and the server's routes name an upstream
+`upstream:<name>`, a removed one `upstream-id:<id>` (they took `upstream:<id>` before); a release of
+another tenant's build shows only `placed_by` and `placed` in its provenance; another tenant's
+upstream is refused to a customer's rule or follow (`400`) until 5b-6 *(5b-5)*; a developer
+organisation's purge is `409` while a customer's channel holds a release of the build: Enterest takes
+the version back, after which a server administrator drops its releases *(5b-5, coordinator,
+review)*. For Enterest to decide *(coordinator, review of 5b-5)*: its organisation-wide `admin` and
+`promote` grants let an organisation's administrator follow, rule or place any developer
+organisation's source in kista directly, around Enterest's flow (a licence gates a paid build only),
+so Enterest decides which grants it gives; and until 5b-6 an organisation's administrator with
+upstream rights takes an upstream's name server-wide (names are unique across tenants). Deleting a
+developer organisation's tenant, for its customers *(5b-5, coordinator, post-PR review)*: their
+follows of its source are cleared, each told (`follow.clear`, "its tenant was deleted"), their
+channels' snapshots read again; their releases of its builds and its licence keys stay, so what they
+were served keeps working; a renewal (a licence import, `…/public`, `…/private`) into its entry is
+taken only where the customer still releases a build of it, and the organisation's name answers as
+an unknown one elsewhere.
 
 **Points for the coordinator** *(drafting)*: the simplest choice consistent with the spec, then the
 alternative. *(coordinator, review, 2026-12-09)*: the plan's review decided P4 (the bump in the
@@ -2569,9 +2867,9 @@ take-backs.
 | 0005 | One storage domain |
 | 0006 | `publish` and `feed` go; a publisher key holds no grant |
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
-| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a) |
+| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5) |
 | 0010 | Source events are server events; the read by source |
-| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2) |
+| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go |
@@ -2582,11 +2880,11 @@ take-backs.
 | 0023 | One publisher per tenant: the tenant |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
-| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a) |
+| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
-| 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3) |
-| 0036 | Metadata by the entry's source; phase 2 goes |
+| 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5) |
+| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5) |
 | 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |

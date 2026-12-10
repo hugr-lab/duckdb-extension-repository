@@ -187,6 +187,7 @@ function api(f: Fake = {}) {
       order = body.order
       return json({ order }, 200, `"o${++etag}"`)
     }
+    if (c.path === '/catalogue/sources') return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }] })
     if (c.path === '/catalogue') return json({ entries: [] })
     if (c.path === '/catalogue/tenant/extensions/relay') {
       return json({ versions: [{ version: '1.0', builds: [{ placed: [{ channel: 'beta', state: 'active' }, { channel: 'nightly', state: 'active' }] }] }] })

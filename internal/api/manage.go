@@ -106,15 +106,17 @@ func (h *Handler) serviceErr(w http.ResponseWriter, err error, bodyRef bool) {
 		problem(w, http.StatusConflict, typeConflict, publicRefusal(err))
 	case errors.Is(err, store.ErrNotFound) && errors.Is(err, store.ErrNoSource) && !bodyRef:
 		// spec 0053 phase 5b-1: a source the server's catalogue routes name (a server administrator's,
-		// whose routes are refused to anyone else first), by its forms until 5b-5
-		writeProblem(w, http.StatusNotFound, typeNotFound, "no such source: a tenant's is tenant:<name>, an upstream's upstream:<id> "+
-			"(the id its upstream's answer shows)", true)
+		// whose routes are refused to anyone else first), by its forms (phase 5b-5: an upstream by its name)
+		writeProblem(w, http.StatusNotFound, typeNotFound, "no such source: a tenant's is tenant:<name>, an upstream's upstream:<name>, "+
+			"a removed upstream's upstream-id:<id>", true)
 	case errors.Is(err, store.ErrNotFound):
 		if bodyRef {
 			problem(w, http.StatusBadRequest, typeInvalid, "a name in the body does not exist")
 		} else {
 			notFound(w)
 		}
+	case errors.Is(err, store.ErrUpstreamName): // spec 0053 phase 5b-5
+		problem(w, http.StatusConflict, typeConflict, store.ErrUpstreamName.Error())
 	case errors.Is(err, store.ErrExists):
 		problem(w, http.StatusConflict, typeConflict, "it exists already")
 	case errors.Is(err, store.ErrBusy), errors.Is(err, store.ErrStreamBusy), errors.Is(err, store.ErrClaimLost),

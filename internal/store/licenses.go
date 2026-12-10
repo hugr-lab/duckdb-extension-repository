@@ -411,8 +411,12 @@ requested_at = CASE WHEN requested_at <= ? THEN NULL ELSE requested_at END WHERE
 }
 
 // UpstreamName is an upstream source's name and the name of the tenant it is attributed to (until
-// 5b-6), as a server row's answers name its upstream (spec 0053 phase 5b-3).
-type UpstreamName struct{ Name, Tenant string }
+// 5b-6), as a server row's answers name its upstream (spec 0053 phase 5b-3), and whether it is
+// removed (phase 5b-5: its name may be another upstream's now).
+type UpstreamName struct {
+	Name, Tenant string
+	Removed      bool
+}
 
 // UpstreamNames reads the names of upstream sources by id, removed ones included (their rows stay),
 // in one query per 500 ids: a server rows' answer names each row's upstream without a read per row.
@@ -425,18 +429,20 @@ func (s *Store) UpstreamNames(ctx context.Context, ids []string) (map[string]Ups
 		for i, id := range ids[:n] {
 			args[i] = id
 		}
-		rows, err := s.query(ctx, "SELECT so.id, so.name, COALESCE(t.name, '') FROM sources so LEFT JOIN tenants t ON t.id = so.tenant_id "+
-			"WHERE so.kind = 'upstream' AND so.id IN ("+marks(n)+")", args...)
+		rows, err := s.query(ctx, "SELECT so.id, so.name, COALESCE(t.name, ''), CASE WHEN so.removed_at IS NULL THEN 0 ELSE 1 END "+
+			"FROM sources so LEFT JOIN tenants t ON t.id = so.tenant_id WHERE so.kind = 'upstream' AND so.id IN ("+marks(n)+")", args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var id string
 			var un UpstreamName
-			if err := rows.Scan(&id, &un.Name, &un.Tenant); err != nil {
+			var removed int
+			if err := rows.Scan(&id, &un.Name, &un.Tenant, &removed); err != nil {
 				rows.Close()
 				return nil, err
 			}
+			un.Removed = removed == 1
 			out[id] = un
 		}
 		rows.Close()

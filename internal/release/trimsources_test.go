@@ -30,7 +30,8 @@ func TestTrimLanded(t *testing.T) {
 			must(t, func() error { return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.CreateTenant(ctx, tn) }) })
 		}
 		upstream := func(tn store.Tenant) string {
-			u := store.Upstream{TenantID: tn.ID, Name: "core", Kind: store.UpstreamRepo, Prefix: "https://core.example/" + tn.Name,
+			// spec 0053 phase 5b-5: an upstream's name is unique among the server's live upstreams
+			u := store.Upstream{TenantID: tn.ID, Name: "core-" + tn.Name, Kind: store.UpstreamRepo, Prefix: "https://core.example/" + tn.Name,
 				Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 			must(t, func() error {
 				return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })

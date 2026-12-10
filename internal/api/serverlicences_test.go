@@ -14,11 +14,11 @@ import (
 // it with "v<N>"; the tenant's removal or visibility change of a server row is 403 forbidden, and so is
 // a tenant write with a server row's tag, which never touches the tenant's own row (the reviewers'
 // probe); an import with one makes the tenant's own. The server's routes (GET /api/v1/licenses,
-// DELETE …/{name}, POST …/{name}/public|private, ?source=upstream:<id> required on a write, "s<N>" or
-// "*" in If-Match) are a server administrator's (a tenant's token 404), name the entry as
-// upstream:<id> with the upstream and its tenant, and tell their writes at the server and in the
-// tenant whose sources hold the entry. Another tenant lists none of it, and its writes naming the
-// entry by id answer as for an entry that does not exist (no oracle).
+// DELETE …/{name}, POST …/{name}/public|private, ?source= required on a write, "s<N>" or "*" in
+// If-Match) are a server administrator's (a tenant's token 404), name the entry as upstream:<name>
+// (spec 0053 phase 5b-5; upstream-id:<id> reaches it too) with the upstream and its tenant, and tell
+// their writes at the server and in the tenant whose sources hold the entry. Another tenant lists none
+// of it, and its writes naming the entry answer as for an entry without a server row (no oracle).
 func TestServerLicenceRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa, oa := m.toks["tenant admin"], m.toks["server admin"], m.toks["other admin"]
@@ -32,7 +32,7 @@ func TestServerLicenceRoutes(t *testing.T) {
 		return r
 	}
 	up := m.repoUpstream(t, "relay")
-	entry := store.UpstreamSource(up)
+	entry, named := store.UpstreamSource(up), "upstream:relay" // as stored, as routes name it
 	put := func(tenantID, plan string) {
 		t.Helper()
 		l := store.License{TenantID: tenantID, Name: "tresor", Entry: entry, LicenseID: "lic-" + plan, Issuer: "https://issuer.example",
@@ -65,29 +65,32 @@ func TestServerLicenceRoutes(t *testing.T) {
 
 	// the server's routes
 	call(404, "GET", S, ta, "")
-	call(404, "DELETE", S+"/tresor?source="+entry, ta, "", "If-Match", "*")
+	call(404, "DELETE", S+"/tresor?source="+named, ta, "", "If-Match", "*")
 	r = call(200, "GET", S, sa, "")
-	if len(r.json(t)["licenses"].([]any)) != 1 || field(r, 0, "entry") != entry || field(r, 0, "level") != store.LevelServer ||
+	if len(r.json(t)["licenses"].([]any)) != 1 || field(r, 0, "entry") != named || field(r, 0, "level") != store.LevelServer ||
 		field(r, 0, "upstream") != "relay" || field(r, 0, "upstream_tenant") != "acme" || field(r, 0, "etag") != `"s1"` {
 		t.Fatalf("the server's list: %s", r.body)
 	}
-	if r := call(200, "GET", S+"?source="+entry, sa, ""); len(r.json(t)["licenses"].([]any)) != 1 {
-		t.Fatalf("one entry's: %s", r.body)
+	for _, src := range []string{named, "upstream-id:" + up} {
+		if r := call(200, "GET", S+"?source="+src, sa, ""); len(r.json(t)["licenses"].([]any)) != 1 {
+			t.Fatalf("one entry's by %s: %s", src, r.body)
+		}
 	}
+	call(400, "GET", S+"?source="+entry, sa, "") // the stored form names no upstream: upstream:<id> is no name of it
 	if r := call(200, "GET", S+"?source=tenant:acme", sa, ""); len(r.json(t)["licenses"].([]any)) != 0 {
 		t.Fatalf("the tenant's source holds no server row: %s", r.body)
 	}
 	call(400, "GET", S+"?source=upstream:nope", sa, "")
 	call(400, "GET", S+"?type=nope", sa, "")
-	call(428, "DELETE", S+"/tresor?source="+entry, sa, "")
+	call(428, "DELETE", S+"/tresor?source="+named, sa, "")
 	call(400, "DELETE", S+"/tresor", sa, "", "If-Match", "*")
-	call(404, "DELETE", S+"/other?source="+entry, sa, "", "If-Match", "*")
-	call(412, "POST", S+"/tresor/public?source="+entry, sa, "", "If-Match", versionTag(1)) // a tenant row's tag
-	r = call(200, "POST", S+"/tresor/public?source="+entry, sa, "", "If-Match", `"s1"`)
-	if r.json(t)["visibility"] != store.Public || r.json(t)["entry"] != entry || r.header.Get("ETag") != `"s2"` {
+	call(404, "DELETE", S+"/other?source="+named, sa, "", "If-Match", "*")
+	call(412, "POST", S+"/tresor/public?source="+named, sa, "", "If-Match", versionTag(1)) // a tenant row's tag
+	r = call(200, "POST", S+"/tresor/public?source="+named, sa, "", "If-Match", `"s1"`)
+	if r.json(t)["visibility"] != store.Public || r.json(t)["entry"] != named || r.header.Get("ETag") != `"s2"` {
 		t.Fatalf("made public: %s %s", r.header.Get("ETag"), r.body)
 	}
-	call(412, "POST", S+"/tresor/private?source="+entry, sa, "", "If-Match", `"s1"`)
+	call(412, "POST", S+"/tresor/private?source="+named, sa, "", "If-Match", `"s1"`)
 
 	// the tenant's own row of the entry, beside the server row (its own first)
 	put(m.tenantID(t), "own")
@@ -102,11 +105,11 @@ func TestServerLicenceRoutes(t *testing.T) {
 		t.Fatalf("a server row's tag removed the tenant's row: %d %v", n, err)
 	}
 	call(204, "DELETE", T+"/tresor?source=upstream:relay", ta, "", "If-Match", `"v1"`)
-	call(204, "DELETE", S+"/tresor?source="+entry, sa, "", "If-Match", `"s2"`)
-	call(404, "DELETE", S+"/tresor?source="+entry, sa, "", "If-Match", "*")
+	call(204, "DELETE", S+"/tresor?source="+named, sa, "", "If-Match", `"s2"`)
+	call(404, "DELETE", S+"/tresor?source="+named, sa, "", "If-Match", "*")
 
-	// the server's writes told at the server, naming the entry as its routes do, and in the tenant
-	// whose sources hold it, as the tenant names it
+	// the server's writes told at the server and in the tenant whose sources hold it, both naming the
+	// entry upstream:<name> (spec 0053 phase 5b-5)
 	evs := func(tenantID string) map[string]bool {
 		t.Helper()
 		es, err := m.st.ListEvents(ctx, tenantID, store.EventFilter{Since: time.Now().Add(-time.Hour), Limit: 100})
@@ -115,7 +118,7 @@ func TestServerLicenceRoutes(t *testing.T) {
 		}
 		out := map[string]bool{}
 		for _, e := range es {
-			for _, src := range []string{entry, "upstream:relay"} {
+			for _, src := range []string{entry, named} {
 				if strings.HasPrefix(e.Kind, "license.") && strings.Contains(e.Data, `"source":"`+src+`"`) {
 					out[e.Kind+" "+src] = true
 				}
@@ -123,22 +126,24 @@ func TestServerLicenceRoutes(t *testing.T) {
 		}
 		return out
 	}
-	if got := evs(audit.ServerTenant); !got["license.change "+entry] || !got["license.remove "+entry] {
+	if got := evs(audit.ServerTenant); !got["license.change "+named] || !got["license.remove "+named] || got["license.change "+entry] {
 		t.Fatalf("the server's events: %v", got)
 	}
 	if got := evs(m.tenantID(t)); !got["license.change upstream:relay"] || !got["license.remove upstream:relay"] {
 		t.Fatalf("the tenant's events: %v", got)
 	}
 
-	// another tenant: none of it listed; a write naming the entry by id answers as for no entry
+	// another tenant: none of it listed; a write naming the entry (spec 0053 phase 5b-5: every source
+	// is named server-wide) answers as for the name with no server row
 	put("", "again")
 	if r := call(200, "GET", O, oa, ""); len(r.json(t)["licenses"].([]any)) != 0 {
 		t.Fatalf("another tenant lists the server row: %s", r.body)
 	}
-	probe := call(400, "DELETE", O+"/tresor?source=upstream-id:"+up, oa, "", "If-Match", "*")
-	none := call(400, "DELETE", O+"/tresor?source=upstream-id:"+store.NewID(), oa, "", "If-Match", "*")
-	if probe.json(t)["type"] != none.json(t)["type"] || !strings.Contains(string(probe.body), "holds no licence") ||
-		!strings.Contains(string(none.body), "holds no licence") {
-		t.Fatalf("an oracle: %s, for none %s", probe.body, none.body)
+	for _, src := range []string{named, "upstream-id:" + up} {
+		probe := call(404, "DELETE", O+"/tresor?source="+src, oa, "", "If-Match", "*")
+		none := call(404, "DELETE", O+"/other?source="+src, oa, "", "If-Match", "*")
+		if string(probe.body) != string(none.body) {
+			t.Fatalf("an oracle by %s: %s, for none %s", src, probe.body, none.body)
+		}
 	}
 }

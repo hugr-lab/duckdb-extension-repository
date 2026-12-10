@@ -114,7 +114,7 @@ var writes = map[string]map[string][]audit.Kind{
 		// spec 0041: the decisions on the decision queue
 		"SetDecision": {"decision.set"}, "ClearDecision": {"decision.clear"}, "Decisions": nil, "ChannelDecisions": nil,
 		"Place":     {"release.place", "source.set"},
-		"PlaceRule": {"release.place"}, "Catalogue": nil,
+		"PlaceRule": {"release.place"}, "Catalogue": nil, "CatalogueSources": nil,
 		"CatalogueVersions": nil, "NewBodyRoom": nil, "AddToCatalogue": {"catalogue.arrival"}, "PurgeEntry": {"catalogue.purge"}, "TrimLanded": nil,
 		"PurgeBuild": {"catalogue.purge", "release.purge"}, // spec 0053 phase 5b-1: a taken-back build's dead releases dropped first
 		"SetFollow":  {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
@@ -523,7 +523,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		dist, err := st.ResolveSource(ctx, prod.TenantID, "tenant:acme")
+		dist, err := st.ResolveSource(ctx, "tenant:acme")
 		if err != nil {
 			return err
 		}
@@ -546,7 +546,7 @@ func TestCoverage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dist, err := st.ResolveSource(ctx, prod.TenantID, "tenant:acme")
+		dist, err := st.ResolveSource(ctx, "tenant:acme")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -786,11 +786,11 @@ func TestCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	en.expect("licenses.Service.ServerSetVisibility", do(func() error {
-		_, err := lic.ServerSetVisibility(rctx, admin, "", "inet", store.UpstreamSource(offline.ID), store.Public, 0)
+		_, err := lic.ServerSetVisibility(rctx, admin, "", "inet", "upstream:"+offline.Name, store.Public, 0)
 		return err
 	}), "license.change", "license.change") // at the server and in the tenant whose sources hold the entry
 	en.expect("licenses.Service.ServerRemove", do(func() error {
-		return lic.ServerRemove(rctx, admin, "", "inet", store.UpstreamSource(offline.ID), 0)
+		return lic.ServerRemove(rctx, admin, "", "inet", "upstream:"+offline.Name, 0)
 	}), "license.remove", "license.remove")
 	en.expect("tenants.Service.CreatePassthrough", do(func() error {
 		_, err := en.ten.CreatePassthrough(rctx, admin, "acme", "autoload", "offline")

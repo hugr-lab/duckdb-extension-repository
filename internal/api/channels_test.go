@@ -43,7 +43,7 @@ func TestChannelAccess(t *testing.T) {
 		{"GET", "/api/v1/tenants/acme/catalogue", "", []string{"tenant admin", "server admin"}, 200},
 		{"GET", C + "/prod/follows", "", channelAdmins, 200},
 		{"PUT", C + "/prod/follows/tenant", "", channelAdmins, 400},
-		{"PUT", C + "/prod/follows/tenant:other", "", channelAdmins, 400},
+		{"PUT", C + "/prod/follows/tenant:other", "", channelAdmins, 200}, // spec 0053 phase 5b-5: another tenant's own source
 		{"PUT", C + "/prod/follows/tenant:acme", "", channelAdmins, 200},
 		{"PUT", C + "/prod/follows/upstream:nope", "", channelAdmins, 400},
 		{"GET", "/api/v1/tenants/acme/catalogue/tenant:acme/extensions/tresor", "", []string{"tenant admin", "server admin"}, 200},

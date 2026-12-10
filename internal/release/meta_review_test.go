@@ -91,7 +91,7 @@ func TestEntryMetaTokenMark(t *testing.T) {
 			t.Fatal(err)
 		}
 		tn, _ := en.st.GetTenant(ctx, "acme")
-		if _, ok, _ := en.st.EntryMeta(ctx, tn.ID, "duckdb_extension", store.TenantSource(tn.ID), "acl"); ok {
+		if _, ok, _ := en.st.EntryMeta(ctx, "duckdb_extension", store.TenantSource(tn.ID), "acl"); ok {
 			t.Fatal("a token's no-op wrote a row")
 		}
 	})
@@ -127,7 +127,7 @@ func TestEntryMetaChecksBeforeUpload(t *testing.T) {
 		}
 		// the cap counts the growth only: a smaller icon passes a cap the source is at
 		tn, _ := en.st.GetTenant(ctx, "acme")
-		src, _ := en.st.ResolveSource(ctx, tn.ID, "tenant:acme")
+		src, _ := en.st.ResolveSource(ctx, "tenant:acme")
 		used, _ := en.st.SourceUsage(ctx, tn.ID, src)
 		rel.MaxBytes = used / 2 // over the cap already
 		if err := write(key, at.Add(2*time.Second), "d", newIcon(t, 128)); !errors.Is(err, store.ErrCatalogueFull) || c.puts.Load() != 1 {

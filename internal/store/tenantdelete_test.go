@@ -33,6 +33,12 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 	sig := make([]byte, 256)
 	tid, cid := tn.ID, ch.ID
 	own := store.TenantSource(tid) // spec 0053 phase 5a-3: the tenant's own source
+	// its upstream's name, unique among the server's live upstreams (spec 0053 phase 5b-5): core for the
+	// first tenant
+	core := "core"
+	if n != "1" {
+		core += "-" + n
+	}
 	for _, q := range []struct {
 		sql  string
 		args []any
@@ -78,8 +84,8 @@ func fullTenant(t *testing.T, s *store.Store, name, n string) (store.Tenant, sto
 			"state, counts, started_at, actor) VALUES (?, ?, ?, ?, ?, '{}', ?, ?, 'done', '{}', ?, 'os:1:t')",
 			[]any{id("m"), tid, id("n"), now, hash, fp("d"), false, now}},
 		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-			"VALUES (?, ?, 'core', 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, false, now}},
-		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', 'core', ?)", []any{id("u"), tid}}, // spec 0053 phase 5a-4
+			"VALUES (?, ?, ?, 'duckdb-core', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", []any{id("u"), tid, core, false, now}},
+		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", []any{id("u"), core, tid}}, // spec 0053 phase 5a-4
 		{"INSERT INTO upstream_keys (upstream_id, fingerprint) VALUES (?, ?)", []any{id("u"), fp("c")}},
 		{"INSERT INTO upstream_platforms (upstream_id, platform) VALUES (?, 'linux_amd64')", []any{id("u")}},
 		{"INSERT INTO upstream_entries (upstream_id, name, eager) VALUES (?, 'json', ?)", []any{id("u"), false}},
@@ -187,6 +193,43 @@ func TestReapTenant(t *testing.T) {
 				t.Fatalf("the fixture has no row in %s", table)
 			}
 		}
+		// spec 0053 phase 5b-5 (the coordinator's review): the other tenant's channel follows the
+		// deleting tenant's own source and holds a decision of it; both go when its deletion starts
+		goneSrc := store.TenantSource(gone.ID)
+		for _, q := range []struct {
+			q    string
+			args []any
+		}{
+			{"INSERT INTO channel_follows (channel_id, source, set_by, set_at) VALUES (?, ?, 'os:1:t', ?)", []any{keptCh.ID, goneSrc, store.TimeArg(s, time.Now())}},
+			{"INSERT INTO decisions (id, tenant_id, package_type, channel_id, kind, source, name, package_version, version, decided_by, decided_at) " +
+				"VALUES (?, ?, 'duckdb_extension', ?, 'skip', ?, 'acl', '1.0', 1, 'os:1:t', ?)", []any{store.NewID(), kept.ID, keptCh.ID, goneSrc, store.TimeArg(s, time.Now())}},
+		} {
+			if err := store.ExecRaw(ctx, s, q.q, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// a third tenant's channel whose rule names the deleting tenant's source (it follows nothing)
+		third, thirdCh := store.Tenant{Name: "third", DisplayName: "Third"}, store.Channel{Name: "prod", Kind: store.ChannelSigned}
+		inTx(t, s, func(tx *store.Tx) error {
+			if err := tx.CreateTenant(ctx, &third); err != nil {
+				return err
+			}
+			thirdCh.TenantID = third.ID
+			if err := tx.CreateChannel(ctx, &thirdCh); err != nil {
+				return err
+			}
+			_, err := tx.SetChannelRule(ctx, thirdCh.ID, "acl", goneSrc, store.RuleManual, "os:1:t")
+			return err
+		})
+		version := func(tenant string) int64 {
+			t.Helper()
+			c, err := s.GetChannel(ctx, tenant, "prod")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c.ReleaseVersion
+		}
+		keptAt, thirdAt := version("kept"), version("third")
 
 		// only a suspended tenant starts deleting; the transition records the keys and channels
 		start := func(tn *store.Tenant) (store.Deletion, error) {
@@ -262,6 +305,29 @@ func TestReapTenant(t *testing.T) {
 		})
 		if !errors.Is(err, store.ErrDeleting) { // spec 0053 phase 5a-4: the deletion fence answers as the closed tenant
 			t.Fatalf("a Build for a deleting tenant: %v", err)
+		}
+		// the follower is told and both channels' snapshots move (as an upstream's removal does: the
+		// coordinator's review); the third tenant follows nothing of it and is told nothing
+		if evs, err := s.ListEvents(ctx, kept.ID, store.EventFilter{Kind: "follow.clear"}); err != nil || len(evs) != 1 ||
+			evs[0].Subject != "channel:prod" || !strings.Contains(evs[0].Data, `"reason":"its tenant was deleted"`) ||
+			!strings.Contains(evs[0].Data, `"source":"tenant:gone"`) {
+			t.Errorf("the follower's follow.clear: %+v %v", evs, err)
+		}
+		if evs, err := s.ListEvents(ctx, third.ID, store.EventFilter{Kind: "follow.clear"}); err != nil || len(evs) != 0 {
+			t.Errorf("the third tenant told: %+v %v", evs, err)
+		}
+		if k, th := version("kept"), version("third"); k <= keptAt || th <= thirdAt {
+			t.Errorf("the snapshots: kept %d -> %d, third %d -> %d", keptAt, k, thirdAt, th)
+		}
+		// nothing follows its source, nor holds a decision of it, in the other tenant; the other
+		// tenant's own follow and decision stand
+		for table, where := range map[string]string{"channel_follows": "channel_id = ?", "decisions": "tenant_id = ?"} {
+			if n, _ := store.CountRaw(ctx, s, table, where+" AND source = ?", map[string]string{"channel_follows": keptCh.ID, "decisions": kept.ID}[table], goneSrc); n != 0 {
+				t.Errorf("the other tenant's %s of the deleting tenant's source: %d", table, n)
+			}
+			if n, _ := store.CountRaw(ctx, s, table, where, map[string]string{"channel_follows": keptCh.ID, "decisions": kept.ID}[table]); n != 1 {
+				t.Errorf("the other tenant's own %s: %d", table, n)
+			}
 		}
 		// its sources are removed now, its own and its upstream's; another tenant's are not
 		if n, _ := store.CountRaw(ctx, s, "sources", "tenant_id = ? AND removed_at IS NOT NULL", gone.ID); n != 2 {
