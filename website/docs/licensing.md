@@ -236,8 +236,9 @@ its entry and level.
 **A bundle**, for an air-gapped site. The site's plan asks for licences
 (`kista admin bundle plan -licenses`, optionally with the holder it expects), the exporting kista
 carries the licences it holds for the names whose files the bundle carries
-(`bundle export -licenses`: for each name, the licence of the entry the files come from, the
-exporting tenant's mirror or the source its own channel serves the name from), and the import reads
+(`bundle export -licenses`: for each name, the licence of the entry the files come from: an
+upstream source's the server's rows, never a tenant's own import (spec 0053 phase 5b-6); a signed
+channel's, the licence its tenant serves of the source the channel serves the name from), and the import reads
 each licence once, even when several of the bundle's sources carry it, once the files are in and
 placed. It goes into **each** bundle-mode upstream of a carrying source that supplies the name and
 whose live keys verify it, as a [server row](#server-rows),
