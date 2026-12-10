@@ -233,19 +233,24 @@ type DueFollow struct {
 // pass should look at: every one (sweep), or those whose source has a build made since the pass last looked, or made
 // due (spec 0053: due_at, a DuckDB version or a C API maximum added to the channel, the mode
 // changed).
-func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error) {
+func (s *Store) DueFollows(ctx context.Context, sweep bool, sources ...string) ([]DueFollow, error) {
 	q := `SELECT c.tenant_id, f.channel_id, f.source, c.package_type, f.checked_at FROM channel_follows f JOIN channels c ON c.id = f.channel_id
 JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
 		// a build since the last look (which records its start less the skew a late commit needs) the
-		// channel has no release of: once placed, a follow is not looked at again for it, so a pass
-		// with nothing new looks at nothing (spec 0053 phase 5b-6, the coordinator's review)
+		// channel serves and has no release of: once placed, or one the channel cannot serve, a follow
+		// is not looked at again for it, so a pass with nothing new looks at nothing (spec 0053 phase
+		// 5b-6, the coordinator's reviews)
 		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
 	AND b.source = f.source AND b.purged_at IS NULL AND (f.checked_at IS NULL OR b.created_at > f.checked_at)
-	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = f.channel_id)))`
+	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = f.channel_id)
+	AND ` + servable("f.channel_id") + `))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
+	// a kicked pass: the arriving sources' follows only (spec 0053 phase 5b-6, the coordinator's review)
+	of, args := namesIn("f.source", sources, args)
+	q += of
 	var out []DueFollow
 	// a channel's follows in the order they were set: the first set takes a free name (spec 0053's
 	// precedence), so the pass looks at them in that order
@@ -271,6 +276,17 @@ func (t *Tx) LookAgain(ctx context.Context, channelID, source string) error {
 	}
 	_, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL WHERE channel_id = ? AND source = ?", channelID, source)
 	return err
+}
+
+// servable holds for a build (b) a channel (an expression naming its id) can serve: an exact build
+// of a DuckDB version the channel serves, or a C API build some version it serves accepts (a version
+// whose C API rows are not recorded, its legacy column only, is taken as accepting: the look decides).
+func servable(channel string) string {
+	return `(b.abi <> 'c_struct' AND EXISTS (SELECT 1 FROM channel_duckdb_versions cv JOIN duckdb_versions v ON v.id = cv.duckdb_version_id
+	WHERE cv.channel_id = ` + channel + ` AND v.name = b.duckdb_version)
+OR b.abi = 'c_struct' AND EXISTS (SELECT 1 FROM channel_duckdb_versions cv LEFT JOIN duckdb_version_c_apis a ON a.duckdb_version_id = cv.duckdb_version_id
+	WHERE cv.channel_id = ` + channel + ` AND (a.major IS NULL OR a.major = b.c_api_major
+	AND (b.c_api_minor < a.max_minor OR b.c_api_minor = a.max_minor AND b.c_api_patch <= a.max_patch))))`
 }
 
 // FollowLook records the placement pass's look at a follow, begun at start: when (builds made after

@@ -29,18 +29,21 @@ type DueRule struct {
 // looked), or whose channel's delay the pass waits for has ended (spec 0033 phase A2); the tenant's
 // own source's too (spec 0053 phase 5a-3: it follows and takes automatic rules as any source), and
 // any other source's (phase 5b-5: every tenant reads every source).
-func (s *Store) DueRules(ctx context.Context, sweep bool) ([]DueRule, error) {
+func (s *Store) DueRules(ctx context.Context, sweep bool, sources ...string) ([]DueRule, error) {
 	q := `SELECT c.tenant_id, cs.channel_id, cs.name, cs.source, cs.mode, c.package_type, cs.told_version FROM channel_sources cs
 JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
 WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
-		// a build since the last look the channel has no release of (as DueFollows)
+		// a build since the last look the channel serves and has no release of (as DueFollows)
 		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
 	AND b.source = cs.source AND b.name = cs.name AND b.purged_at IS NULL AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)
-	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = cs.channel_id)))`
+	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = cs.channel_id)
+	AND ` + servable("cs.channel_id") + `))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
+	of, args := namesIn("cs.source", sources, args) // a kicked pass: the arriving sources' rules only
+	q += of
 	var rules []DueRule
 	err := s.eachRow(ctx, q+" ORDER BY c.tenant_id, cs.channel_id, cs.name", args, func(sc func(...any) error) error {
 		var r DueRule

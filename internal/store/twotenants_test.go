@@ -35,6 +35,8 @@ func TestTwoTenantsOneBody(t *testing.T) {
 			bProd.TenantID = b.ID
 			return tx.CreateChannel(ctx, &bProd)
 		})
+		serveVersion(t, s, aProd.ID, "v2.0.0") // the builds' (spec 0053 phase 5b-6: a due look's servable builds)
+		serveVersion(t, s, bProd.ID, "v2.0.0")
 		ua, ub := testUpstream(t, s, a, "ua"), testUpstream(t, s, b, "ub")
 		srcA, srcB, srcUA, srcUB := store.TenantSource(a.ID), store.TenantSource(b.ID), store.UpstreamSource(ua.ID), store.UpstreamSource(ub.ID)
 		const typ = "duckdb_extension"

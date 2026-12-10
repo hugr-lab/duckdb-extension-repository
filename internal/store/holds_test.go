@@ -69,6 +69,7 @@ func TestDueRulesHolds(t *testing.T) {
 		clock := time.Now().UTC().Truncate(time.Second)
 		s.Now = func() time.Time { return clock }
 		tn, ch := fixture(t, s)
+		serveVersion(t, s, ch.ID, "v2.0.0") // the builds' (spec 0053 phase 5b-6: a due look's servable builds)
 		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://r.example",
 			Mode: store.ModeMirror, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t", FetchMode: store.FetchEager,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "geo"}}}

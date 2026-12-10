@@ -20,7 +20,7 @@ func TestDueFollows(t *testing.T) {
 		src := store.UpstreamSource(u.ID)
 		build := func(ver, hash string) {
 			b := cppBuild(tn, "geo", ver, hash)
-			b.Source = src
+			b.Source, b.DuckDBVersion = src, "v2.0.1" // the channel's (spec 0053 phase 5b-6: a due look's servable builds)
 			inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b) })
 		}
 		due := func() int {

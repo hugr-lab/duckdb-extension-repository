@@ -271,3 +271,21 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+// serveVersion makes a channel serve a DuckDB version (registered when absent): what the placement
+// pass's due looks ask of a build (spec 0053 phase 5b-6: a build the channel cannot serve keeps no
+// follow or rule due).
+func serveVersion(t *testing.T, s *store.Store, channelID, name string) {
+	t.Helper()
+	inTx(t, s, func(tx *store.Tx) error {
+		v, err := tx.GetDuckDBVersion(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			v = store.DuckDBVersion{Name: name, Kind: "release"}
+			err = tx.AddDuckDBVersion(ctx, &v)
+		}
+		if err != nil {
+			return err
+		}
+		return tx.AddChannelVersion(ctx, channelID, v.ID)
+	})
+}

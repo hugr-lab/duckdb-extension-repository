@@ -162,34 +162,46 @@ func (t *Tx) ChannelSourceOf(ctx context.Context, channelID, name string) (Chann
 	return c, err == nil, err
 }
 
-// PlacesArrival reports whether a channel places a new build of a source's name by itself (spec 0053
-// phase 5b-6, the coordinator's review: what a lazy mirror's first request may wait for): its rule
-// of the name names the source in mode auto, or follow while its follow of the source is auto; or it
-// has no rule of the name (a removed source's counting as none) and follows the source in mode auto.
-// A manual rule or follow places nothing new, nor does another live source's rule.
-func (s *Store) PlacesArrival(ctx context.Context, channelID, source, name string) (bool, error) {
-	places := false
-	err := s.InTx(ctx, "", func(tx *Tx) error {
-		r, ruled, err := tx.ChannelSourceOf(ctx, channelID, name)
+// TakesLanded reports whether a channel can still take, by itself, a build a lazy mirror's cell holds
+// (spec 0053 phase 5b-6, the coordinator's reviews: a first request is answered 503 only when its
+// offer will place the build): the channel places a new build of the source's name by itself (its
+// rule of the name auto, or follow under an auto follow; no rule, a removed source's counting as none,
+// and an auto follow), and the build of the source, name, platform and body, live in the catalogue,
+// is not withdrawn, has no release in the channel (in any state: one yanked or retired there is not
+// placed again), is not purged for good in the tenant (neverPlaced), and its body is not blocked in
+// the tenant. Plain reads, outside a transaction (the serve path's).
+func (s *Store) TakesLanded(ctx context.Context, tenantID, channelID, source, name, platform, bodyHash string) (bool, error) {
+	var mode, ruleSource sql.NullString
+	err := s.queryRow(ctx, "SELECT source, mode FROM channel_sources WHERE channel_id = ? AND name = ?", channelID, name).Scan(&ruleSource, &mode)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return false, err
+	case ruleSource.String != source:
+		if live, err := s.LiveSource(ctx, ruleSource.String); err != nil || live {
+			return false, err // another source holds the name
+		}
+		mode = sql.NullString{} // a removed source's rule counts as none
+	}
+	if !mode.Valid || mode.String == RuleFollow {
+		err := s.queryRow(ctx, "SELECT mode FROM channel_follows WHERE channel_id = ? AND source = ?", channelID, source).Scan(&mode)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
 		if err != nil {
-			return err
+			return false, err
 		}
-		if ruled && r.Source != source {
-			if live, err := tx.LiveSource(ctx, r.Source); err != nil || live {
-				places = false
-				return err
-			}
-			ruled = false
-		}
-		if ruled && r.Mode != RuleFollow {
-			places = r.Mode == RuleAuto
-			return nil
-		}
-		mode, err := tx.FollowModeTx(ctx, channelID, source)
-		places = mode == RuleAuto
-		return err
-	})
-	return places, err
+	}
+	if mode.String != RuleAuto {
+		return false, nil
+	}
+	var n int
+	err = s.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.source = ? AND b.name = ? AND b.platform = ? AND b.body_hash = ?
+AND b.purged_at IS NULL AND b.withdrawn_at IS NULL
+AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = ?)
+AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.tenant_id = ? AND bl.body_hash = b.body_hash)
+AND NOT `+neverPlaced, source, name, platform, bodyHash, channelID, tenantID, tenantID).Scan(&n)
+	return n > 0, err
 }
 
 // SetChannelRule sets a channel's rule for a name: its source and mode (RuleNone: the rule's mode,
