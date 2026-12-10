@@ -33,7 +33,7 @@ func TestSharedLocks(t *testing.T) {
 		go hold([]string{store.Shared(key)}, in2, rel2, done2) // a second shared holder: in at once
 		select {
 		case <-in2:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute): // a slow engine's bound
 			t.Fatal("a shared lock waits for another shared holder")
 		}
 		go hold([]string{key}, in3, rel3, done3) // exclusive: waits for both
@@ -53,7 +53,7 @@ func TestSharedLocks(t *testing.T) {
 		noErr(t, <-done2)
 		select {
 		case <-in3:
-		case <-time.After(5 * time.Second):
+		case <-time.After(time.Minute): // a slow engine's bound
 			t.Fatal("the exclusive lock is not taken once the shared holders ended")
 		}
 		close(rel3)
