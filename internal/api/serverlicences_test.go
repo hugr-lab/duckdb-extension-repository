@@ -16,9 +16,10 @@ import (
 // probe); an import with one makes the tenant's own. The server's routes (GET /api/v1/licenses,
 // DELETE …/{name}, POST …/{name}/public|private, ?source= required on a write, "s<N>" or "*" in
 // If-Match) are a server administrator's (a tenant's token 404), name the entry as upstream:<name>
-// (spec 0053 phase 5b-5; upstream-id:<id> reaches it too) with the upstream and its tenant, and tell
-// their writes at the server and in the tenant whose sources hold the entry. Another tenant lists none
-// of it, and its writes naming the entry answer as for an entry without a server row (no oracle).
+// (spec 0053 phase 5b-5; upstream-id:<id> reaches it too) with the upstream, and tell their writes at
+// the server and in every tenant whose channels serve the entry (phase 5b-6: acme follows the
+// upstream, other does not). Another tenant lists the server row too (phase 5b-6: every server row is
+// every tenant's candidate), and its writes of it are 403 as acme's.
 func TestServerLicenceRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, sa, oa := m.toks["tenant admin"], m.toks["server admin"], m.toks["other admin"]
@@ -33,6 +34,10 @@ func TestServerLicenceRoutes(t *testing.T) {
 	}
 	up := m.repoUpstream(t, "relay")
 	entry, named := store.UpstreamSource(up), "upstream:relay" // as stored, as routes name it
+	// acme's channel serves the entry, other's none of it
+	if _, err := m.apiRel.SetFollow(ctx, admin, "acme", "prod", named, ""); err != nil {
+		t.Fatal(err)
+	}
 	put := func(tenantID, plan string) {
 		t.Helper()
 		l := store.License{TenantID: tenantID, Name: "tresor", Entry: entry, LicenseID: "lic-" + plan, Issuer: "https://issuer.example",
@@ -68,7 +73,7 @@ func TestServerLicenceRoutes(t *testing.T) {
 	call(404, "DELETE", S+"/tresor?source="+named, ta, "", "If-Match", "*")
 	r = call(200, "GET", S, sa, "")
 	if len(r.json(t)["licenses"].([]any)) != 1 || field(r, 0, "entry") != named || field(r, 0, "level") != store.LevelServer ||
-		field(r, 0, "upstream") != "relay" || field(r, 0, "upstream_tenant") != "acme" || field(r, 0, "etag") != `"s1"` {
+		field(r, 0, "upstream") != "relay" || field(r, 0, "upstream_tenant") != nil || field(r, 0, "etag") != `"s1"` {
 		t.Fatalf("the server's list: %s", r.body)
 	}
 	for _, src := range []string{named, "upstream-id:" + up} {
@@ -108,8 +113,9 @@ func TestServerLicenceRoutes(t *testing.T) {
 	call(204, "DELETE", S+"/tresor?source="+named, sa, "", "If-Match", `"s2"`)
 	call(404, "DELETE", S+"/tresor?source="+named, sa, "", "If-Match", "*")
 
-	// the server's writes told at the server and in the tenant whose sources hold it, both naming the
-	// entry upstream:<name> (spec 0053 phase 5b-5)
+	// the server's writes told at the server and in every tenant whose channels serve the entry, both
+	// naming the entry upstream:<name> (spec 0053 phase 5b-5; phase 5b-6: acme's prod follows it,
+	// other takes nothing of it)
 	evs := func(tenantID string) map[string]bool {
 		t.Helper()
 		es, err := m.st.ListEvents(ctx, tenantID, store.EventFilter{Since: time.Now().Add(-time.Hour), Limit: 100})
@@ -132,18 +138,24 @@ func TestServerLicenceRoutes(t *testing.T) {
 	if got := evs(m.tenantID(t)); !got["license.change upstream:relay"] || !got["license.remove upstream:relay"] {
 		t.Fatalf("the tenant's events: %v", got)
 	}
+	other, err := m.st.GetTenant(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := evs(other.ID); len(got) != 0 {
+		t.Fatalf("a tenant serving nothing of the entry told: %v", got)
+	}
 
-	// another tenant: none of it listed; a write naming the entry (spec 0053 phase 5b-5: every source
-	// is named server-wide) answers as for the name with no server row
+	// another tenant: the server row listed (spec 0053 phase 5b-6: every tenant's candidate); its write
+	// of it is 403 as acme's, a name with no row 404
 	put("", "again")
-	if r := call(200, "GET", O, oa, ""); len(r.json(t)["licenses"].([]any)) != 0 {
-		t.Fatalf("another tenant lists the server row: %s", r.body)
+	if r := call(200, "GET", O, oa, ""); len(r.json(t)["licenses"].([]any)) != 1 || field(r, 0, "level") != store.LevelServer {
+		t.Fatalf("another tenant's list: %s", r.body)
 	}
 	for _, src := range []string{named, "upstream-id:" + up} {
-		probe := call(404, "DELETE", O+"/tresor?source="+src, oa, "", "If-Match", "*")
-		none := call(404, "DELETE", O+"/other?source="+src, oa, "", "If-Match", "*")
-		if string(probe.body) != string(none.body) {
-			t.Fatalf("an oracle by %s: %s, for none %s", src, probe.body, none.body)
+		if r := call(403, "DELETE", O+"/tresor?source="+src, oa, "", "If-Match", "*"); !strings.Contains(string(r.body), "server row") {
+			t.Fatalf("another tenant removes the server row by %s: %s", src, r.body)
 		}
+		call(404, "DELETE", O+"/other?source="+src, oa, "", "If-Match", "*")
 	}
 }

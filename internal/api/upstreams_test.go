@@ -6,23 +6,51 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0009 phase 1a: upstream management, tenant administrators only.
+// addUp adds an upstream, the server's (spec 0053 phase 5b-6), and makes acme's channel follow it
+// ("": none), as the bootstrap's sugar does.
+func (m *mgmt) addUp(t *testing.T, sp upstream.Spec, follow string) store.Upstream {
+	t.Helper()
+	u, err := m.ups.Add(ctx, admin, sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if follow != "" {
+		if _, err := m.apiRel.SetFollow(ctx, admin, "acme", follow, store.SourceUpstreamPrefix+u.Name, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return u
+}
+
+// Spec 0009 phase 1a: upstream management; spec 0053 phase 5b-6: the server's, a server
+// administrator's, at /api/v1/upstreams (the tenant's routes are gone: 404).
 func TestUpstreams(t *testing.T) {
 	m := newMgmt(t)
-	ta := m.toks["tenant admin"]
-	const U = "/api/v1/tenants/acme/upstreams"
+	ta := m.toks["server admin"]
+	const U = "/api/v1/upstreams"
 	core := `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`
-	// who: tenant administrators; others get 404, anonymous 401
+	// who: server administrators; a tenant's principals are refused, anonymous 401
 	for who, want := range map[string]int{"anonymous": 401, "no grants": 404, "install": 404, "ext admin": 404, "channel adm": 404,
-		"other admin": 401} {
+		"tenant admin": 404, "other admin": 404, "server user": 404} {
 		if r := m.call(t, "POST", U, m.toks[who], core); r.status != want {
 			t.Errorf("%s adds an upstream: %d", who, r.status)
+		}
+	}
+	// the tenant's routes are gone, whoever asks
+	for _, who := range []string{"tenant admin", "server admin"} {
+		for _, c := range [][3]string{{"POST", "/api/v1/tenants/acme/upstreams", core}, {"GET", "/api/v1/tenants/acme/upstreams", ""},
+			{"GET", "/api/v1/tenants/acme/upstreams/core", ""}, {"POST", "/api/v1/tenants/acme/upstreams/core/sync", ""},
+			{"GET", "/api/v1/tenants/acme/upstreams/core/licenses", ""}} {
+			if r := m.call(t, c[0], c[1], m.toks[who], c[2]); r.status != 404 {
+				t.Errorf("%s %s %s: %d", who, c[0], c[1], r.status)
+			}
 		}
 	}
 	r := m.call(t, "POST", U, ta, core)
@@ -63,13 +91,18 @@ func TestUpstreams(t *testing.T) {
 		t.Errorf("the twin removed: %d %s", r.status, r.body)
 	}
 	// spec 0052: an index row carries no shadows label
-	ix := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/tresor", ta, "")
+	ix := m.call(t, "GET", "/api/v1/tenants/acme/channels/prod/extensions/tresor", m.toks["tenant admin"], "")
 	if ix.status != 200 || strings.Contains(string(ix.body), `"shadows"`) {
 		t.Errorf("the index's rows: %d %s", ix.status, ix.body)
 	}
-	// the extension's administrator does not manage upstream entries
-	if r := m.call(t, "DELETE", U+"/core/extensions/tresor", m.toks["ext admin"], ""); r.status != 404 {
-		t.Errorf("an extension admin removes an entry: %d", r.status)
+	// neither the extension's nor the tenant's administrator manages an upstream's entries
+	for _, who := range []string{"ext admin", "tenant admin"} {
+		if r := m.call(t, "DELETE", U+"/core/extensions/tresor", m.toks[who], ""); r.status != 404 {
+			t.Errorf("%s removes an entry: %d", who, r.status)
+		}
+		if r := m.call(t, "GET", U+"/core", m.toks[who], ""); r.status != 404 {
+			t.Errorf("%s reads the upstream: %d", who, r.status)
+		}
 	}
 	// state changes need If-Match
 	if r := m.call(t, "POST", U+"/core/pause", ta, ""); r.status != 428 {
@@ -180,8 +213,8 @@ func TestUpstreams(t *testing.T) {
 // is refused.
 func TestUpstreamRevocationsGone(t *testing.T) {
 	m := newMgmt(t)
-	ta := m.toks["tenant admin"]
-	const U = "/api/v1/tenants/acme/upstreams"
+	ta := m.toks["server admin"]
+	const U = "/api/v1/upstreams"
 	r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`)
 	if r.status != 201 || strings.Contains(string(r.body), `"revocations"`) {
 		t.Fatalf("core: %d %s", r.status, r.body)
@@ -199,12 +232,12 @@ func TestUpstreamRevocationsGone(t *testing.T) {
 }
 
 // Spec 0039 PR 2: a mirror with "*" answers the number of names it discovered, and GET …/names lists
-// them (tenant administrators, a name prefix); an upstream without "*" answers neither; "*" on a
-// mirror of DuckDB's repositories is refused.
+// them (server administrators, spec 0053 phase 5b-6; a name prefix); an upstream without "*" answers
+// neither; "*" on a mirror of DuckDB's repositories is refused.
 func TestUpstreamNames(t *testing.T) {
 	m := newMgmt(t)
-	ta := m.toks["tenant admin"]
-	const U = "/api/v1/tenants/acme/upstreams"
+	ta := m.toks["server admin"]
+	const U = "/api/v1/upstreams"
 	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("core: %d %s", r.status, r.body)
 	}
@@ -218,7 +251,7 @@ func TestUpstreamNames(t *testing.T) {
 		t.Errorf("* on a mirror of DuckDB: %d %s", r.status, r.body)
 	}
 	// as a run records them: "*" and the names it discovered
-	u, err := m.ups.Get(ctx, admin, "acme", "core")
+	u, err := m.ups.Get(ctx, admin, "core")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,8 +274,10 @@ func TestUpstreamNames(t *testing.T) {
 	if r := m.call(t, "GET", U+"/core/names?prefix=t", ta, ""); r.status != 200 || !strings.Contains(string(r.body), `"names":["tresor"]`) {
 		t.Fatalf("names: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", U+"/core/names", m.toks["channel adm"], ""); r.status != 404 {
-		t.Errorf("a channel administrator reads them: %d", r.status)
+	for _, who := range []string{"channel adm", "tenant admin"} {
+		if r := m.call(t, "GET", U+"/core/names", m.toks[who], ""); r.status != 404 {
+			t.Errorf("%s reads them: %d", who, r.status)
+		}
 	}
 }
 
@@ -250,10 +285,8 @@ func TestUpstreamNames(t *testing.T) {
 // caller holding install, on the flat path; the answer is the same.
 func TestPullThroughOffers(t *testing.T) {
 	m := newMgmt(t)
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "pull", Kind: store.UpstreamCommunity, FollowIn: "prod",
-		Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "*"}}}); err != nil {
-		t.Fatal(err)
-	}
+	m.addUp(t, upstream.Spec{Name: "pull", Kind: store.UpstreamCommunity, Mode: store.ModePullThrough, Platforms: []string{"linux_amd64"},
+		Entries: []store.UpstreamEntry{{Name: "*"}}}, "prod")
 	const flat = "/acme/prod/v2.0.0/linux_amd64/newext.duckdb_extension.gz"
 	for who, want := range map[string]int{"anonymous": 401, "no grants": 404, "install": 404, "channel adm": 404,
 		"server admin": 401} {
@@ -269,41 +302,37 @@ func TestPullThroughOffers(t *testing.T) {
 		}
 	}
 	// a pull-through upstream is not run
-	if r := m.call(t, "POST", "/api/v1/tenants/acme/upstreams/pull/sync", m.toks["tenant admin"], ""); r.status != 409 {
+	sa := m.toks["server admin"]
+	if r := m.call(t, "POST", "/api/v1/upstreams/pull/sync", sa, ""); r.status != 409 {
 		t.Errorf("sync a pull-through upstream: %d", r.status)
 	}
 	// nor is a bundle-mode one (spec 0014)
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "air", Kind: store.UpstreamCommunity, FollowIn: "prod",
-		Mode: store.ModeBundle, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "x"}}}); err != nil {
-		t.Fatal(err)
-	}
+	m.addUp(t, upstream.Spec{Name: "air", Kind: store.UpstreamCommunity, Mode: store.ModeBundle, Platforms: []string{"linux_amd64"},
+		Entries: []store.UpstreamEntry{{Name: "x"}}}, "prod")
 	for _, q := range []string{"", "?dry_run=true"} {
-		if r := m.call(t, "POST", "/api/v1/tenants/acme/upstreams/air/sync"+q, m.toks["tenant admin"], ""); r.status != 409 {
+		if r := m.call(t, "POST", "/api/v1/upstreams/air/sync"+q, sa, ""); r.status != 409 {
 			t.Errorf("sync%s a bundle-mode upstream: %d", q, r.status)
 		}
 	}
-	if r := m.call(t, "POST", "/api/v1/tenants/acme/upstreams/air/credential", m.toks["tenant admin"], `{"credential":"any"}`,
+	if r := m.call(t, "POST", "/api/v1/upstreams/air/credential", sa, `{"credential":"any"}`,
 		"If-Match", "*"); r.status != 400 {
 		t.Errorf("a credential on a bundle-mode upstream: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", "/api/v1/tenants/acme/upstreams", m.toks["tenant admin"], `{"name":"air2","kind":"repository",`+
-		`"prefix":"https://air.example.org/a/b","keys":["sha256:`+strings.Repeat("1", 64)+`"],"channel":"prod","mode":"bundle",`+
+	if r := m.call(t, "POST", "/api/v1/upstreams", sa, `{"name":"air2","kind":"repository",`+
+		`"prefix":"https://air.example.org/a/b","keys":["sha256:`+strings.Repeat("1", 64)+`"],"mode":"bundle",`+
 		`"platforms":["linux_amd64"],"extensions":[{"name":"x"}],"credential":"any"}`); r.status != 400 {
 		t.Errorf("a bundle-mode upstream created with a credential: %d %s", r.status, r.body)
 	}
-	// spec 0053 phase 5b-5: an upstream's name is unique across tenants (409, the coordinator's review:
-	// the text says so), and never shaped as an id (400)
-	add := func(tenant, tok, name string) resp {
-		return m.call(t, "POST", "/api/v1/tenants/"+tenant+"/upstreams", m.toks[tok], `{"name":"`+name+`","kind":"duckdb-community",`+
+	// spec 0053 phase 5b-6: an upstream's name is unique on the server (409, the text says so), and
+	// never shaped as an id (400)
+	add := func(name string) resp {
+		return m.call(t, "POST", "/api/v1/upstreams", sa, `{"name":"`+name+`","kind":"duckdb-community",`+
 			`"mode":"mirror","platforms":["linux_amd64"],"extensions":[{"name":"x"}]}`)
 	}
-	if r := add("other", "other admin", "air"); r.status != 409 || !strings.Contains(string(r.body), "names are unique across tenants") {
-		t.Errorf("another tenant's upstream name: %d %s", r.status, r.body)
+	if r := add("air"); r.status != 409 || !strings.Contains(string(r.body), "an upstream of the name exists on the server") {
+		t.Errorf("an upstream's name taken: %d %s", r.status, r.body)
 	}
-	if r := add("acme", "tenant admin", "air"); r.status != 409 || !strings.Contains(string(r.body), "names are unique across tenants") {
-		t.Errorf("the tenant's own upstream name: %d %s", r.status, r.body)
-	}
-	if r := add("acme", "tenant admin", "0f8b2c4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"); r.status != 400 || !strings.Contains(string(r.body), "shaped as an id") {
+	if r := add("0f8b2c4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f"); r.status != 400 || !strings.Contains(string(r.body), "shaped as an id") {
 		t.Errorf("an id-shaped upstream name: %d %s", r.status, r.body)
 	}
 	// spec 0052: "*" offers a name DuckDB has as any other
@@ -327,7 +356,7 @@ func TestPullThroughOffers(t *testing.T) {
 // settings; an upstream takes one by name.
 func TestUpstreamCredentials(t *testing.T) {
 	m := newMgmt(t)
-	creds, err := credential.New([]config.Credential{{Name: "sub", Tenants: []string{"acme"}, Prefixes: []string{"https://repo.example/acme/"},
+	creds, err := credential.New([]config.Credential{{Name: "sub", Prefixes: []string{"https://repo.example/acme/"},
 		Kind: "token_file", TokenFile: "/run/secrets/token"}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
@@ -340,8 +369,8 @@ func TestUpstreamCredentials(t *testing.T) {
 	if r := m.call(t, "GET", "/api/v1/credentials", m.toks["tenant admin"], ""); r.status != 404 {
 		t.Fatalf("a tenant administrator lists credentials: %d", r.status)
 	}
-	const U = "/api/v1/tenants/acme/upstreams"
-	ta := m.toks["tenant admin"]
+	const U = "/api/v1/upstreams"
+	ta := m.toks["server admin"]
 	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"credential":"sub"}`); r.status != 400 {
 		t.Fatalf("a credential on DuckDB's core: %d %s", r.status, r.body)
 	}
@@ -359,10 +388,9 @@ func TestUpstreamCredentials(t *testing.T) {
 // console sends sha256:… unescaped, since the API refuses escaped paths).
 func TestUpstreamKeyPath(t *testing.T) {
 	m := newMgmt(t)
-	acme, _ := m.st.GetTenant(ctx, "acme")
 	k1, k2 := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/",
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/",
 			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 		if err := tx.InsertUpstream(ctx, &u); err != nil {
 			return err
@@ -376,8 +404,8 @@ func TestUpstreamKeyPath(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	const U = "/api/v1/tenants/acme/upstreams/repo/keys/"
-	ta := m.toks["tenant admin"]
+	const U = "/api/v1/upstreams/repo/keys/"
+	ta := m.toks["server admin"]
 	if r := m.call(t, "DELETE", U+k2, ta, ""); r.status != 204 {
 		t.Fatalf("remove a pinned key: %d %s", r.status, r.body)
 	}
@@ -389,17 +417,16 @@ func TestUpstreamKeyPath(t *testing.T) {
 // Spec 0032: a mirror's fetch mode, an eager entry, and a lazy upstream's not_asked cells.
 func TestUpstreamFetch(t *testing.T) {
 	m := newMgmt(t)
-	acme, _ := m.st.GetTenant(ctx, "acme")
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		u := store.Upstream{TenantID: acme.ID, Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/",
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/",
 			Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t",
 			Platforms: []string{"linux_amd64", "osx_arm64"}, Entries: []store.UpstreamEntry{{Name: "acl"}}}
 		return tx.InsertUpstream(ctx, &u)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	const U = "/api/v1/tenants/acme/upstreams/repo"
-	ta := m.toks["tenant admin"]
+	const U = "/api/v1/upstreams/repo"
+	ta := m.toks["server admin"]
 	if r := m.call(t, "GET", U, ta, "").json(t); r["fetch"] != "eager" {
 		t.Fatalf("fetch defaults to eager: %v", r)
 	}
@@ -412,7 +439,8 @@ func TestUpstreamFetch(t *testing.T) {
 	if r := m.call(t, "POST", U+"/fetch", ta, `{"fetch":"lazy"}`, "If-Match", "*"); r.status != 200 || r.json(t)["fetch"] != "lazy" {
 		t.Fatalf("lazy: %d %s", r.status, r.body)
 	}
-	evs, _ := m.st.ListEvents(ctx, acme.ID, store.EventFilter{Kind: "upstream.change", Limit: 1})
+	// spec 0053 phase 5b-6: the server's event
+	evs, _ := m.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "upstream.change", Limit: 1})
 	if len(evs) != 1 || !strings.Contains(evs[0].Data, `"change":"fetch"`) || !strings.Contains(evs[0].Data, `"value":"lazy"`) {
 		t.Fatalf("upstream.change: %+v", evs)
 	}
@@ -471,7 +499,7 @@ func TestUpstreamFetch(t *testing.T) {
 		t.Fatalf("an installer: %d", r.status)
 	}
 	// added lazy; a pull-through takes no fetch mode and shows none
-	const L = "/api/v1/tenants/acme/upstreams"
+	const L = "/api/v1/upstreams"
 	if r := m.call(t, "POST", L, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],
 		"extensions":[{"name":"json","eager":true}],"fetch":"lazy"}`); r.status != 201 || r.json(t)["fetch"] != "lazy" {
 		t.Fatalf("a lazy mirror: %d %s", r.status, r.body)
@@ -491,10 +519,8 @@ func TestUpstreamFetch(t *testing.T) {
 // callers without the grant ask nothing and get today's answers.
 func TestLazyFirstRequest(t *testing.T) {
 	m := newMgmt(t)
-	if _, err := m.ups.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "prod", FetchMode: store.FetchLazy,
-		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "spatial"}}}); err != nil {
-		t.Fatal(err)
-	}
+	m.addUp(t, upstream.Spec{Name: "core", Kind: store.UpstreamCore, FetchMode: store.FetchLazy,
+		Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "spatial"}}}, "prod")
 	const flat = "/acme/prod/v2.0.0/linux_amd64/spatial.duckdb_extension.gz"
 	m.pulls.coming = true
 	r := m.call(t, "GET", flat, m.toks["install"], "")

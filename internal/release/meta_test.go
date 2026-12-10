@@ -217,7 +217,8 @@ func TestEntryMetaWrites(t *testing.T) {
 // Spec 0036: who reaches an entry's metadata. A tenant's administrators and a server administrator
 // read every source's (spec 0053: no entry is a distributor's) and write, on the tenant's routes, its
 // own source's; an upstream's is the server's to write, on the server's route (phase 5b-6: tenant
-// "", authz.ErrServerOnly on a tenant's); a publisher key the tenant's own source only, by its name
+// "") and, for a server administrator, on a tenant's route too (a tenant's own principal
+// authz.ErrServerOnly); a publisher key the tenant's own source only, by its name
 // (spec 0053 phase 5a-3: tenant:<the tenant's name>; no id form); an entry must exist. Every other
 // refusal is a not-found.
 func TestEntryMetaAccess(t *testing.T) {
@@ -256,7 +257,7 @@ func TestEntryMetaAccess(t *testing.T) {
 		serverOnly("a tenant administrator, an upstream's", write(tenantAdmin, "upstream:theirs", "json"))
 		allowed("a tenant administrator reads it", read(tenantAdmin, "upstream:theirs", "json"))
 		refused("another principal", write(authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/dev", Tenant: "acme"}, "tenant:acme", "acl"))
-		serverOnly("a server administrator, an upstream's, on the tenant's route", write(admin, "upstream:theirs", "json"))
+		allowed("a server administrator, an upstream's, on the tenant's route", write(admin, "upstream:theirs", "json"))
 		serverWrite := func(a authz.Actor, source, name string) error {
 			_, err := rel.SetEntryMeta(ctx, a, "", "", source, name, w)
 			return err

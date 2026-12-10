@@ -418,8 +418,12 @@ func bundleInspect(args []string, stdout io.Writer) (bool, error) {
 	if by == "" {
 		by = "a kista without a public URL"
 	}
-	fmt.Fprintf(stdout, "bundle %s, made %s by %s (%s), for tenant %s\n", m.ID, m.CreatedAt.Format(time.RFC3339),
-		by, m.Exporter.Version, m.Plan.Tenant)
+	for_ := ""
+	if m.Plan.Tenant != "" { // a plan's tenant informs only (spec 0053 phase 5b-6); kista writes none
+		for_ = ", for tenant " + m.Plan.Tenant
+	}
+	fmt.Fprintf(stdout, "bundle %s, made %s by %s (%s)%s\n", m.ID, m.CreatedAt.Format(time.RFC3339),
+		by, m.Exporter.Version, for_)
 	if b.Signed {
 		pinned := ""
 		if plan != nil {

@@ -11,11 +11,9 @@ import (
 // newer than this kista, as a member of its own, not as a text to match.
 func TestOlderThanSourceRecords(t *testing.T) {
 	m := newMgmt(t)
-	const T = "/api/v1/tenants/acme"
-	tom := m.toks["tenant admin"]
-	tn, _ := m.st.GetTenant(ctx, "acme")
-	// an upstream
-	const U = T + "/upstreams"
+	tom := m.toks["server admin"]
+	// an upstream, the server's (spec 0053 phase 5b-6)
+	const U = "/api/v1/upstreams"
 	if r := m.call(t, "POST", U, tom, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 ||
 		r.json(t)["older_than_source"] != nil {
 		t.Fatalf("add an upstream: %d %s", r.status, r.body)
@@ -23,7 +21,7 @@ func TestOlderThanSourceRecords(t *testing.T) {
 	finish := func(result string) map[string]any {
 		t.Helper()
 		if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-			u, err := tx.GetUpstream(ctx, tn.ID, "core")
+			u, err := tx.GetUpstream(ctx, "core")
 			if err != nil {
 				return err
 			}

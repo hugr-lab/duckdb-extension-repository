@@ -8,13 +8,30 @@ import (
 )
 
 // The bundle upload routes (spec 0014 phase 2): a server administrator's; a chunk with its RFC 9530
-// Content-Digest; complete; abort; the import records.
+// Content-Digest; complete; abort; the import records. Spec 0053 phase 5b-6: they are the server's,
+// at /api/v1/bundle-uploads and /api/v1/bundle-imports (filling its bundle-mode upstreams); a tenant's
+// token is answered 404 there, and the old tenant routes are unknown to everyone.
 func TestUploadRoutes(t *testing.T) {
 	m := newMgmt(t)
-	const T = "/api/v1/tenants/acme"
+	const T = "/api/v1"
 	tom, root := m.toks["tenant admin"], m.toks["server admin"]
-	if r := m.call(t, "POST", T+"/bundle-uploads", tom, `{"size":10}`); r.status != 404 {
-		t.Fatalf("a tenant administrator creates an upload: %d", r.status)
+	for _, tok := range []string{tom, m.toks["other admin"]} {
+		if r := m.call(t, "POST", T+"/bundle-uploads", tok, `{"size":10}`); r.status != 404 {
+			t.Fatalf("a tenant administrator creates an upload: %d", r.status)
+		}
+		for _, p := range []string{"/bundle-uploads", "/bundle-imports"} {
+			if r := m.call(t, "GET", T+p, tok, ""); r.status != 404 {
+				t.Fatalf("a tenant administrator reads %s: %d", p, r.status)
+			}
+		}
+	}
+	for _, tok := range []string{tom, root} {
+		for _, c := range [][3]string{{"POST", "/bundle-uploads", `{"size":10}`}, {"GET", "/bundle-uploads", ""}, {"GET", "/bundle-imports", ""},
+			{"GET", "/bundle-imports/nope", ""}} {
+			if r := m.call(t, c[0], "/api/v1/tenants/acme"+c[1], tok, c[2]); r.status != 404 {
+				t.Errorf("the old tenant route %s %s: %d %s", c[0], c[1], r.status, r.body)
+			}
+		}
 	}
 	r := m.call(t, "POST", T+"/bundle-uploads", root, `{"size":10}`)
 	if r.status != 201 || r.json(t)["chunks"] != float64(1) || r.json(t)["state"] != "uploading" {

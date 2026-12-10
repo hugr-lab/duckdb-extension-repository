@@ -168,7 +168,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 		TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
 	events := &writer.Writer{Store: en.st, Log: slog.New(slog.DiscardHandler)}
 	att := &attachment.Service{Store: en.st, Blob: en.blob, Authz: grants}
-	creds, err := credential.New([]config.Credential{{Name: "src", Tenants: []string{"acme"}, Prefixes: []string{"https://source.example/"},
+	creds, err := credential.New([]config.Credential{{Name: "src", Prefixes: []string{"https://source.example/"},
 		Kind: "token_file", TokenFile: "/nonexistent"}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
@@ -742,7 +742,7 @@ func TestDistributorLayerRemoved(t *testing.T) {
 	sa, ta := m.toks["server admin"], m.toks["tenant admin"]
 	const T = "/api/v1/tenants/acme"
 	m.addKey(t, ta, "acme") // spec 0053 phase 5a-3: a key of the tenant (publishers are gone)
-	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"]}`); r.status != 201 {
+	if r := m.call(t, "POST", "/api/v1/upstreams", sa, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}
 	for _, c := range [][3]string{
@@ -754,8 +754,8 @@ func TestDistributorLayerRemoved(t *testing.T) {
 		{"POST", T + "/publishers/ci/license-keys", ""},
 		{"DELETE", T + "/publishers/ci/license-keys", ""},
 		{"PUT", T + "/publishers/ci/distributor", `{"distributor":"enterest"}`},
-		{"GET", T + "/upstreams/core/usage", ""},
-		{"POST", T + "/upstreams/core/usage", `{"usage":"off"}`},
+		{"GET", "/api/v1/upstreams/core/usage", ""},
+		{"POST", "/api/v1/upstreams/core/usage", `{"usage":"off"}`},
 	} {
 		for _, who := range []string{"server admin", "tenant admin"} {
 			if r := m.call(t, c[0], c[1], m.toks[who], c[2], "If-Match", "*"); r.status != 404 {
@@ -772,7 +772,7 @@ func TestDistributorLayerRemoved(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ path, tok string }{
-		{"/api/v1/whoami", sa}, {T, sa}, {T, ta}, {T + "/publisher-keys", ta}, {T + "/upstreams/core", ta}, {"/api/v1/credentials", sa},
+		{"/api/v1/whoami", sa}, {T, sa}, {T, ta}, {T + "/publisher-keys", ta}, {"/api/v1/upstreams/core", sa}, {"/api/v1/credentials", sa},
 	} {
 		r := m.call(t, "GET", c.path, c.tok, "")
 		for _, member := range []string{"license_manager", "distribution_admin", "holder_id", "distributor", "license_keys", "effective_hold",
@@ -827,8 +827,8 @@ func TestFeedsRemoved(t *testing.T) {
 		}
 	}
 	for path, body := range map[string]string{
-		T + "/grants":         `{"principal":"subject:corp|feeder","verbs":["feed"],"channel":"prod"}`,
-		T + "/bundle-uploads": `{"size":10,"sha256":"` + strings.Repeat("a", 64) + `","feeds":["air"]}`,
+		T + "/grants":            `{"principal":"subject:corp|feeder","verbs":["feed"],"channel":"prod"}`,
+		"/api/v1/bundle-uploads": `{"size":10,"sha256":"` + strings.Repeat("a", 64) + `","feeds":["air"]}`,
 	} {
 		if r := m.call(t, "POST", path, sa, body); r.status != 400 {
 			t.Errorf("POST %s %s: %d %s", path, body, r.status, r.body)

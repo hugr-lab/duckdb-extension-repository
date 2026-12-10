@@ -23,18 +23,18 @@ func (m *mgmt) tenantID(t *testing.T) string {
 	return tn.ID
 }
 
-// repoUpstream inserts a repository upstream of acme, its row alone (a licence entry's source that
-// tests may remove as a raw row).
+// repoUpstream inserts a repository upstream, the server's (spec 0053 phase 5b-6), its row alone (a
+// licence entry's source that tests may remove as a raw row).
 func (m *mgmt) repoUpstream(t *testing.T, name string) string {
 	t.Helper()
 	id := store.NewID()
-	if err := store.ExecRaw(ctx, m.st, "INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, "+
-		"request_dry_run, created_at, created_by) VALUES (?, ?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
-		id, m.tenantID(t), name, false, store.TimeArg(m.st, time.Now())); err != nil {
+	if err := store.ExecRaw(ctx, m.st, "INSERT INTO upstreams (id, name, kind, mode, visibility, state, version, "+
+		"request_dry_run, created_at, created_by) VALUES (?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')",
+		id, name, false, store.TimeArg(m.st, time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	// spec 0053 phase 5a-4: its source's row
-	if err := store.ExecRaw(ctx, m.st, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", id, name, m.tenantID(t)); err != nil {
+	if err := store.ExecRaw(ctx, m.st, "INSERT INTO sources (id, kind, name) VALUES (?, 'upstream', ?)", id, name); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -67,10 +67,11 @@ func TestLicenseRoutes(t *testing.T) {
 			t.Fatalf("an import into an entry with no key, %s: %d %s", entry, r.status, r.body)
 		}
 	}
-	// the interim until 5b-6 (the coordinator's review): another tenant's upstream is no entry of a licence
+	// spec 0053 phase 5b-6: an upstream is the server's, any tenant's entry (5b-5's interim gone): the
+	// other tenant's import is verified as acme's, against the entry's live keys
 	if r := m.call(t, "POST", "/api/v1/tenants/other/licenses?source=upstream:other", m.toks["other admin"], pro); r.status != 400 ||
-		!strings.Contains(string(r.body), "another tenant's upstream") {
-		t.Fatalf("an import into another tenant's upstream: %d %s", r.status, r.body)
+		!strings.Contains(string(r.body), "kid_untrusted") || strings.Contains(string(r.body), "another tenant's upstream") {
+		t.Fatalf("an import into an upstream by another tenant: %d %s", r.status, r.body)
 	}
 	for _, bad := range []string{"tenant", "tenant:nope", "publisher:nope", "upstream-id:", "tenant-id:" + m.tenantID(t), "nonsense"} {
 		if r := m.call(t, "POST", T+"?source="+bad, tom, pro); r.status != 400 || !strings.Contains(string(r.body), "?source=") {
@@ -117,7 +118,7 @@ func TestLicenseRoutes(t *testing.T) {
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
 		b := store.Build{Source: store.UpstreamSource(twin), Name: "tresor", PackageVersion: "9.0", Platform: "linux_amd64",
 			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("9", 64), Origin: store.OriginUpstream, CreatedBy: "os:1:t", Checked: true}
-		if err := tx.FindOrInsertBuild(ctx, m.tenantID(t), &b); err != nil {
+		if err := tx.FindOrInsertBuild(ctx, "", &b); err != nil { // an upstream's intake names no tenant
 			return err
 		}
 		pemKey, err := extfile.MarshalPublicKeyPEM(&m.licKey.PublicKey)

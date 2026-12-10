@@ -221,17 +221,20 @@ func builtOn(t *testing.T, version, duckdb string, exports ...string) []byte {
 // Spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream
 // (tenants.CreatePassthrough's route): its one follow is the upstream's, auto; the checks of the
 // upstream refuse a private one, another kind, an unknown one; upstream is a passthrough channel's.
-// Its upstream removed (review), it follows a fit one again, with the same checks.
+// Its upstream removed (review), it follows a fit one again, with the same checks. Spec 0053 phase
+// 5b-6: the upstreams are the server's; a server administrator's change that leaves the followed
+// upstream unfit proceeds (P25), the follow staying, its tenant told (follow.unfit, then follow.fit).
 func TestPassthroughRoute(t *testing.T) {
 	m := newMgmt(t)
-	ta := m.toks["tenant admin"]
+	ta, sa := m.toks["tenant admin"], m.toks["server admin"]
 	const T = "/api/v1/tenants/acme"
+	const U = "/api/v1/upstreams"
 	for _, u := range []string{
 		`{"name":"core","kind":"duckdb-core","visibility":"public","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`,
 		`{"name":"shy","kind":"duckdb-core","visibility":"private","platforms":["linux_amd64"],"extensions":[{"name":"icu"}]}`,
 		`{"name":"comm","kind":"duckdb-community","visibility":"public","platforms":["linux_amd64"],"extensions":[{"name":"h3"}]}`,
 	} {
-		if r := m.call(t, "POST", T+"/upstreams", ta, u); r.status != 201 {
+		if r := m.call(t, "POST", U, sa, u); r.status != 201 {
 			t.Fatalf("an upstream: %d %s", r.status, r.body)
 		}
 	}
@@ -271,13 +274,13 @@ func TestPassthroughRoute(t *testing.T) {
 		t.Fatalf("a passthrough channel's follow removed: %d %s", r.status, r.body)
 	}
 	// its upstream removed, it follows none; it may follow a fit upstream again, auto, then it is fixed
-	if r := m.call(t, "DELETE", T+"/upstreams/core", ta, "", "If-Match", "*"); r.status != 204 {
+	if r := m.call(t, "DELETE", U+"/core", sa, "", "If-Match", "*"); r.status != 204 {
 		t.Fatalf("core removed: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "GET", T+"/channels/autoload/follows", ta, ""); r.status != 200 || json.Unmarshal(r.body, &list) != nil || len(list.Follows) != 0 {
 		t.Fatalf("no follow left: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core2","kind":"duckdb-core","visibility":"public",`+
+	if r := m.call(t, "POST", U, sa, `{"name":"core2","kind":"duckdb-core","visibility":"public",`+
 		`"platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("core2: %d %s", r.status, r.body)
 	}
@@ -303,14 +306,44 @@ func TestPassthroughRoute(t *testing.T) {
 	if r := m.call(t, "PUT", T+"/channels/autoload/follows/upstream:core2", ta, ""); r.status != 400 {
 		t.Fatalf("its follow set again: %d %s", r.status, r.body)
 	}
+	// P25: the server administrator makes core2 private, then lazy: both proceed, the follow stays,
+	// the channel's tenant is told once it stops fitting and once it fits again
+	if r := m.call(t, "POST", U+"/core2/private", sa, "", "If-Match", "*"); r.status != 200 || r.json(t)["visibility"] != "private" {
+		t.Fatalf("a passthrough channel's upstream made private: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", U+"/core2/fetch", sa, `{"fetch":"lazy"}`, "If-Match", "*"); r.status != 200 || r.json(t)["fetch"] != "lazy" {
+		t.Fatalf("a passthrough channel's upstream made lazy: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "GET", T+"/channels/autoload/follows", ta, ""); r.status != 200 || json.Unmarshal(r.body, &list) != nil ||
+		len(list.Follows) != 1 || list.Follows[0].Source != "upstream:core2" {
+		t.Fatalf("the follow kept: %d %s", r.status, r.body)
+	}
+	for _, c := range [][2]string{{"/core2/fetch", `{"fetch":"eager"}`}, {"/core2/public", ""}} {
+		if r := m.call(t, "POST", U+c[0], sa, c[1], "If-Match", "*"); r.status != 200 {
+			t.Fatalf("POST %s: %d %s", c[0], r.status, r.body)
+		}
+	}
+	evs := func(kind string) []store.Event {
+		t.Helper()
+		es, err := m.st.ListEvents(ctx, m.tenantID(t), store.EventFilter{Kind: kind, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return es
+	}
+	if unfit, fit := evs("follow.unfit"), evs("follow.fit"); len(unfit) != 1 || len(fit) != 1 ||
+		!strings.Contains(unfit[0].Data, `"source":"upstream:core2"`) || !strings.Contains(unfit[0].Data, "serves nothing") ||
+		unfit[0].Subject != "channel:autoload" || !strings.Contains(fit[0].Data, `"source":"upstream:core2"`) {
+		t.Fatalf("follow.unfit %+v, follow.fit %+v", unfit, fit)
+	}
 }
 
 // Spec 0053 phase 4c: the cells filter takes the outcomes a cell records (and not_asked); one no
 // cell records any more is refused, naming them.
 func TestCellsOutcomeFilter(t *testing.T) {
 	m := newMgmt(t)
-	ta := m.toks["tenant admin"]
-	const U = "/api/v1/tenants/acme/upstreams"
+	ta := m.toks["server admin"]
+	const U = "/api/v1/upstreams"
 	if r := m.call(t, "POST", U, ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"json"}]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}

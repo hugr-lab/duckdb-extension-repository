@@ -64,7 +64,7 @@ func (listedHosts) HostAllowed(raw string) error {
 // m.keySvc.Client).
 func withCredentials(idp *checkIDP, now func() time.Time) func(*api.Options) {
 	return func(o *api.Options) {
-		reg, err := credential.New([]config.Credential{{Name: "src", Tenants: []string{"acme"}, Prefixes: []string{"https://source.example/"},
+		reg, err := credential.New([]config.Credential{{Name: "src", Prefixes: []string{"https://source.example/"},
 			Kind: "token_file", TokenFile: "/run/secrets/token"}}, credential.Deps{})
 		if err != nil {
 			panic(err)
@@ -224,7 +224,8 @@ func TestCredentialRoutes(t *testing.T) {
 			t.Errorf("the list's %d: %v", i, e)
 		}
 	}
-	if src := cs[2].(map[string]any); src["kind"] != "token_file" || src["etag"] != nil || len(src["tenants"].([]any)) != 1 ||
+	// spec 0053 phase 5b-6: a file entry names no tenants
+	if src := cs[2].(map[string]any); src["kind"] != "token_file" || src["etag"] != nil || src["tenants"] != nil || len(src["prefixes"].([]any)) != 1 ||
 		strings.Contains(string(call(200, "GET", C, root, "").body), "/run/secrets") {
 		t.Errorf("the file's entry: %v", src)
 	}
@@ -320,11 +321,10 @@ func TestCredentialRoutes(t *testing.T) {
 	}
 	call(404, "GET", C+"/rogue", root, "")
 
-	// upstreams name the row: read back as used_by, and the removal is refused naming them
-	acme, _ := m.st.GetTenant(ctx, "acme")
-	other, _ := m.st.GetTenant(ctx, "other")
+	// upstreams name the row: read back as used_by (spec 0053 phase 5b-6: the server's upstreams, by
+	// name), and the removal is refused naming them
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
-		for _, u := range []store.Upstream{{TenantID: acme.ID, Name: "quiet"}, {TenantID: acme.ID, Name: "mirror"}, {TenantID: other.ID, Name: "theirs"}} {
+		for _, u := range []store.Upstream{{Name: "quiet"}, {Name: "mirror"}, {Name: "theirs"}} {
 			u.Kind, u.Prefix, u.Mode, u.Visibility, u.State, u.CreatedBy, u.Credential = store.UpstreamRepo, "https://source.example/acme/"+u.Name,
 				store.ModeMirror, store.Private, store.UpstreamActive, "os:1:t", "enterest"
 			if err := tx.InsertUpstream(ctx, &u); err != nil {
@@ -336,14 +336,14 @@ func TestCredentialRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if used, _ := json.Marshal(call(200, "GET", one, root, "").json(t)["used_by"]); string(used) !=
-		`[{"tenant":"acme","upstream":"mirror"},{"tenant":"acme","upstream":"quiet"},{"tenant":"other","upstream":"theirs"}]` {
+		`[{"upstream":"mirror"},{"upstream":"quiet"},{"upstream":"theirs"}]` {
 		t.Fatalf("used_by: %s", used)
 	}
 	if listed, _ := json.Marshal(call(200, "GET", C, root, "").json(t)["credentials"].([]any)[0].(map[string]any)["used_by"]); !strings.Contains(string(listed), "theirs") {
 		t.Fatalf("the list's used_by: %s", listed)
 	}
 	call(428, "DELETE", one, root, "")
-	if r := call(409, "DELETE", one, root, "", "If-Match", "*"); !strings.Contains(string(r.body), "the upstreams acme/mirror, acme/quiet, other/theirs name the credential") {
+	if r := call(409, "DELETE", one, root, "", "If-Match", "*"); !strings.Contains(string(r.body), "the upstreams mirror, quiet, theirs name the credential") {
 		t.Fatalf("a removal while in use: %s", r.body)
 	}
 
@@ -417,54 +417,58 @@ func TestCredentialRoutes(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5b-4, the interim until 5b-6 (P20): a tenant administrator's upstream names a file
-// entry its tenants allow, and a credential row only on a server administrator's request; to the
-// tenant's administrator a row is "not one this upstream may use", the answer for an unknown name.
+// Spec 0053 phase 5b-6: an upstream is the server's, so a credential row is named by a server
+// administrator's upstream write, an add or a change, as a file entry is (the interim of 5b-4, P20,
+// is gone: no tenant names one); the tenant's routes are 404 whoever asks, and a row an upstream names
+// is not removed.
 func TestCredentialRowNamedByServer(t *testing.T) {
 	idp := &checkIDP{status: 200, body: `{"access_token":"tok","expires_in":600}`}
 	m := newMgmt(t, withCredentials(idp, nil))
 	m.clientKey(t, "client.pem")
 	tom, root := m.toks["tenant admin"], m.toks["server admin"]
-	const U = "/api/v1/tenants/acme/upstreams"
+	const U = "/api/v1/upstreams"
 	if r := m.call(t, "POST", "/api/v1/credentials", root,
 		`{"name":"enterest","token_url":"https://idp.example/oauth2/token","client_id":"c","prefix":"https://source.example/acme"}`); r.status != 201 {
 		t.Fatalf("the row: %d %s", r.status, r.body)
 	}
-	acme, _ := m.st.GetTenant(ctx, "acme")
-	u := store.Upstream{TenantID: acme.ID, Name: "mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/mirror",
+	u := store.Upstream{Name: "mirror", Kind: store.UpstreamRepo, Prefix: "https://source.example/acme/mirror",
 		Mode: store.ModeMirror, Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) }); err != nil {
 		t.Fatal(err)
 	}
-	set := func(tok, cred string) resp {
+	set := func(path, tok, cred string) resp {
 		t.Helper()
-		return m.call(t, "POST", U+"/mirror/credential", tok, `{"credential":"`+cred+`"}`, "If-Match", "*")
+		return m.call(t, "POST", path+"/mirror/credential", tok, `{"credential":"`+cred+`"}`, "If-Match", "*")
 	}
-	// the tenant's administrator: a row and an unknown name answer alike
-	for _, cred := range []string{"enterest", "nosuch"} {
-		if r := set(tom, cred); r.status != 400 || !strings.Contains(string(r.body), "credential "+cred+" is not one this upstream may use") {
-			t.Fatalf("a tenant administrator names %s: %d %s", cred, r.status, r.body)
-		}
+	// a tenant's administrator reaches no upstream: the server's routes refuse it, its tenant's are gone
+	if r := set(U, tom, "enterest"); r.status != 404 {
+		t.Fatalf("a tenant administrator names a row: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", U, tom, `{"name":"new","kind":"repository","prefix":"https://source.example/acme/new","keys":["sha256:`+
+	if r := set("/api/v1/tenants/acme/upstreams", tom, "enterest"); r.status != 404 {
+		t.Fatalf("the tenant's route: %d %s", r.status, r.body)
+	}
+	// a server administrator names the row and the file's entry; an unknown name is not one it may use
+	if r := set(U, root, "nosuch"); r.status != 400 || !strings.Contains(string(r.body), "credential nosuch is not one this upstream may use") {
+		t.Fatalf("an unknown name: %d %s", r.status, r.body)
+	}
+	if r := set(U, root, "src"); r.status != 200 || r.json(t)["credential"] != "src" {
+		t.Fatalf("the file's entry: %d %s", r.status, r.body)
+	}
+	if r := set(U, root, "enterest"); r.status != 200 || r.json(t)["credential"] != "enterest" {
+		t.Fatalf("the row: %d %s", r.status, r.body)
+	}
+	// an add naming the row passes the credential's check (its source is not reachable here: refused
+	// at its .well-known read)
+	if r := m.call(t, "POST", U, root, `{"name":"new","kind":"repository","prefix":"https://source.example/acme/new","keys":["sha256:`+
 		strings.Repeat("a", 64)+`"],"platforms":["linux_amd64"],"credential":"enterest"}`); r.status != 400 ||
-		!strings.Contains(string(r.body), "credential enterest is not one this upstream may use") {
-		t.Fatalf("a tenant administrator adds an upstream naming a row: %d %s", r.status, r.body)
-	}
-	// a file entry its tenants allow, as before
-	if r := set(tom, "src"); r.status != 200 {
-		t.Fatalf("a tenant administrator names the file's entry: %d %s", r.status, r.body)
-	}
-	// a server administrator names the row
-	if r := set(root, "enterest"); r.status != 200 || r.json(t)["credential"] != "enterest" {
-		t.Fatalf("a server administrator names the row: %d %s", r.status, r.body)
+		strings.Contains(string(r.body), "not one this upstream may use") {
+		t.Fatalf("an upstream added naming the row: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "DELETE", "/api/v1/credentials/enterest", root, "", "If-Match", "*"); r.status != 409 {
 		t.Fatalf("a row an upstream names removed: %d %s", r.status, r.body)
 	}
-	// clearing is anyone's who changes the upstream
-	if r := set(tom, ""); r.status != 200 {
-		t.Fatalf("a tenant administrator clears it: %d %s", r.status, r.body)
+	if r := set(U, root, ""); r.status != 200 {
+		t.Fatalf("cleared: %d %s", r.status, r.body)
 	}
 }
 

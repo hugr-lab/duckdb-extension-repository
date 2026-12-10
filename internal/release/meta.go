@@ -254,7 +254,9 @@ type metaTarget struct {
 // key, by a signed request, its tenant's own
 // source only (tenant:<the tenant's name>; phase 5a-3). On the server's route (tenant "": PUT
 // /api/v1/catalogue/{source}/extensions/{ext}/meta, phase 5b-6) a server administrator writes any
-// source's, an upstream's above all. The entry must exist: a build of the name and type from the
+// source's, an upstream's above all; on a tenant's route a server administrator's (or the OS's) write
+// of a source not the tenant's own is the server's write too, as a document's is (phase 5b-2), so the
+// CLI's catalogue meta writes an upstream's. The entry must exist: a build of the name and type from the
 // source. Every other refusal is authz.ErrDenied or store.ErrNotFound, both the same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {
@@ -307,6 +309,11 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 	}
 	if tenant == "" { // the server's: it writes any source's, named as its routes name it
 		x.own = true
+		x.label, err = s.Store.ServerLabel(ctx, x.src)
+		return x, err
+	}
+	if write && serverActor(a) && store.SourceTenant(x.src) != x.t.ID {
+		x.t, x.own = store.Tenant{}, true // the server's write (commitMeta: its locks and events)
 		x.label, err = s.Store.ServerLabel(ctx, x.src)
 		return x, err
 	}

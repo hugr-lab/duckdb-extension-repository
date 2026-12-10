@@ -17,13 +17,15 @@ func TestHoldRoutes(t *testing.T) {
 	m := newMgmt(t)
 	ta, carl := m.toks["tenant admin"], m.toks["channel adm"]
 	const T = "/api/v1/tenants/acme"
-	if r := m.call(t, "POST", T+"/upstreams", ta, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.status != 201 {
+	sa := m.toks["server admin"]
+	const U = "/api/v1/upstreams" // spec 0053 phase 5b-6: the server's
+	if r := m.call(t, "POST", U, sa, `{"name":"core","kind":"duckdb-core","platforms":["linux_amd64"],"extensions":[{"name":"tresor"}]}`); r.status != 201 {
 		t.Fatalf("an upstream: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "PUT", T+"/upstreams/core/hold", ta, `{"hold":"1h"}`); r.status != 404 {
+	if r := m.call(t, "PUT", U+"/core/hold", sa, `{"hold":"1h"}`); r.status != 404 {
 		t.Fatalf("an upstream's hold: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "GET", T+"/upstreams/core", ta, ""); r.status != 200 || strings.Contains(string(r.body), `"hold"`) {
+	if r := m.call(t, "GET", U+"/core", sa, ""); r.status != 200 || strings.Contains(string(r.body), `"hold"`) {
 		t.Fatalf("the upstream: %d %s", r.status, r.body)
 	}
 	// a channel's hold, its administrators'
