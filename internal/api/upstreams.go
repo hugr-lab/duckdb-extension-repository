@@ -403,7 +403,7 @@ func (h *Handler) listCells(w http.ResponseWriter, r *http.Request, c caller, p 
 	}
 	var key [3]string
 	if after != "" {
-		parts := strings.Split(after, "\x00")
+		parts := strings.Split(after, "\n")
 		if len(parts) != 3 {
 			problem(w, http.StatusBadRequest, typeInvalid, "the cursor is not one this server returned")
 			return
@@ -420,7 +420,7 @@ func (h *Handler) listCells(w http.ResponseWriter, r *http.Request, c caller, p 
 	if len(cells) > limit {
 		cells = cells[:limit]
 		l := cells[len(cells)-1]
-		next = base64.RawURLEncoding.EncodeToString([]byte(l.DuckDBVersion + "\x00" + l.Platform + "\x00" + l.Name))
+		next = base64.RawURLEncoding.EncodeToString([]byte(l.DuckDBVersion + "\n" + l.Platform + "\n" + l.Name))
 	}
 	out := []cellJSON{}
 	for _, x := range cells {
@@ -428,6 +428,40 @@ func (h *Handler) listCells(w http.ResponseWriter, r *http.Request, c caller, p 
 			Detail: x.Detail, BodyHash: x.BodyHash, FetchedAt: timeOf(x.FetchedAt)})
 	}
 	reply(w, r, http.StatusOK, list("cells", out, next), "", noStore)
+}
+
+type upstreamChannelJSON struct {
+	Tenant   string `json:"tenant"`
+	Channel  string `json:"channel"`
+	Follow   string `json:"follow,omitempty"` // auto | manual; absent when the channel does not follow it
+	Rules    int64  `json:"rules"`            // the channel's rules naming the upstream, auto or manual
+	Releases int64  `json:"releases"`         // the channel's releases of it, any state
+}
+
+// upstreamChannels answers GET upstreams/{name}/channels?cursor=&limit= (spec 0053 phase 5c-2, P35):
+// the channels of any tenant that take the upstream (a follow, a rule naming it, a release of it), by
+// channel id; {name} a live upstream's name or upstream-id:<id> (a removed one's too).
+func (h *Handler) upstreamChannels(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	limit, after, ok := page(w, r)
+	if !ok {
+		return
+	}
+	a, _ := c.actor()
+	chs, err := h.o.Upstreams.Channels(r.Context(), a, p["name"], after, limit+1)
+	if err != nil {
+		h.upstreamErr(w, err)
+		return
+	}
+	next := ""
+	if len(chs) > limit {
+		chs = chs[:limit]
+		next = base64.RawURLEncoding.EncodeToString([]byte(chs[len(chs)-1].ChannelID))
+	}
+	out := make([]upstreamChannelJSON, 0, len(chs))
+	for _, ch := range chs {
+		out = append(out, upstreamChannelJSON{Tenant: ch.Tenant, Channel: ch.Channel, Follow: ch.Follow, Rules: ch.Rules, Releases: ch.Releases})
+	}
+	reply(w, r, http.StatusOK, list("channels", out, next), "", noStore)
 }
 
 // setCredential answers POST …/upstreams/{name}/credential {"credential": name or ""} (If-Match).

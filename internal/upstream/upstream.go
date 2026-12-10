@@ -874,6 +874,29 @@ func (s *Service) Cells(ctx context.Context, a authz.Actor, name, outcome string
 	return out, err
 }
 
+// Channels lists the channels of any tenant that take an upstream (spec 0053 phase 5c-2, P35): those
+// that follow it, have a rule naming it or hold a release of it, a deleting tenant's left out, each
+// with its follow's mode and its counts of rules and releases; by channel id after after, at most
+// limit. name is a live upstream's name or upstream-id:<id>, a removed upstream's too (its rules and
+// releases outlive it; its follows went with it).
+func (s *Service) Channels(ctx context.Context, a authz.Actor, name, after string, limit int) ([]store.UpstreamChannel, error) {
+	if err := s.server(ctx, a); err != nil {
+		return nil, err
+	}
+	label := name
+	if !strings.HasPrefix(name, store.SourceUpstreamIDPrefix) {
+		label = store.SourceUpstreamPrefix + name
+	}
+	src, err := s.Store.ResolveAnySource(ctx, label)
+	switch {
+	case errors.Is(err, store.ErrNoSource):
+		return nil, fmt.Errorf("%w: upstream %s", store.ErrNotFound, name)
+	case err != nil:
+		return nil, err
+	}
+	return s.Store.UpstreamChannels(ctx, src, after, limit)
+}
+
 // NotAsked is the cells API's outcome for a lazy upstream's cells offered but not fetched yet
 // (spec 0032).
 const NotAsked = notAsked

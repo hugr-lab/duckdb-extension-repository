@@ -71,3 +71,21 @@ func TestTenantLimitProblem(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5c-2 (the coordinator's review): a statistics read past its row bound is
+// too-many-rows (400), the bound written with thousands separators.
+func TestTooManyRows(t *testing.T) {
+	for n, want := range map[int]string{3: "3", 999: "999", 1000: "1,000", 100000: "100,000", 1234567: "1,234,567"} {
+		if got := thousands(n); got != want {
+			t.Errorf("thousands(%d) = %q, want %q", n, got, want)
+		}
+	}
+	h := &Handler{statsRows: maxStatsRows}
+	rec := httptest.NewRecorder()
+	h.tooManyRows(rec, "narrow the range")
+	var p struct{ Type, Title, Detail string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || rec.Code != http.StatusBadRequest || p.Type != "urn:kista:problem:too-many-rows" ||
+		p.Title != "Too Many Rows" || p.Detail != "more than 100,000 rows: narrow the range" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

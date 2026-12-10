@@ -1152,10 +1152,51 @@ func (t *Tx) TenantChannelIDs(ctx context.Context, tenantID string) ([]string, e
 // phase 5b-6: an upstream's change renews their snapshots): those that follow it, have a rule naming
 // it, or hold a release of it; a deleting tenant's left out. By id.
 func (t *Tx) ChannelsTaking(ctx context.Context, source string) ([]string, error) {
-	return t.strings(ctx, `SELECT c.id FROM channels c JOIN tenants tn ON tn.id = c.tenant_id WHERE tn.deleting_at IS NULL AND (
- EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?)
+	return t.strings(ctx, `SELECT c.id FROM channels c JOIN tenants tn ON tn.id = c.tenant_id WHERE tn.deleting_at IS NULL AND `+
+		takingSource+` ORDER BY c.id`, source, source, source)
+}
+
+// takingSource is the condition that a channel c takes a source (three arguments, the source each
+// time): it follows it, has a rule naming it, or holds a release of it.
+const takingSource = `(EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?)
  OR EXISTS (SELECT 1 FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.source = ?)
- OR EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = c.id AND r.source = ?)) ORDER BY c.id`, source, source, source)
+ OR EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = c.id AND r.source = ?))`
+
+// UpstreamChannel is a channel that takes an upstream (UpstreamChannels): its tenant's and its own
+// name, its follow's mode (RuleAuto or RuleManual; "" when it does not follow the upstream), and its
+// counts of the rules naming the upstream that are its own (RuleAuto or RuleManual; a follow's, mode
+// RuleFollow, only once the channel no longer follows the source: RemoveFollow keeps them, acting as
+// manual) and of its releases of it (any state).
+type UpstreamChannel struct {
+	ChannelID, Tenant, Channel string
+	Follow                     string
+	Rules, Releases            int64
+}
+
+// UpstreamChannels lists the channels of any tenant that take an upstream's source (spec 0053 phase
+// 5c-2, P35: ChannelsTaking's three clauses, with names and counts), a deleting tenant's left out:
+// by channel id, after the id after ("" for the first), at most limit. A removed upstream's source
+// has rules and releases still, no follow (its removal dropped them).
+func (s *Store) UpstreamChannels(ctx context.Context, source, after string, limit int) ([]UpstreamChannel, error) {
+	var out []UpstreamChannel
+	err := s.eachRow(ctx, `SELECT c.id, tn.name, c.name,
+ (SELECT f.mode FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?),
+ (SELECT COUNT(*) FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.source = ? AND (cs.mode <> ?
+  OR NOT EXISTS (SELECT 1 FROM channel_follows f2 WHERE f2.channel_id = c.id AND f2.source = cs.source))),
+ (SELECT COUNT(*) FROM releases r WHERE r.channel_id = c.id AND r.source = ?)
+ FROM channels c JOIN tenants tn ON tn.id = c.tenant_id WHERE tn.deleting_at IS NULL AND c.id > ? AND `+takingSource+
+		` ORDER BY c.id`+s.limit(limit), []any{source, source, RuleFollow, source, after, source, source, source},
+		func(sc func(...any) error) error {
+			var c UpstreamChannel
+			var mode sql.NullString
+			if err := sc(&c.ChannelID, &c.Tenant, &c.Channel, &mode, &c.Rules, &c.Releases); err != nil {
+				return err
+			}
+			c.Follow = mode.String
+			out = append(out, c)
+			return nil
+		})
+	return out, err
 }
 
 // PullThrough is what serving needs about an upstream a channel takes names from, to offer a miss to

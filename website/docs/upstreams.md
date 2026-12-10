@@ -247,6 +247,7 @@ Every route is a server administrator's, and no command names a tenant.
 | `GET, POST /{name}/keys`; `DELETE /{name}/keys/{fingerprint}` | `upstream key add\|remove <name> <fingerprint>` |
 | `POST /{name}/sync[?dry_run=true]` | `upstream sync <name> [-dry-run]` |
 | `GET /{name}/cells[?outcome=…]` | `upstream cells <name> [-outcome <outcome>]` |
+| `GET /{name}/channels[?cursor=&limit=]` | `upstream channels <name>` ([Who takes an upstream](#who-takes-an-upstream)) |
 | `POST /{name}/credential {"credential": name or ""}` (`If-Match`) | `upstream credential <name> <credential>\|-` |
 | `POST /{name}/duckdb-versions {"duckdb_versions": [...]}` (`If-Match`; `[]` for the server's) | `upstream duckdb-versions <name> <v,...>\|-` ([What is fetched](#what-is-fetched)) |
 | `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
@@ -267,7 +268,8 @@ An upstream's entry's **metadata** (summary, icon, links) is a server administra
 ([The catalogue](catalogue.md)); a tenant's write of it is `403` (`forbidden`).
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
-yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
+yank them if you want them gone; [who still holds them](#who-takes-an-upstream):
+`upstream channels upstream-id:<id>`); the channels that follow it stop following it (`follow.clear`);
 and it removes its cells and the licence keys it brought. The licences of its entry stay, bound to
 its id (spec 0053: removing a source keeps its licences): a tenant's import, under the entry's id
 form, and the [server rows](licensing.md#server-rows) its relay or a bundle wrote, served nowhere,
@@ -288,6 +290,29 @@ keep one out, a channel's `manual` rule, a yank, or a block.
 
 **Visibility** applies to the releases its builds are placed as from now on. Existing releases keep
 theirs; change them per release (see [Publishing](publishing.md#changing-a-release)).
+
+### Who takes an upstream
+
+`GET /api/v1/upstreams/{name}/channels` (`kista admin upstream channels <name>`) lists the channels
+of any tenant that take the upstream, by channel id, paged: each with its tenant, whether it
+follows the upstream and in which mode (`follow`: `auto` or `manual`; absent, and `-` in the table,
+without a follow), the number of its rules naming the upstream that are its own (`rules`: `auto`
+or `manual`; the rules a follow wrote for the names it takes count once the channel no longer
+follows the upstream, as they then act as `manual`) and of its releases of
+it, of any state (`releases`). A channel is listed when it follows the upstream, has a rule naming
+it (a follow's too) or holds a release of it; a channel of a tenant whose deletion has started is
+not. These are the channels whose snapshots an upstream's
+change renews. `{name}` is the upstream's name, or `upstream-id:<id>`; a removed upstream is read by
+its id only, its rules and releases listed (they outlive it), no follow (its removal ended them).
+The route takes no `?type=` (`400`).
+
+```text
+$ kista admin -config /etc/kista/kista.yaml upstream channels core
+TENANT  CHANNEL  FOLLOW  RULES  RELEASES
+acme    prod     auto    3      12
+acme    staging  -       1      0
+beta    stable   manual  0      4
+```
 
 ## Runs and schedule
 

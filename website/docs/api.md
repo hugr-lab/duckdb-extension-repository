@@ -80,12 +80,14 @@ its writer (a `sub` or a client claim). Either failure answers `401`.
   names one as `package_type` (a channel, a grant, a group's member change, a placement), and the
   routes keyed or filtered by a name take `?type=`: the licences and licence keys,
   attachments, the catalogue (and `catalogue?name=`),
-  `grants?extension=`, `extension-groups?extension=` and `stats/*?extension=`. Both default to
+  `grants?extension=`, `extension-groups?extension=`, `stats/*?extension=` and the server's
+  `stats/downloads`. Both default to
   `duckdb_extension`, the only type there is today, and answers leave `package_type` out when it is
   the default, so an existing client reads what it read. A type the server does not know is `400`
   on every route, and so is `?type=` on a route that takes none (a body names the type there); on
   a channel's routes and an upstream's the type is the channel's, and a `?type=` that differs is
-  `400` (a channel of a type the server does not know is `404`, as a missing one). The routes
+  `400` (a channel of a type the server does not know is `404`, as a missing one); the channels
+  taking an upstream (`upstreams/{name}/channels`) take none. The routes
   DuckDB installs from take the type from the channel and ignore `?type=`.
 
 ### ETags and If-Match
@@ -130,6 +132,7 @@ Errors are `application/problem+json`:
 | `egress-host` | `400`: an upstream or issuer add naming a host that is off the server's [`egress.hosts`](upstreams.md#the-host-list) (spec 0044): the problem's `host` member names it (a prefix's or a duckdb-core or duckdb-community upstream's built-in host, an issuer's URL or JWKS host, discovered included), with the detail `<host> is not among the hosts this server may reach (egress.hosts); the server's operator adds it`. It wins over the generic `invalid`, and each is recorded as an audited refusal (`authz.refused`, reason `egress-host`) |
 | `precondition-failed` | `412` |
 | `precondition-required` | `428` |
+| `too-many-rows` | `400`: a statistics read past the rows one answer holds (100,000), the detail saying what to narrow (the range; for the server's read, the sources or `group`) |
 | `too-large` | `413`: a management body over 64 KiB (for an entry's metadata, over the largest icon in base64 and 64 KiB: about 405 KiB by default), the detail saying which |
 | `unsupported-media-type` | `415` |
 | `rate-limited` | `429`: the per-client [rate limit](#rate-limits), or a caller's entry metadata writes (per replica); `Retry-After` the limiter's |
@@ -154,7 +157,9 @@ Lists that can be long are paged with an opaque cursor:
 
 - `limit` is 1 to 500 (default 100);
 - the answer carries `next` when there is more; pass it back as `cursor`;
-- a cursor is only valid for the list that returned it (`400` otherwise).
+- a cursor is only valid for the list that returned it (`400` otherwise); one that does not decode
+  to text (valid UTF-8 without a NUL byte) is `400` on every list, "the cursor is not one this
+  server returned".
 
 The events with `order=asc` page differently (spec 0040), for a reader following them: `next` is
 always there. A full page's `next` is its last event; a shorter page is the tail, and its `next` is
@@ -213,9 +218,9 @@ reaches it:
 | Source | Its form | Reached |
 | --- | --- | --- |
 | a live upstream | `upstream:<name>`, its name unique among the server's live upstreams | everywhere; `upstream-id:<id>` reaches it too, though no answer gives that form |
-| a removed upstream | `upstream-id:<id>`, its `id` (its name may be another upstream's now) | the catalogue's reads, take-backs, licences and documents; a follow, a rule or a placement of it is `400` "… was removed" |
+| a removed upstream | `upstream-id:<id>`, its `id` (its name may be another upstream's now) | the catalogue's reads, take-backs, licences, documents, statistics (`stats/downloads?source=`) and the channels taking it (`upstreams/upstream-id:<id>/channels`); a follow, a rule or a placement of it is `400` "… was removed" |
 | a tenant's own source | `tenant:<name>` | everywhere |
-| a deleted tenant's source | `tenant:<name>` (a tenant's name is never reused) | the server's routes (`catalogue/{source}/…`, take-backs, documents and their visibility); on a tenant's routes, for every caller, the server token too, the catalogue's reads (an entry, its metadata and icon, its documents' `?source=`, the catalogue's `?source=`) while the [sources list](catalogue.md#the-sources-a-tenant-reads) names it (a build of it is in the catalogue), and the licence routes where the tenant releases a build of it or holds a licence of it; a follow, a rule, a placement or a decision of it is `400` "… is no source" |
+| a deleted tenant's source | `tenant:<name>` (a tenant's name is never reused) | the server's routes (`catalogue/{source}/…`, take-backs, documents and their visibility, `stats/downloads?source=`); on a tenant's routes, for every caller, the server token too, the catalogue's reads (an entry, its metadata and icon, its documents' `?source=`, the catalogue's `?source=`) while the [sources list](catalogue.md#the-sources-a-tenant-reads) names it (a build of it is in the catalogue), and the licence routes where the tenant releases a build of it or holds a licence of it; a follow, a rule, a placement or a decision of it is `400` "… is no source" |
 
 An event's `source` is written when the event is: a later removal does not relabel it. Only the
 `install` event, labelled from the channel's snapshot, omits `source` when it has no label (none is
@@ -446,6 +451,7 @@ an upstream.
 | `POST upstreams/{name}/public`, `/private`, `/pause`, `/resume`, `/sync`, `/credential` | server |
 | `POST upstreams/{name}/fetch {"fetch": "eager"\|"lazy"}` (`If-Match`) | server: a mirror's fetch mode ([Lazy mirrors](upstreams.md#lazy-mirrors)); an upstream answers `fetch`, an entry `eager` |
 | `POST upstreams/{name}/duckdb-versions {"duckdb_versions": [...]}` (`If-Match`) | server: its own DuckDB versions (`[]`: the server's) |
+| `GET upstreams/{name}/channels[?cursor=&limit=]` | server: the channels of any tenant that take the upstream, by channel id, paged: `{"channels": [{"tenant", "channel", "follow"?, "rules", "releases"}], "next"}`, a channel listed when it follows the upstream (`follow`: `auto` or `manual`, absent without a follow), has a rule naming it, or holds a release of it; `rules` counts its rules naming the upstream that are its own (`auto` or `manual`; the rules a follow wrote count once the channel no longer follows the upstream, when they act as `manual`) and `releases` its releases of it, of any state; a deleting tenant's channels are left out. `{name}` is a live upstream's name or `upstream-id:<id>`, a removed upstream's only form (its rules and releases outlive it, its follows went with it); no `?type=` (`400`) |
 | `GET upstreams/{name}/cells[?outcome=]` | server; `outcome` one of `landed`, `unchanged`, `conflict`, `missing`, `rejected`, `taken_back` (spec 0053 phase 5b-1), `failed`, or `not_asked`: a lazy mirror's cells offered, not fetched; another is `400`, naming them |
 | `GET, POST upstreams/{name}/extensions`; `DELETE …/extensions/{entry}` | server |
 | `GET, POST upstreams/{name}/platforms`; `DELETE …/platforms/{item}` | server |
@@ -594,12 +600,16 @@ last, `404`; a chunk without `Content-Length`, `411`; too many chunks at once, `
 | `GET event-kinds` | public: the event catalogue |
 | `GET tenants/{t}/events[?since=&until=&kind=&actor=&subject=&outcome=&order=&cursor=&limit=]`, `GET …/events/{id}` | auditor; a deleting or deleted tenant: server. `kind` is a comma-separated list of kinds and families (`grant.*`), or of the kinds left out, each after a `!` (`!install,!extension.*`); the answer carries `pruned_through` (the newest time retention removed), and `covered_at` with `order=asc` ([Following the events](observability.md#following-the-events), spec 0040). `actor` is exact; to a reader who is not a server administrator, `actor=server` matches every masked actor and a masked actor's own form is `400`. A channel admin (spec 0041): its channel's events only, naming `subject=channel:<c>` (that subject and those under `channel:<c>/`, never `channel:<c>2`'s) or a longer prefix, without the serving plane's kinds (`install`, `extension.use`; an explicit `kind=install` is `404`), each event without `actor_name` and `client`; `…/events/{id}` of an event it could list; anything else `404` |
 | `GET events[...]`, `GET events/{id}` | server: the server's own events |
-| `GET tenants/{t}/stats/downloads?from=&to=&channel=&extension=&group=` | principal: everything with `audit`, otherwise what its `admin` or `promote` grants cover; `group` takes `source` too, a label (`unknown` for counts before spec 0036) |
+| `GET tenants/{t}/stats/downloads?from=&to=&channel=&extension=&group=` | principal: everything with `audit`, otherwise what its `admin` or `promote` grants cover; `group` takes `source` too, by the source's [form](#a-sources-forms) |
 | `GET tenants/{t}/stats/releases?channel=&extension=` | the same |
 | `GET tenants/{t}/stats/usage?from=&to=&channel=&extension=&group=` | the same; usage reports ([Licensing](licensing.md#usage-reports)) |
+| `GET stats/downloads?source=&from=&to=&type=&group=` | server, over the API only: downloads across tenants by source ([Downloads by source](observability.md#downloads-by-source)). `source` in any of its [forms](#a-sources-forms), repeated for several (each once; summed unless grouped by `source`), or left out (or empty) for every source, grouped by `source`; one no form resolves is `404`, its detail naming it. `group` takes `day`, `tenant`, `channel` (with its `tenant`), `source`, `extension`, `version`, `platform`, `duckdb_version`; `{from, to, group, rows: [{dimensions…, count, authenticated, installers}]}`. Any other parameter is `400` |
 
 Statistics are of one package type, `?type=` (`duckdb_extension` by default): the rows of that
-type's channels. A `?channel=` of another type is `400`.
+type's channels. A `?channel=` of another type is `400`. A dimension `group` names twice is read
+once. An answer spans at most 366 days; a tenant's read reads at most 100,000 stored rows, the
+server's answers at most 100,000 rows once aggregated (`400` `too-many-rows` beyond): the API's
+bounds on one answer, not limits on what is stored.
 
 See [Observability](observability.md).
 

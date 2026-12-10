@@ -3,10 +3,13 @@ package api
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -18,6 +21,9 @@ import (
 // admin or promote on an extension by a token's principal (those names, in the channels the grants
 // cover; spec 0053 phase 5b-1: publish is no grant's); server administrators read everything.
 
+// maxStatsDays and maxStatsRows bound one answer (spec 0053 phase 5c-2, P33: the API's bounds, not
+// limits on what is stored): the days from..to spans, and the rows it holds (a test lowers the rows:
+// Handler.statsRows).
 const (
 	maxStatsDays = 366
 	maxStatsRows = 100000
@@ -170,29 +176,9 @@ func (h *Handler) statsRequestOf(w http.ResponseWriter, r *http.Request, c calle
 	}
 	sr := statsRequest{scope: scope, f: store.StatsFilter{PackageType: typ, Name: ext, Names: scope.names()}, names: map[string]string{}}
 	if ranged {
-		to := store.DayOf(h.o.Store.Now())
-		if v := q.Get("to"); v != "" {
-			if _, err := time.Parse(time.DateOnly, v); err != nil {
-				problem(w, http.StatusBadRequest, typeInvalid, "to is a day, YYYY-MM-DD")
-				return sr, false
-			}
-			to = v
-		}
-		end, _ := time.Parse(time.DateOnly, to)
-		from := store.DayOf(end.AddDate(0, 0, -29))
-		if v := q.Get("from"); v != "" {
-			if _, err := time.Parse(time.DateOnly, v); err != nil {
-				problem(w, http.StatusBadRequest, typeInvalid, "from is a day, YYYY-MM-DD")
-				return sr, false
-			}
-			from = v
-		}
-		start, _ := time.Parse(time.DateOnly, from)
-		if end.Before(start) || end.Sub(start) >= maxStatsDays*24*time.Hour {
-			problem(w, http.StatusBadRequest, typeInvalid, "from..to is at most 366 days, from first")
+		if sr.f.From, sr.f.To, ok = h.statsRange(w, r); !ok {
 			return sr, false
 		}
-		sr.f.From, sr.f.To = from, to
 	}
 	chs, err := h.o.Store.ListChannels(r.Context(), c.tenant.Name)
 	if err != nil {
@@ -219,6 +205,57 @@ func (h *Handler) statsRequestOf(w http.ResponseWriter, r *http.Request, c calle
 	return sr, true
 }
 
+// statsRange reads a query's from and to (days; default the 30 days to `to`, or to today), at most
+// maxStatsDays apart, from first.
+func (h *Handler) statsRange(w http.ResponseWriter, r *http.Request) (from, to string, ok bool) {
+	q := r.URL.Query()
+	to = store.DayOf(h.o.Store.Now())
+	if v := q.Get("to"); v != "" {
+		if _, err := time.Parse(time.DateOnly, v); err != nil {
+			problem(w, http.StatusBadRequest, typeInvalid, "to is a day, YYYY-MM-DD")
+			return "", "", false
+		}
+		to = v
+	}
+	end, _ := time.Parse(time.DateOnly, to)
+	from = store.DayOf(end.AddDate(0, 0, -29))
+	if v := q.Get("from"); v != "" {
+		if _, err := time.Parse(time.DateOnly, v); err != nil {
+			problem(w, http.StatusBadRequest, typeInvalid, "from is a day, YYYY-MM-DD")
+			return "", "", false
+		}
+		from = v
+	}
+	start, _ := time.Parse(time.DateOnly, from)
+	if end.Before(start) || end.Sub(start) >= maxStatsDays*24*time.Hour {
+		problem(w, http.StatusBadRequest, typeInvalid, fmt.Sprintf("from..to is at most %d days, from first", maxStatsDays))
+		return "", "", false
+	}
+	return from, to, true
+}
+
+// statsGroup reads a query's group, dimensions among dims (default day), each once (a repeated one
+// is read once: spec 0053 phase 5c-2, the coordinator's review); a version brings its extension.
+func statsGroup(w http.ResponseWriter, r *http.Request, dims []string) ([]string, bool) {
+	group := []string{"day"}
+	if g := r.URL.Query().Get("group"); g != "" {
+		group = nil
+		for _, d := range strings.Split(g, ",") {
+			if !slices.Contains(dims, d) {
+				problem(w, http.StatusBadRequest, typeInvalid, "group takes "+strings.Join(dims, ", "))
+				return nil, false
+			}
+			if !slices.Contains(group, d) {
+				group = append(group, d)
+			}
+		}
+	}
+	if slices.Contains(group, "version") && !slices.Contains(group, "extension") {
+		group = append(group, "extension") // a version is an extension's
+	}
+	return group, true
+}
+
 // keep is the store's row filter for the caller's scope.
 func (sr statsRequest) keep(channelID, name string) bool {
 	return sr.scope.allow(sr.names[channelID], name)
@@ -228,15 +265,19 @@ type statsKey struct{ day, channel, source, extension, version, platform, duckdb
 
 type statsRowJSON struct {
 	Day           string `json:"day,omitempty"`
+	Tenant        string `json:"tenant,omitempty"` // the server's read (spec 0053 phase 5c-2)
 	Channel       string `json:"channel,omitempty"`
-	Source        string `json:"source,omitempty"` // spec 0036 phase 2: a label, "unknown" for counts before it
+	Source        string `json:"source,omitempty"` // spec 0036 phase 2: a label (spec 0053 phase 5c-1: the form that reaches it)
 	Extension     string `json:"extension,omitempty"`
 	Version       string `json:"version,omitempty"`
 	Platform      string `json:"platform,omitempty"`
 	DuckDBVersion string `json:"duckdb_version,omitempty"`
 	Count         int64  `json:"count"`
 	Authenticated int64  `json:"authenticated"`
-	Installers    *int64 `json:"installers,omitempty"` // not by DuckDB version: installs are counted per release
+	// Installers are the daily installers summed over every row the group merges: channels,
+	// extensions, versions, platforms, tenants and days; never distinct people. Not by DuckDB
+	// version: installs are counted per release
+	Installers *int64 `json:"installers,omitempty"`
 }
 
 // statsDownloads answers GET …/stats/downloads?from=&to=&channel=&extension=&group=d[,d].
@@ -245,23 +286,14 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 	if !ok {
 		return
 	}
-	group := []string{"day"}
-	if g := r.URL.Query().Get("group"); g != "" {
-		group = strings.Split(g, ",")
-		for _, d := range group {
-			if !slices.Contains(statsDims, d) {
-				problem(w, http.StatusBadRequest, typeInvalid, "group takes "+strings.Join(statsDims, ", "))
-				return
-			}
-		}
+	group, ok := statsGroup(w, r, statsDims)
+	if !ok {
+		return
 	}
 	has := func(d string) bool { return slices.Contains(group, d) }
-	if has("version") && !has("extension") {
-		group = append(group, "extension") // a version is an extension's
-	}
-	rows, err := h.o.Store.DownloadRows(r.Context(), c.tenant.ID, sr.f, maxStatsRows, sr.keep)
+	rows, err := h.o.Store.DownloadRows(r.Context(), c.tenant.ID, sr.f, h.statsRows, sr.keep)
 	if errors.Is(err, store.ErrInvalid) {
-		problem(w, http.StatusBadRequest, typeInvalid, "more than 100,000 rows: narrow the range")
+		h.tooManyRows(w, "narrow the range")
 		return
 	}
 	if err != nil {
@@ -286,12 +318,6 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 			return
 		}
 	}
-	label := func(src string) string {
-		if src == "" {
-			return "unknown" // counted before downloads recorded their source
-		}
-		return store.Label(labels, src)
-	}
 	out := map[statsKey]*statsRowJSON{}
 	for _, row := range rows {
 		if row.Installers > 0 && byDuckDB {
@@ -300,7 +326,7 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 		k := statsKey{day: pick("day", row.Day), channel: pick("channel", sr.names[row.ChannelID]), extension: pick("extension", row.Name),
 			version: pick("version", row.PackageVersion), platform: pick("platform", row.Platform), duckdb: pick("duckdb_version", row.DuckDBVersion)}
 		if has("source") {
-			k.source = label(row.Source)
+			k.source = store.Label(labels, row.Source)
 		}
 		o := out[k]
 		if o == nil {
@@ -321,12 +347,129 @@ func (h *Handler) statsDownloads(w http.ResponseWriter, r *http.Request, c calle
 	for _, o := range out {
 		list = append(list, *o)
 	}
-	slices.SortFunc(list, func(a, b statsRowJSON) int {
-		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.Channel, b.Channel), cmp.Compare(a.Source, b.Source),
-			cmp.Compare(a.Extension, b.Extension), cmp.Compare(a.Version, b.Version), cmp.Compare(a.Platform, b.Platform),
-			cmp.Compare(a.DuckDBVersion, b.DuckDBVersion))
-	})
+	sortStatsRows(list)
 	reply(w, r, http.StatusOK, map[string]any{"from": sr.f.From, "to": sr.f.To, "group": group, "rows": list}, "", noStore)
+}
+
+// sortStatsRows orders download rows by their dimensions, a source by its label.
+func sortStatsRows(list []statsRowJSON) {
+	slices.SortFunc(list, func(a, b statsRowJSON) int {
+		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.Tenant, b.Tenant), cmp.Compare(a.Channel, b.Channel),
+			cmp.Compare(a.Source, b.Source), cmp.Compare(a.Extension, b.Extension), cmp.Compare(a.Version, b.Version),
+			cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.DuckDBVersion, b.DuckDBVersion))
+	})
+}
+
+// serverStatsParams are the parameters the server's read takes: any other is 400, so a filter is
+// never ignored (spec 0053 phase 5c-2, the coordinator's review).
+var serverStatsParams = []string{"source", "from", "to", "type", "group"}
+
+// serverStatsDownloads answers GET /api/v1/stats/downloads?source=&from=&to=&type=&group=d[,d] (spec
+// 0053 phase 5c-2, P33), a server administrator's: downloads across tenants, of the sources named
+// (any form, ResolveAnySource; repeated for several, each once; an empty value is none) or of every
+// source, grouped by it, with tenant a dimension (a channel grouped with its tenant). Aggregated by
+// the store before the row bound; installers are summed over every row the group merges, never
+// distinct people.
+func (h *Handler) serverStatsDownloads(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	q := r.URL.Query()
+	for k := range q {
+		if !slices.Contains(serverStatsParams, k) {
+			problem(w, http.StatusBadRequest, typeInvalid, "this read takes the parameters "+strings.Join(serverStatsParams, ", "))
+			return
+		}
+	}
+	from, to, ok := h.statsRange(w, r)
+	if !ok {
+		return
+	}
+	group, ok := statsGroup(w, r, store.SourceStatsDims)
+	if !ok {
+		return
+	}
+	has := func(d string) bool { return slices.Contains(group, d) }
+	var sources []string
+	var named []string // the labels, each once, in the request's order
+	for _, label := range q["source"] {
+		if label != "" && !slices.Contains(named, label) {
+			named = append(named, label)
+		}
+	}
+	for _, label := range named {
+		src, err := h.o.Store.ResolveAnySource(r.Context(), label)
+		if errors.Is(err, store.ErrNoSource) {
+			shown := label
+			if len(shown) > 80 { // cut at a rune's start (the coordinator's post-PR review)
+				cut := 80
+				for cut > 0 && !utf8.RuneStart(shown[cut]) {
+					cut--
+				}
+				shown = shown[:cut] + "…"
+			}
+			writeProblem(w, http.StatusNotFound, typeNotFound, fmt.Sprintf("no such source %q: a tenant's is tenant:<name>, an upstream's "+
+				"upstream:<name>, a removed upstream's upstream-id:<id>", shown), true)
+			return
+		}
+		if err != nil {
+			h.fail(w, err)
+			return
+		}
+		sources = append(sources, src)
+	}
+	if len(sources) == 0 && !has("source") {
+		group = append(group, "source") // every source, each apart
+	}
+	if has("channel") && !has("tenant") {
+		group = append(group, "tenant") // a channel is a tenant's
+	}
+	rows, err := h.o.Store.SourceDownloads(r.Context(), store.SourceStatsQuery{Sources: sources, From: from, To: to,
+		PackageType: reqType(r), Group: group, Limit: h.statsRows})
+	if errors.Is(err, store.ErrInvalid) {
+		h.tooManyRows(w, "narrow the range, the sources or the group")
+		return
+	}
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	var labels map[string]store.SourceName
+	if has("source") {
+		srcs := make([]string, 0, len(rows))
+		for _, row := range rows {
+			srcs = append(srcs, row.Source)
+		}
+		if labels, err = h.o.Store.SourceLabelsOf(r.Context(), srcs...); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	list := make([]statsRowJSON, 0, len(rows))
+	for _, row := range rows {
+		o := statsRowJSON{Day: row.Day, Tenant: row.Tenant, Channel: row.Channel, Source: store.Label(labels, row.Source), Extension: row.Name,
+			Version: row.PackageVersion, Platform: row.Platform, DuckDBVersion: row.DuckDBVersion, Count: row.Count,
+			Authenticated: row.Authenticated}
+		if !has("duckdb_version") {
+			o.Installers = &row.Installers
+		}
+		list = append(list, o)
+	}
+	sortStatsRows(list)
+	reply(w, r, http.StatusOK, map[string]any{"from": from, "to": to, "group": group, "rows": list}, "", noStore)
+}
+
+// tooManyRows answers a statistics read past its row bound (spec 0053 phase 5c-2, the coordinator's
+// review: a type of its own, too-many-rows, in the tenant's reads and the server's): 400, the bound
+// and what to narrow.
+func (h *Handler) tooManyRows(w http.ResponseWriter, narrow string) {
+	problem(w, http.StatusBadRequest, typeTooManyRows, "more than "+thousands(h.statsRows)+" rows: "+narrow)
+}
+
+// thousands writes n with a comma every three digits (100,000).
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0 && s[i-1] != '-'; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 type releaseStatsJSON struct {
@@ -408,23 +551,14 @@ func (h *Handler) statsUsage(w http.ResponseWriter, r *http.Request, c caller, p
 	if !ok {
 		return
 	}
-	group := []string{"day"}
-	if g := r.URL.Query().Get("group"); g != "" {
-		group = strings.Split(g, ",")
-		for _, d := range group {
-			if !slices.Contains(usageDims, d) {
-				problem(w, http.StatusBadRequest, typeInvalid, "group takes "+strings.Join(usageDims, ", "))
-				return
-			}
-		}
+	group, ok := statsGroup(w, r, usageDims)
+	if !ok {
+		return
 	}
 	has := func(d string) bool { return slices.Contains(group, d) }
-	if has("version") && !has("extension") {
-		group = append(group, "extension") // a version is an extension's
-	}
-	rows, err := h.o.Store.UsageRows(r.Context(), c.tenant.ID, sr.f, maxStatsRows, sr.keep)
+	rows, err := h.o.Store.UsageRows(r.Context(), c.tenant.ID, sr.f, h.statsRows, sr.keep)
 	if errors.Is(err, store.ErrInvalid) {
-		problem(w, http.StatusBadRequest, typeInvalid, "more than 100,000 rows: narrow the range")
+		h.tooManyRows(w, "narrow the range")
 		return
 	}
 	if err != nil {

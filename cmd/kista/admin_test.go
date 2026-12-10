@@ -455,6 +455,27 @@ func TestAdminCLI(t *testing.T) {
 		"-extensions", "json,parquet") // -channel removed: channel follow
 	run(0, "upstream", "add", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64,osx_arm64", "-extensions", "json,parquet")
 	run(0, "channel", "follow", "acme/staging", "upstream:core")
+	// spec 0053 phase 5c-2 (P35): the channels of any tenant that take an upstream: a follow, a rule
+	run(0, "channel", "source", "acme/prod", "json", "-set", "upstream:core", "-mode", "manual")
+	channels := func(name string) [][]string {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(run(0, "upstream", "channels", name)), "\n")
+		if strings.Join(strings.Fields(lines[0]), " ") != "TENANT CHANNEL FOLLOW RULES RELEASES" {
+			t.Fatalf("upstream channels %s: %q", name, lines)
+		}
+		var out [][]string
+		for _, l := range lines[1:] {
+			out = append(out, strings.Fields(l))
+		}
+		return out
+	}
+	if got := fmt.Sprint(channels("core")); got != "[[acme prod - 1 0] [acme staging auto 0 0]]" &&
+		got != "[[acme staging auto 0 0] [acme prod - 1 0]]" {
+		t.Fatalf("upstream channels: %s", got)
+	}
+	run(1, "upstream", "channels", "nope")
+	run(2, "upstream", "channels")
+	runErr(2, "upstream", "channels", "acme", "core")
 	run(1, "upstream", "add", "bad", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "postgres")
 	run(1, "upstream", "add", "bad", "-kind", "repository", "-platforms", "linux_amd64")
 	run(0, "upstream", "extension", "add", "core", "httpfs", "-versions", "abc,def")
@@ -553,8 +574,22 @@ func TestAdminCLI(t *testing.T) {
 	run(0, "upstream", "add", "pull", "-kind", "duckdb-community", "-platforms", "linux_amd64",
 		"-extensions", "*", "-mode", "pull-through")
 	run(1, "upstream", "sync", "pull")
+	coreID := ""
+	for _, l := range strings.Split(run(0, "upstream", "show", "core"), "\n") {
+		if id, ok := strings.CutPrefix(l, "id: "); ok {
+			coreID = id
+		}
+	}
+	if fmt.Sprint(channels("upstream-id:"+coreID)) != fmt.Sprint(channels("core")) {
+		t.Fatalf("upstream channels by the id: %v", channels("upstream-id:"+coreID))
+	}
 	run(0, "upstream", "remove", "core")
 	run(1, "upstream", "show", "core")
+	// a removed upstream's channels, by its id: its rule stays, its follow went with it
+	if got := fmt.Sprint(channels("upstream-id:" + coreID)); got != "[[acme prod - 1 0]]" {
+		t.Fatalf("a removed upstream's channels: %s", got)
+	}
+	run(1, "upstream", "channels", "core")
 	// spec 0053 phase 4c: a passthrough channel created following an existing duckdb-core upstream:
 	// public, eager or bundle-mode; -upstream is a passthrough channel's
 	run(0, "upstream", "add", "pcore", "-kind", "duckdb-core", "-platforms", "linux_amd64",

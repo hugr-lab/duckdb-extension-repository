@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
@@ -190,8 +191,10 @@ func page(w http.ResponseWriter, r *http.Request) (int, string, bool) {
 	}
 	after := ""
 	if s := q.Get("cursor"); s != "" {
+		// a cursor this server returned is valid UTF-8 without NUL (spec 0053 phase 5c-2, the
+		// coordinator's review): anything else never reaches a store's comparison
 		b, err := base64.RawURLEncoding.DecodeString(s)
-		if err != nil {
+		if err != nil || !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 			problem(w, http.StatusBadRequest, typeInvalid, "the cursor is not one this server returned")
 			return 0, "", false
 		}

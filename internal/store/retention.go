@@ -213,9 +213,10 @@ func (t *Tx) ChannelPins(ctx context.Context, channelID string) ([]RetentionPin,
 	return out, rows.Err()
 }
 
-// PinKey is a pin's place in ListPins' order, a cursor.
+// PinKey is a pin's place in ListPins' order, a cursor (its parts apart by a newline: an API cursor
+// holds no NUL).
 func PinKey(p RetentionPin) string {
-	return p.Name + "\x00" + p.PackageVersion + "\x00" + p.DuckDBVersion
+	return p.Name + "\n" + p.PackageVersion + "\n" + p.DuckDBVersion
 }
 
 // ListPins lists a channel's pins (of one name: "" every one) after a cursor (PinKey), up to limit.
@@ -225,8 +226,8 @@ func (s *Store) ListPins(ctx context.Context, channelID, name, after string, lim
 		q, args = q+" AND name = ?", append(args, name)
 	}
 	if after != "" {
-		n, rest, _ := strings.Cut(after, "\x00")
-		v, d, _ := strings.Cut(rest, "\x00")
+		n, rest, _ := strings.Cut(after, "\n")
+		v, d, _ := strings.Cut(rest, "\n")
 		q += " AND (name > ? OR name = ? AND (package_version > ? OR package_version = ? AND duckdb_version > ?))"
 		args = append(args, n, n, v, v, d)
 	}

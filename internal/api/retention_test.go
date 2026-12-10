@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -233,6 +234,11 @@ func TestRetentionPlanAndPins(t *testing.T) {
 	if len(page["retire"].([]any)) != 1 || page["next"] == nil {
 		t.Fatalf("a page: %v", page)
 	}
+	// the next page by its cursor (spec 0053 phase 5c-2: a cursor holds no NUL), another (name, version)
+	page2 := plan(ta, "?limit=1&cursor="+page["next"].(string))
+	if fmt.Sprint(page2["retire"]) == fmt.Sprint(page["retire"]) || len(page2["retire"].([]any))+len(page2["purge"].([]any)) == 0 {
+		t.Fatalf("the next page: %v after %v", page2, page)
+	}
 	// the pass, then the plan's purge (grace 0: past it at once) and a pin keeping one
 	if _, err := m.apiRel.RetainChannel(ctx, m.channelID(t, "prod"), nil); err != nil {
 		t.Fatal(err)
@@ -263,6 +269,25 @@ func TestRetentionPlanAndPins(t *testing.T) {
 	pins := m.call(t, "GET", C+"/pins", carl, "").json(t)["pins"].([]any)
 	if len(pins) != 1 || pins[0].(map[string]any)["pinned_by"] == "" {
 		t.Fatalf("pins: %v", pins)
+	}
+	// two pins by one, the second page by its cursor (spec 0053 phase 5c-2: a cursor holds no NUL)
+	got200 := func(path string) map[string]any {
+		t.Helper()
+		r := m.call(t, "GET", path, carl, "")
+		if r.status != 200 {
+			t.Fatalf("GET %s: %d %s", path, r.status, r.body)
+		}
+		return r.json(t)
+	}
+	second := m.call(t, "POST", C+"/pins", carl, `{"name":"geo","version":"2.0","reason":"x"}`).json(t)["id"].(string)
+	first := got200(C + "/pins?limit=1")
+	rest := got200(C + "/pins?limit=1&cursor=" + fmt.Sprint(first["next"]))
+	if p1, p2 := first["pins"].([]any), rest["pins"].([]any); len(p1) != 1 || len(p2) != 1 || first["next"] == nil ||
+		p1[0].(map[string]any)["id"] != pinID || p2[0].(map[string]any)["id"] != second || rest["next"] != nil {
+		t.Fatalf("pins by one: %v then %v", first, rest)
+	}
+	if r := m.call(t, "DELETE", C+"/pins/"+second, carl, ""); r.status != 204 {
+		t.Fatalf("unpin: %d", r.status)
 	}
 	if r := m.call(t, "DELETE", "/api/v1/tenants/acme/channels/staging/retention/pins/"+pinID, ta, ""); r.status != 404 {
 		t.Fatalf("another channel's pin: %d", r.status)

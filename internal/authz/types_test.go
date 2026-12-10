@@ -106,7 +106,7 @@ func TestAllowTypes(t *testing.T) {
 	defer pkgtype.RegisterForTest(otherType)()
 	ctx := context.Background()
 	cli := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
-	st := storetest.Engines(t)[0].Open(t)
+	st := storetest.SQLite(t)
 	ten := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
 	if _, err := ten.CreateTenant(ctx, cli, "acme", ""); err != nil {
 		t.Fatal(err)

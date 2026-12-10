@@ -215,6 +215,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream show|remove|pause|resume|public|private <name>
   upstream sync <name> [-dry-run]                 a running kista serve takes the run
   upstream cells <name> [-outcome <outcome>]      a lazy upstream's -outcome not_asked: offered, not fetched
+  upstream channels <name|upstream-id:<id>>       the channels of any tenant that take it: a follow, a rule naming it,
+                                                  a release of it (spec 0053); a removed upstream by its id
   upstream licenses <name> [-sync]                the upstream's last licence relay (spec 0012); -sync asks for one now
   upstream extension add <name> <extension> [-versions <v,...>] [-eager]
   upstream extension remove <name> <extension>
@@ -1863,6 +1865,27 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				}
 				l := cs[len(cs)-1]
 				after = [3]string{l.DuckDBVersion, l.Platform, l.Name}
+			}
+		})
+	case sub == "channels" && len(pos) == 1: // spec 0053 phase 5c-2 (P35): a live upstream's name or upstream-id:<id>
+		// the first page before the table, as cells: an unknown upstream fails the command (exit 1)
+		const page = 500
+		chs, err := a.svc.Upstreams.Channels(ctx, a.actor, pos[0], "", page)
+		if err != nil {
+			return err
+		}
+		a.table("TENANT\tCHANNEL\tFOLLOW\tRULES\tRELEASES", func(w io.Writer) {
+			for {
+				for _, ch := range chs {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\n", ch.Tenant, ch.Channel, cmp.Or(ch.Follow, "-"), ch.Rules, ch.Releases)
+				}
+				if len(chs) < page {
+					return
+				}
+				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], chs[len(chs)-1].ChannelID, page); err != nil {
+					fmt.Fprintf(w, "error: %v\n", err)
+					return
+				}
 			}
 		})
 	default:

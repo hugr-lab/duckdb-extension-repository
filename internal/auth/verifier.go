@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -238,8 +239,11 @@ func audienceOK(aud any, canonical string, assigned []string) bool {
 	return false
 }
 
+// cleanValue reports whether a claim's or a principal's value is kept: valid UTF-8 (spec 0053 phase
+// 5c-2, the coordinator's post-PR review: a value is a list's cursor, which must be text), no longer
+// than maxClaimLen, without control or format characters.
 func cleanValue(s string) bool {
-	if s == "" || len(s) > maxClaimLen {
+	if s == "" || len(s) > maxClaimLen || !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {

@@ -89,6 +89,8 @@ type Handler struct {
 	// metaLimiter: an actor's entry metadata writes (spec 0036)
 	metaLimiter *limiter
 	failures    *auth.FailureLog
+	// statsRows bounds a statistics answer's rows (maxStatsRows; a test lowers it)
+	statsRows int
 
 	mu      sync.Mutex
 	egress  map[string]bool // tenant id -> an issuer add (discovery, JWKS) is running
@@ -135,7 +137,7 @@ func New(o Options) *Handler {
 	}
 	return &Handler{o: o, limiter: newLimiter(o.Rate, o.Burst), metaLimiter: newLimiter(metaWritesPerActor, metaWritesBurst),
 		failures: &auth.FailureLog{Log: o.Log}, egress: map[string]bool{},
-		uploads: map[string]int{}}
+		uploads: map[string]int{}, statsRows: maxStatsRows}
 }
 
 // WithClient records the request's client address (kista serve computes it, spec 0006; the
@@ -193,6 +195,9 @@ const (
 	// typeEgressHost: an upstream or issuer on a host the server's egress.hosts leaves out (spec
 	// 0044): its operator adds it; the problem names the host
 	typeEgressHost = "egress-host"
+	// typeTooManyRows: a statistics read past the rows one answer holds (spec 0053 phase 5c-2): the
+	// client narrows its range, its sources or its group
+	typeTooManyRows = "too-many-rows"
 )
 
 var titles = map[string]string{typeUnauthorized: "Unauthorized", typeForbidden: "Forbidden", typeNotFound: "Not Found", typeMethod: "Method Not Allowed",
@@ -201,7 +206,7 @@ var titles = map[string]string{typeUnauthorized: "Unauthorized", typeForbidden: 
 	typeRateLimited: "Rate Limited", typeUploadSlots: "Upload Slots Taken", typeIngestBusy: "Ingest Busy", typeChunksBusy: "Chunks Busy",
 	typeCatalogueFull: "Catalogue Full", typeIssuerBusy: "Issuer Busy", typeUnavailable: "Service Unavailable", typeSource: "Another Source Holds the Name",
 	typeWithdrawn: "Withdrawn", typeRetired: "Retired", typeStale: "Stale", typeTenantLimit: "Tenant Limit Reached",
-	typeEgressHost: "Host Not Allowed"}
+	typeEgressHost: "Host Not Allowed", typeTooManyRows: "Too Many Rows"}
 
 // problem writes application/problem+json. 401 and 404 have constant bytes.
 func problem(w http.ResponseWriter, status int, typ, detail string) {
@@ -768,6 +773,8 @@ func init() {
 		{"tenants/{t}/stats/downloads", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsDownloads)}},
 		{"tenants/{t}/stats/releases", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsReleases)}},
 		{"tenants/{t}/stats/usage", map[string]rule{http.MethodGet: m(tenantPrincipal, (*Handler).statsUsage)}},
+		// spec 0053 phase 5c-2 (P33): downloads by source, across tenants, a server administrator's
+		{"stats/downloads", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverStatsDownloads)}},
 		{"events/{id}", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).serverEvent)}},
 		{"event-kinds", idx((*Handler).eventKinds)},
 		// spec 0023, spec 0053 phase 5a-3: the tenant's publisher keys (its auditors read them)
@@ -799,6 +806,9 @@ func init() {
 		// spec 0039 PR 2: the names a mirror's "*" took from its kista remote
 		{"upstreams/{name}/names", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).upstreamNames)}},
 		{"upstreams/{name}/cells", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listCells)}},
+		// spec 0053 phase 5c-2 (P35): the channels of any tenant that take it; {name} also a removed
+		// upstream's upstream-id:<id>
+		{"upstreams/{name}/channels", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).upstreamChannels)}},
 		{"upstreams/{name}/extensions", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).listEntries),
 			http.MethodPost: mb(serverAdmin, (*Handler).putEntry)}},
 		{"upstreams/{name}/extensions/{entry}", map[string]rule{http.MethodDelete: m(serverAdmin, (*Handler).removeEntry)}},
@@ -1203,13 +1213,17 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request, rt route, ru ru
 // takesType reports whether a route takes ?type= (spec 0034's vocabulary): the tenant-level routes
 // keyed or filtered by a name (licences and their keys,
 // a package's attachments, the catalogue's routes, the grants and the groups filtered by extension,
-// statistics), and a channel's and an upstream's routes, where it must be the channel's. Anywhere
-// else a type would be ignored, so it is refused: a creation, a grant or a member change names its
-// type in its body.
+// statistics, the server's too), and a channel's and an upstream's routes, where it must be the
+// channel's (but the channels taking an upstream: a list filtered by no type). Anywhere else a
+// type would be ignored, so it is refused: a creation, a grant or a member change names its type in
+// its body.
 func takesType(pattern, method string) bool {
 	get := method == http.MethodGet || method == http.MethodHead
 	switch {
+	case pattern == "upstreams/{name}/channels": // spec 0053 phase 5c-2 (P35)
+		return false
 	case strings.Contains(pattern, "/channels/{c}"), strings.HasPrefix(pattern, "upstreams/{name}"),
+		pattern == "stats/downloads", // spec 0053 phase 5c-2 (P33)
 		strings.HasPrefix(pattern, "tenants/{t}/extensions/{ext}/attachments"), strings.HasPrefix(pattern, "tenants/{t}/catalogue"),
 		strings.HasPrefix(pattern, "catalogue/"),             // spec 0053 phase 5b-1: the server's take-backs; 5b-2: its documents
 		strings.HasPrefix(pattern, "tenants/{t}/documents/"), // spec 0053 phase 5b-2: an entry's documents' visibility
