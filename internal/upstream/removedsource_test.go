@@ -69,8 +69,21 @@ func TestRemovedSourcePlacesNothing(t *testing.T) {
 		if rs := en.releases(t, "acl"); len(rs) != 1 {
 			t.Fatalf("placed within the delay: %+v", rs)
 		}
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Waiting != "2.0" || v.WaitsUntil.IsZero() {
+			t.Fatalf("2.0 waits for the delay while its source is live: %+v %v", v, err)
+		}
+		r, err := en.up.Get(ctx, admin, "r-repo")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := en.up.Remove(ctx, admin, "r-repo", 0); err != nil {
 			t.Fatal(err)
+		}
+		// spec 0053 phase 5c-1: the rule names the removed source by its id, and its leftovers wait for
+		// nothing (the sources view reads Removed, no longer the labels' membership)
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Source != "upstream-id:"+r.ID || v.Waiting != "" ||
+			!v.WaitsUntil.IsZero() {
+			t.Fatalf("a removed source's leftovers wait: %+v %v", v, err)
 		}
 		if _, err := en.rel.SetChannelHold(ctx, admin, "acme", "prod", 0); err != nil {
 			t.Fatal(err)
@@ -78,6 +91,40 @@ func TestRemovedSourcePlacesNothing(t *testing.T) {
 		placePass(en)
 		if rs := en.releases(t, "acl"); len(rs) != 1 || rs[0].PackageVersion != "1.0" || rs[0].Platform != "linux_amd64" {
 			t.Fatalf("a removed upstream's builds placed after its removal: %+v", rs)
+		}
+		// the rule naming the removed source counts as none for a miss too (the snapshot's Gone): a
+		// pull-through upstream the channel follows is offered the name
+		p, err := en.add(en.pullSpec(store.UpstreamEntry{Name: "acl"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ptID(en.snapshot(t, "prod").PullThroughFor("v2.0.0", "linux_amd64", "acl")); got != p.ID {
+			t.Fatalf("a miss of a name a removed source's rule names: offered to %q, want the followed pull-through %s", got, p.ID)
+		}
+	})
+}
+
+// Spec 0053 phase 5c-1: a follow's look at a source removed while the follow still stood (the removal
+// drops it in its transaction; a look begun before reads it) takes no name: its source's label says
+// Removed, and the look stops before any rule is written.
+func TestRemovedFollowTakesNothing(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
+		u := addUp(t, en, "r-repo", "prod", nil, store.UpstreamEntry{Name: "acl"})
+		if _, err := en.up.Sync(ctx, admin, "r-repo", false); err != nil {
+			t.Fatal(err)
+		}
+		en.run.Once(ctx) // landed in the catalogue; no pass has looked yet
+		if err := store.ExecRaw(ctx, en.st, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?",
+			store.TimeArg(en.st, en.st.Now()), u.ID); err != nil {
+			t.Fatal(err)
+		}
+		placePass(en)
+		if sel, err := en.st.ChannelSources(ctx, en.chID(t, "prod"), "acl"); err != nil || len(sel) != 0 {
+			t.Fatalf("a removed source's name taken by its follow: %+v %v", sel, err)
+		}
+		if rs := en.releases(t, "acl"); len(rs) != 0 {
+			t.Fatalf("placed: %+v", rs)
 		}
 	})
 }
