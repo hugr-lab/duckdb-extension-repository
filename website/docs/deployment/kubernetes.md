@@ -277,8 +277,9 @@ test -z "$(kubectl -n kista get secret kista-signing-prod -o jsonpath='{.data.ex
 Name it in `config`, `upstreams: { client_key: k8s:ext-client }`; kista opens it at its next start
 (once the kubelet has updated the mount, within a minute or so), and refuses to start when it
 cannot. Its public key is at `GET /api/v1/credentials/client-key` and on the console's server
-**Credentials** page. A server administrator then writes credential rows over the API, each with its
-own `allow_public` (see [Security](../security.md#credential-rows)).
+**Credentials** page, and `ka credential client-key` prints it. A server administrator then writes
+credential rows over the API or with `ka credential add`, each with its own `allow_public` (see
+[Security](../security.md#credential-rows)).
 
 kista checks at every open that `dir` is a read-only tmpfs mount (Linux only), that the files have
 the kubelet's layout, and that each key file is root-owned with kista's group (`fsGroup` 65532) and

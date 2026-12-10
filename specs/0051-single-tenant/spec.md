@@ -5,6 +5,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the feed names and statements this spec names went with the feed.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): `client-key` leaves the commands (the server has one client key, the setting `upstreams.client_key`; the command exits `2` naming it); `upstream credentials` lists the server's credentials, the file's entries and the credential rows.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, the plan of phase 5c, the owner's decisions): one pass with 0053's phase 5c: PR 2 lands before its bootstrap pull requests, PR 3 carries its scripts and PR 6 its templates and the docs' history (Delivery); a bootstrap section without a tenant is `T`'s or the server's ("The two settings"); the grammar table names 0053's commands (`credential`, `documents`, `catalogue meta <source>`; upstreams and bundles the server's since 0053's phase 5b-6) and drops the removed ones.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-4): the CLI's server forms: `upstream credentials` is `credential list`, beside `credential show/add/set/remove/check/client-key` (no tenant); `attachment … <source> …` and `catalogue meta <source> <name>` name no tenant; `documents list <tenant>`, `documents set|clear <tenant> <source> <extension>` take the tenant positionally until PR 3, whose table names them (`documents list/set/clear`, the tenant in effect).
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -314,7 +315,7 @@ admin -tenant <name>`".
 | --- | --- | --- |
 | `migrate`, `check`, `backup`, `bootstrap`, `version …`, `key check`, `license verify`, `credential …`, `upstream …`, `bundle plan/import/export/list/show/reset`, `attachment … <source> …`, `catalogue meta/take-back/take-backs/lift/purge`, `license … -server`, `blob …` | as today (spec 0053: the server's) | none |
 | `tenant …`, `tenant audience …` | as today: the tenant's name is the command's object | its argument; `-tenant` is refused |
-| `issuer`, `grant`, `extension-group`, `catalogue list/sources/show/add`, `license` (but `verify` and `-server`), `block`, `documents` | today's without the leading `<tenant>`: `issuer remove <name>`, `license keys [<name>]`, `documents set <source> <extension>` | in effect |
+| `issuer`, `grant`, `extension-group`, `catalogue list/sources/show/add`, `license` (but `verify` and `-server`), `block`, `documents list/set/clear` | today's without the leading `<tenant>`: `issuer remove <name>`, `license keys [<name>]`, `documents list`, `documents set <source> <extension>` | in effect |
 | `channel list`, `channel order [<channel>… \| -clear]` | no tenant argument | in effect |
 | `channel create/versions/source/follow/unfollow/hold/retention/retention-plan/pin/unpin/retire-line`, `key add/list/activate/retire/events/resign`, `release …`, `wellknown` | `<channel>` | in effect |
 | `retention run [<channel>] [-apply]` | a channel, or none | in effect: that tenant's channels. None in effect and no channel: every tenant, as today. None in effect and a channel: refused |

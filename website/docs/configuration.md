@@ -602,7 +602,7 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.pull_max_per_tenant` | integer | `4` | Fetches at once per asking tenant on a replica, never every worker: at most `upstreams.concurrency` − 1, at least 1; `1..32`. |
 | `upstreams.pull_tenant_per_minute` | integer | `60` | Fetches an asking tenant may start in a minute on a replica; `1..100000`. |
 | `upstreams.pull_max_per_host` | integer | `1` | A lazy mirror's first requests fetched at once per upstream host and asking tenant on a replica, a gate apart from runs'; `1..32`. |
-| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
+| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API or with `kista admin credential add`, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
 | `upstreams.client_key` | signer reference | none | The server's [client key](signing-keys.md#the-client-key): the key that signs every credential row's `private_key_jwt` assertion, made for the purpose `client-assertion`, never a channel key. Opened, checked, probed and registered as the client key at start: kista refuses to start on a reference not allowed, a key its source does not have, the wrong purpose, a failed check, or a fingerprint registered to another key; a key source that fails (unreachable, a timeout, access denied) is a warning, the key opened at its first use once the source is back, with no restart. Without it no credential row is written. Not the same reference as a bootstrap channel's `key`. Read at start. |
 | `upstreams.token_max_size` | size | `16KiB` | A credential row's token endpoint: an `access_token` longer than this is no token; `64B..1MiB`. |
 | `upstreams.token_max_life` | duration | `1h` | A credential row's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
@@ -1108,8 +1108,9 @@ bootstrap:
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential naming one of `upstreams.credentials` covers the prefix and allows public
       releases when the upstream makes them; any other name is taken for a credential row and
-      checked so when the plan reads the upstream (a row is written over the API once the server
-      runs: a first start names file entries);
+      checked so when the plan reads the upstream (a row is written over the API or with
+      `kista admin credential add`: a first start's section names a file entry, or a row the CLI
+      wrote before it);
     - the ceilings (`limits.ceilings`): by default 100 upstreams on the server, 1,000 names, 100
       versions per name, 10 keys, and 20,000 cells per upstream counted from the
       DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB

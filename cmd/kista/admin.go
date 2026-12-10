@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,13 +76,18 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   duckdb_extension, a grant without one to * (every type)
   grant list <tenant> [-extension-group g] [-extension x [-type t]]
   grant remove <tenant> <grant-id>
-  attachment add <tenant> <extension> <file|-> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]
-                  a document about a body of the tenant's own source (spec 0011): sbom, vulnerabilities,
-                  review, provenance, notes, report; written as the server (the CLI acts as the OS)
-  attachment list <tenant> <extension> [-body-hash <h>]   the documents the tenant sees (spec 0053)
-  attachment show <tenant> <extension> <id> [-content]
-  attachment readers|administrators|remove <tenant> <extension> <id>
+  attachment add <source> <extension> <file|-> -body-hash <h> -kind <k> -media-type <t> -title <t> [-supersedes <id>]
+                  a document about a body of the source's build of the extension (spec 0011; spec 0053: any
+                  source, tenant:<tenant>, upstream:<name> or a removed upstream's upstream-id:<id>): sbom,
+                  vulnerabilities, review, provenance, notes, report; the server's (the CLI acts as the OS)
+  attachment list <source> <extension> [-body-hash <h>]   every document of the source's entry, whoever wrote it
+  attachment show <source> <extension> <id> [-content]
+  attachment readers|administrators|remove <source> <extension> <id>
                                                   every attachment command takes [-type t]: the name's package type
+  documents list <tenant>                         the entries of any source whose documents the tenant sees beyond
+                                                  its own source's (spec 0053)
+  documents set|clear <tenant> <source> <extension> [-type t]
+                                                  the tenant sees the entry's documents, or no longer
   extension-group add <tenant> <group> [-description …]   a named set of extension names (spec 0017)
   extension-group list <tenant>
   extension-group show <tenant> <group>          the group, its members, its grants
@@ -179,17 +183,16 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   lift a version's take-back (the server's alone): its builds are served
                                                   again and placed by the rules that never placed them, and an
                                                   upstream's version is fetched again
-  catalogue meta [<tenant>] <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
+  catalogue meta <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
                                                   an entry's metadata: its icon and summary (spec 0036), its links
-                                                  and its licence text (spec 0050): without a flag, printed; a
-                                                  member not named keeps its value; without a tenant, the
-                                                  server's, of any source (an upstream's, a deleted
-                                                  tenant's: spec 0053 phase 5b-6). It reads, then
-                                                  writes the whole metadata: a text member someone
-                                                  else changed between the two is overwritten (only
-                                                  the icon is guarded, by its hash)
+                                                  and its licence text (spec 0050), the server's, of any source
+                                                  (an upstream's, a deleted tenant's; spec 0053): without a
+                                                  flag, printed; a member not named keeps its value. It reads,
+                                                  then writes the whole metadata: a text member someone else
+                                                  changed between the two is overwritten (only the icon is
+                                                  guarded, by its hash)
   tenant publisher-key add <tenant> <file.pub|-> [-expires <365d|RFC 3339>]
                    register a public SSH key (ssh-ed25519 or ecdsa-sha2-nistp256) on the tenant: a request it
                    signs publishes as the tenant, into its own source (spec 0023; spec 0053)
@@ -209,8 +212,6 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   and its eager entries; sync fetches the whole matrix
   upstream credential <name> <credential|->       a private upstream's credential: a file entry's name or a
                                                   credential row's (spec 0053 phase 5b-4) (- clears it)
-  upstream credentials                            the server's credentials: the file's entries (names, prefixes),
-                                                  then the rows with the upstreams that name each
   upstream list
   upstream show|remove|pause|resume|public|private <name>
   upstream sync <name> [-dry-run]                 a running kista serve takes the run
@@ -221,6 +222,22 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream extension add <name> <extension> [-versions <v,...>] [-eager]
   upstream extension remove <name> <extension>
   upstream platform|key add|remove <name> <platform|fingerprint>
+  credential list                                 the server's credentials: the file's entries (names, kinds, prefixes,
+                                                  PUBLIC), then the credential rows with the upstreams that name each
+  credential show <name>                          a credential row's members, or a file entry's name, kind, prefixes
+                                                  and allow_public
+  credential add <name> -prefix <https://...> -token-url <url> -client-id <id> [-scope s] [-audience a] [-allow-public]
+                                                  a credential row (spec 0053): a client_credentials login whose
+                                                  assertion the server's client key signs (upstreams.client_key)
+  credential set <name> [-token-url u] [-client-id id] [-scope s] [-audience a] [-allow-public=true|false]
+                                                  change a row: a flag left out keeps its value, -scope '' and
+                                                  -audience '' clear theirs; the name and the prefix never change
+  credential remove <name>                        refused while an upstream names it
+  credential check <name>                         one token request now, its outcome printed (exit 1 unless ok)
+  credential client-key                           the server's client key, opened and claimed as a start does (run it
+                                                  with the server's configuration): its public key's PEM block, which a
+                                                  token endpoint registers, on stdout; its fingerprint and protection
+                                                  on stderr
   license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the catalogue's builds in the tenant, by name, each
                                                   with the entries it is live for and their builds declaring
                                                   it: what an import into each accepts (spec 0035)
@@ -357,6 +374,11 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 
 var errUsage = errors.New("usage")
 
+// errNoProgress ends a paged list whose later page ends where its cursor stood (spec 0053 phase 5c-4,
+// the coordinator's reviews): that page is not printed, the table printed so far stands, and the
+// command exits 1.
+var errNoProgress = errors.New("the list does not advance: a page ended where its cursor stood")
+
 type adminCmd struct {
 	in    io.Reader
 	cfg   config.Config
@@ -377,6 +399,16 @@ func splitPath(p string) (string, string, error) {
 		return "", "", fmt.Errorf("%w: %q is not <tenant>/<channel>", errUsage, p)
 	}
 	return t, c, nil
+}
+
+// sourceArg refuses, as a usage error, an argument that is no source's form (spec 0053 phase 5c-4,
+// the coordinator's review: one grammar for every <source> argument and -source flag): a source is
+// tenant:<name>, upstream:<name> or a removed upstream's upstream-id:<id>.
+func sourceArg(s string) error {
+	if !store.SourceForm(s) {
+		return fmt.Errorf("%w: %q is no source: a source is tenant:<name>, upstream:<name> or upstream-id:<id>", errUsage, s)
+	}
+	return nil
 }
 
 // flags parses flags that may come after positional arguments.
@@ -467,6 +499,10 @@ func (a *adminCmd) dispatch(ctx context.Context, args []string) error {
 		return a.extensionGroup(ctx, sub, args[min(2, len(args)):])
 	case "attachment":
 		return a.attachment(ctx, sub, args[min(2, len(args)):])
+	case "documents": // spec 0053 phase 5c-4
+		return a.documents(ctx, sub, args[min(2, len(args)):])
+	case "credential": // spec 0053 phase 5c-4
+		return a.credential(ctx, sub, args[min(2, len(args)):])
 	case "block":
 		return a.block(ctx, sub, args[min(2, len(args)):])
 	case "upstream":
@@ -831,6 +867,11 @@ func (a *adminCmd) channelSource(ctx context.Context, pos []string, set, mode st
 		a.logf("channel source %s/%s %s cleared", t, c, pos[1])
 		return nil
 	case set != "" || mode != "":
+		if set != "" {
+			if err := sourceArg(set); err != nil {
+				return err
+			}
+		}
 		if set == "" { // the mode alone: the rule's source stays
 			cur, err := a.svc.Releases.Source(ctx, a.actor, t, c, pos[1])
 			if err != nil {
@@ -1017,6 +1058,9 @@ func (a *adminCmd) release(ctx context.Context, sub string, args []string) error
 			}
 		})
 	case sub == "place" && len(pos) == 1 && *name != "" && *source != "" && *version != "":
+		if err := sourceArg(*source); err != nil {
+			return err
+		}
 		rs, existed, err := a.svc.Releases.Place(ctx, a.actor, t, c, *name, release.PlaceOptions{Source: *source, Version: *version,
 			PackageType: *ptype, Private: *private, NotCurrent: *notCurrent})
 		if err != nil {
@@ -1243,10 +1287,10 @@ func reaches(g store.Grant, packageType, extension string) bool {
 	return len(verbs) > 0
 }
 
-// attachment manages documents about the bodies of a tenant's own source's builds (spec 0011; spec
-// 0053 phase 5b-2): the CLI acts as the OS, so what it writes is the server's (any kind, a report
-// too), and it changes any document; it lists what the tenant sees. The server's documents about
-// another source's entry are the API's until 5c.
+// attachment manages documents about the bodies of a source's builds (spec 0011; spec 0053 phases
+// 5b-2 and 5c-4): on the server's scope, as the server's routes do, any source by its form. The CLI
+// acts as the OS, so what it writes is the server's (any kind, a report too); it lists every document
+// of the source's entry, whoever wrote it, and changes any.
 func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) error {
 	fs := flag.NewFlagSet("attachment", flag.ContinueOnError)
 	bodyHash := fs.String("body-hash", "", "")
@@ -1257,15 +1301,20 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 	content := fs.Bool("content", false, "")
 	ptype := fs.String("type", "", "") // spec 0034: the name's package type
 	pos, err := flags(fs, args)
-	if err != nil || len(pos) < 2 {
-		return errUsage
+	if err != nil || len(pos) < 2 || !slices.Contains([]string{"add", "list", "show", "readers", "administrators", "remove"}, sub) {
+		return errUsage // an unknown subcommand is said so before its arguments are read
+	}
+	// spec 0053 phase 5c-4: the server's scope, any source by its form (tenant:<name>, upstream:<name>, a
+	// removed upstream's upstream-id:<id>), as /api/v1/catalogue/{source}/extensions/{ext}/attachments
+	if err := sourceArg(pos[0]); err != nil {
+		return err
 	}
 	typ, err := pkgtype.Parse(*ptype)
 	if err != nil {
 		return err
 	}
-	t, ext := pos[0], pos[1]
-	sc, pkg := attachment.Scope{Tenant: t}, pkgtype.Key{Type: typ, Name: ext}
+	src, ext := pos[0], pos[1]
+	sc, pkg := attachment.Scope{Source: src}, pkgtype.Key{Type: typ, Name: ext}
 	withBlob := func() (func(), error) {
 		svc, err := app.BlobService(ctx, a.cfg, a.svc.Store, slog.New(slog.NewTextHandler(a.errw, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		if err != nil {
@@ -1295,7 +1344,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		if err != nil {
 			return err
 		}
-		a.logf("attachment add %s %s %s %s", t, ext, x.Kind, x.ID)
+		a.logf("attachment add %s %s %s %s", src, ext, x.Kind, x.ID)
 		fmt.Fprintln(a.out, x.ID)
 	case sub == "list" && len(pos) == 2:
 		all, err := a.svc.Attachments.List(ctx, a.actor, sc, pkg, "")
@@ -1310,13 +1359,15 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		for _, x := range attachment.Heads(all) {
 			heads[x.ID] = true
 		}
-		a.table("ID\tSOURCE\tBODY\tKIND\tTITLE\tWRITTEN BY\tVISIBILITY\tHEAD\tSUMMARY", func(w io.Writer) {
+		// every document of the source's entry, whoever wrote it, and the server's a purged build's
+		// tombstone keeps (BUILD PURGED)
+		a.table("ID\tSOURCE\tBODY\tKIND\tTITLE\tWRITTEN BY\tVISIBILITY\tHEAD\tBUILD PURGED\tSUMMARY", func(w io.Writer) {
 			for _, x := range all {
 				if *bodyHash != "" && x.BodyHash != *bodyHash {
 					continue
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\t%s\n", x.ID, store.Label(labels, x.Source), x.BodyHash[:12], x.Kind, x.Title,
-					x.WrittenBy, x.Visibility, heads[x.ID], x.Summary)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%v\t%v\t%s\n", x.ID, store.Label(labels, x.Source), x.BodyHash[:12], x.Kind, x.Title,
+					x.WrittenBy, x.Visibility, heads[x.ID], x.BuildPurged, x.Summary)
 			}
 		})
 	case sub == "show" && len(pos) == 3:
@@ -1342,11 +1393,14 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		fmt.Fprintf(a.out, "%s %s %q\nsource %s, body %s\nmedia type %s, %d bytes, sha256 %s\nwritten by the %s (%s), %s\nsummary %s\n",
 			x.ID, x.Kind, x.Title, store.Label(labels, x.Source), x.BodyHash, x.MediaType, x.Size, x.ContentHash, x.WrittenBy, x.AttachedBy,
 			x.Visibility, x.Summary)
+		if x.BuildPurged {
+			fmt.Fprintln(a.out, "build purged: only a purged build's tombstone holds the body")
+		}
 	case (sub == "readers" || sub == "administrators") && len(pos) == 3:
 		if _, err := a.svc.Attachments.SetVisibility(ctx, a.actor, sc, pkg, pos[2], sub, 0); err != nil {
 			return err
 		}
-		a.logf("attachment %s %s %s %s", sub, t, ext, pos[2])
+		a.logf("attachment %s %s %s %s", sub, src, ext, pos[2])
 	case sub == "remove" && len(pos) == 3:
 		done, err := withBlob()
 		if err != nil {
@@ -1356,7 +1410,7 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 		if err := a.svc.Attachments.Remove(ctx, a.actor, sc, pkg, pos[2]); err != nil {
 			return err
 		}
-		a.logf("attachment remove %s %s %s", t, ext, pos[2])
+		a.logf("attachment remove %s %s %s", src, ext, pos[2])
 	default:
 		return errUsage
 	}
@@ -1775,34 +1829,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		for _, n := range u.Discovered {
 			fmt.Fprintln(a.out, n)
 		}
-	case sub == "credentials" && len(pos) == 0:
-		a.table("NAME\tKIND\tPREFIXES\tPUBLIC", func(w io.Writer) {
-			for _, i := range a.svc.Upstreams.Credentials.Infos() {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%v\n", i.Name, i.Kind, strings.Join(i.Prefixes, ","), i.AllowPublic)
-			}
-		})
-		// spec 0053 phase 5b-4: the credential rows a server administrator writes, each with the
-		// upstreams that name it ("-": none does)
-		rows, err := a.svc.Credentials.List(ctx, a.actor)
-		if err != nil {
-			return err
-		}
-		if len(rows) > 0 {
-			fmt.Fprintln(a.out)
-			a.table("ROW\tPREFIX\tTOKEN HOST\tPUBLIC\tUSED BY", func(w io.Writer) {
-				for _, c := range rows {
-					host := ""
-					if tu, err := url.Parse(c.TokenURL); err == nil {
-						host = tu.Host
-					}
-					used := make([]string, len(c.UsedBy))
-					for i, u := range c.UsedBy {
-						used[i] = u.Upstream
-					}
-					fmt.Fprintf(w, "%s\t%s\t%s\t%v\t%s\n", c.Name, c.Prefix, host, c.AllowPublic, cmp.Or(strings.Join(used, ","), "-"))
-				}
-			})
-		}
 	case sub == "sync" && len(pos) == 1:
 		if _, err := a.svc.Upstreams.Sync(ctx, a.actor, pos[0], *dryRun); err != nil {
 			return err
@@ -1844,31 +1870,36 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			return fmt.Errorf("%w: -outcome is one of %s", errUsage, strings.Join(append(upstream.CellOutcomes(), upstream.NotAsked), ", "))
 		}
 		// the first page before the table: an unknown upstream or a refusal fails the command (exit 1);
-		// a later page's failure is printed where it stopped
+		// a later page's failure, or a page that does not advance, ends the table and exits 1 (spec
+		// 0053 phase 5c-4, the coordinator's review)
 		cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500)
 		if err != nil {
 			return err
 		}
+		key := func(c store.UpstreamCell) [3]string { return [3]string{c.DuckDBVersion, c.Platform, c.Name} }
 		a.table("DUCKDB\tPLATFORM\tNAME\tOUTCOME\tFETCHED\tDETAIL", func(w io.Writer) {
-			for first := true; ; first = false {
-				if !first {
-					if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500); err != nil {
-						fmt.Fprintf(w, "error: %v\n", err)
-						return
-					}
-				}
+			for {
 				for _, c := range cs {
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", c.DuckDBVersion, c.Platform, c.Name, c.Outcome, ts(c.FetchedAt), c.Detail)
 				}
 				if len(cs) < 500 {
 					return
 				}
-				l := cs[len(cs)-1]
-				after = [3]string{l.DuckDBVersion, l.Platform, l.Name}
+				after = key(cs[len(cs)-1])
+				if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500); err != nil {
+					return
+				}
+				// a page that ends where the cursor stood does not advance: none of it is printed
+				if len(cs) > 0 && key(cs[len(cs)-1]) == after {
+					err = errNoProgress
+					return
+				}
 			}
 		})
+		return err
 	case sub == "channels" && len(pos) == 1: // spec 0053 phase 5c-2 (P35): a live upstream's name or upstream-id:<id>
-		// the first page before the table, as cells: an unknown upstream fails the command (exit 1)
+		// the first page before the table, as cells: an unknown upstream fails the command (exit 1); a
+		// later page's failure, or a page that does not advance, ends the table and exits 1
 		const page = 500
 		chs, err := a.svc.Upstreams.Channels(ctx, a.actor, pos[0], "", page)
 		if err != nil {
@@ -1882,12 +1913,18 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				if len(chs) < page {
 					return
 				}
-				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], chs[len(chs)-1].ChannelID, page); err != nil {
-					fmt.Fprintf(w, "error: %v\n", err)
+				cursor := chs[len(chs)-1].ChannelID
+				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], cursor, page); err != nil {
+					return
+				}
+				// a page that ends where the cursor stood does not advance: none of it is printed
+				if len(chs) > 0 && chs[len(chs)-1].ChannelID == cursor {
+					err = errNoProgress
 					return
 				}
 			}
 		})
+		return err
 	default:
 		return errUsage
 	}
@@ -2572,6 +2609,7 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		return fmt.Errorf("%w: catalogue purge <build-id> takes no -type: the id names the build, whatever its type", errUsage)
 	}
 	if *reason != "" && sub != "take-back" || *dropReleases && sub != "purge" ||
+		*source != "" && sub != "list" && sub != "take-backs" || // -source is the lists' (spec 0053 phase 5c-4)
 		(sub == "take-back" || sub == "lift" || sub == "purge") && (*source != "" || *name != "" || *private) ||
 		sub == "take-backs" && *private ||
 		metaFlags && sub != "meta" || sub == "meta" && (*source != "" || *name != "" || *private || *reason != "") ||
@@ -2580,6 +2618,18 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	}
 	if sub == "sources" && len(set) > 0 { // every source, whatever its type
 		return errUsage
+	}
+	// spec 0053 phase 5c-4: a source in a malformed form is a usage error, an argument or -source
+	at := map[string]int{"meta": 0, "take-back": 0, "lift": 0, "show": 1}
+	if i, ok := at[sub]; ok && len(pos) > i {
+		if err := sourceArg(pos[i]); err != nil {
+			return err
+		}
+	}
+	if *source != "" {
+		if err := sourceArg(*source); err != nil {
+			return err
+		}
 	}
 	switch {
 	case sub == "sources" && len(pos) == 1: // spec 0053 phase 5b-5 (P24)
@@ -2596,10 +2646,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 				fmt.Fprintf(w, "%s\t%s\t%s\t%t\t%t\t%s\n", x.Label(), x.Kind, x.Name, x.Own, x.Removed, up)
 			}
 		})
-	case sub == "meta" && len(pos) == 3:
-		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
-	case sub == "meta" && len(pos) == 2: // spec 0053 phase 5b-6: the server's, any source (an upstream's, a deleted tenant's)
-		return a.catalogueMeta(ctx, append([]string{""}, pos...), typ, metaFlags, edit)
+	case sub == "meta" && len(pos) == 2: // spec 0053 phases 5b-6 and 5c-4: the server's route, any source (an upstream's, a deleted tenant's)
+		return a.catalogueMeta(ctx, pos[0], pos[1], typ, metaFlags, edit)
 	case sub == "take-back" && len(pos) == 3 && *reason != "": // spec 0053 phase 5b-1: the server's, any source
 		tb, err := a.svc.Releases.TakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2], *reason)
 		if err != nil {
@@ -2758,11 +2806,11 @@ type metaEdit struct {
 	clearIcon bool
 }
 
-// catalogueMeta prints an entry's metadata or, given a flag, writes it (spec 0036): it reads the
-// current metadata and writes the whole of it, a member not named keeping its value (the icon by
-// its hash).
-func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, write bool, e metaEdit) error {
-	cur, err := a.svc.Releases.EntryMeta(ctx, a.actor, pos[0], typ, pos[1], pos[2])
+// catalogueMeta prints an entry's metadata or, given a flag, writes it (spec 0036), on the server's
+// route (spec 0053 phase 5c-4): it reads the current metadata and writes the whole of it, a member not
+// named keeping its value (the icon by its hash).
+func (a *adminCmd) catalogueMeta(ctx context.Context, source, name, typ string, write bool, e metaEdit) error {
+	cur, err := a.svc.Releases.EntryMeta(ctx, a.actor, "", typ, source, name)
 	if err != nil {
 		return err
 	}
@@ -2806,11 +2854,11 @@ func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, 
 	case cur.IconSHA256 != "":
 		w.Icon = &release.IconInput{Keep: cur.IconSHA256}
 	}
-	v, err := a.svc.Releases.SetEntryMeta(ctx, a.actor, pos[0], typ, pos[1], pos[2], w)
+	v, err := a.svc.Releases.SetEntryMeta(ctx, a.actor, "", typ, source, name, w)
 	if err != nil {
 		return err
 	}
-	a.logf("catalogue meta %s", strings.Join(slices.DeleteFunc(slices.Clone(pos), func(s string) bool { return s == "" }), " "))
+	a.logf("catalogue meta %s %s", source, name)
 	a.printMeta(v, true)
 	return nil
 }
@@ -2882,6 +2930,11 @@ func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string, 
 	t, c, err := splitPath(pos[0])
 	if err != nil {
 		return err
+	}
+	if len(pos) == 2 {
+		if err := sourceArg(pos[1]); err != nil {
+			return err
+		}
 	}
 	var vs []release.FollowView
 	switch {

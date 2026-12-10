@@ -176,9 +176,10 @@ A tenant sees a document when:
 1. the tenant **is the document's source** (a developer sees the server's report about its own build);
 2. a server administrator **made the entry's documents visible to the tenant**: a row per (tenant,
    package type, source, name), written with `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}`
-   and removed with `DELETE` on the same path. By a row the tenant sees the server's documents and
-   the source's own `readers` heads, never a document the source keeps to its administrators (nor
-   an older version behind one); or
+   (`kista admin documents set <tenant> <source> <extension>`) and removed with `DELETE` on the
+   same path (`documents clear`). By a row the tenant sees the server's documents and the source's
+   own `readers` heads, never a document the source keeps to its administrators (nor an older
+   version behind one); or
 3. the document was **written by an upstream source** (a remote's index filtered what it brings;
    kista brings none yet).
 
@@ -256,21 +257,32 @@ A channel-scoped grant neither attaches nor removes: an attachment shows in ever
 ### CLI
 
 ```bash
-kista admin -config kista.yaml attachment add acme httpfs sbom.cdx.json \
+kista admin -config kista.yaml attachment add tenant:acme maps sbom.cdx.json \
   -body-hash <hash> -kind sbom -media-type application/vnd.cyclonedx+json -title "SBOM 1.2.0"
-kista admin -config kista.yaml attachment list acme httpfs [-body-hash <hash>]
-kista admin -config kista.yaml attachment show acme httpfs <id> [-content]
-kista admin -config kista.yaml attachment readers|administrators acme httpfs <id>
-kista admin -config kista.yaml attachment remove acme httpfs <id>
+kista admin -config kista.yaml attachment add upstream:core httpfs report.json \
+  -body-hash <hash> -kind report -media-type application/vnd.kista.report+json -title "Report 2026-12"
+kista admin -config kista.yaml attachment list upstream:core httpfs [-body-hash <hash>]
+kista admin -config kista.yaml attachment show upstream:core httpfs <id> [-content]
+kista admin -config kista.yaml attachment readers|administrators upstream:core httpfs <id>
+kista admin -config kista.yaml attachment remove upstream:core httpfs <id>
+kista admin -config kista.yaml documents set beta upstream:core httpfs   # beta sees them
+kista admin -config kista.yaml documents list beta
+kista admin -config kista.yaml documents clear beta upstream:core httpfs
 ```
 
-`add` reads the document from a file, or from stdin with `-`. `-body-hash`, `-kind`, `-media-type`
-and `-title` are required; `-supersedes <id>` makes it a new version. It prints the new document's
-id. These commands act on the tenant's routes as the OS, a server administrator: `add` writes a
-document of the server's (any kind, a report too) about the tenant's own source's build, `list` shows
-what the tenant sees, with each document's `SOURCE` and `WRITTEN BY`, and `readers`, `administrators`
-and `remove` change any of them. Documents about another source's builds and a tenant's visibility
-rows are the API's until the CLI gains them.
+These commands act as the server's routes do, as the OS, a server administrator. The first argument
+is a source by [its form](api.md#a-sources-forms): a tenant's own (`tenant:<name>`), an upstream's
+(`upstream:<name>`), or a removed upstream's (`upstream-id:<id>`: the `ID` `kista admin upstream
+list` showed while it was live; `kista admin catalogue sources <tenant>` lists a removed upstream
+that still has builds by that form, `REMOVED` `true`). `add` reads the document from a file, or from
+stdin with `-`. `-body-hash`, `-kind`, `-media-type` and `-title` are required; `-supersedes <id>`
+makes it a new version. It writes a document of the server's (any kind, a report too) about a body
+of the source's build of the extension, and prints its id. `list` shows every document of the
+source's entry, whoever wrote it, with each one's `WRITTEN BY` and whether only a purged build's
+tombstone holds its body (`BUILD PURGED`); `readers`, `administrators` and `remove` change any of
+them. `documents set` and `documents clear` write a tenant's [visibility row](#who-sees-a-document)
+of an entry, and `documents list` reads a tenant's rows, as the `…/documents` routes do. What a
+tenant sees is read on its own routes ([API](#api)).
 
 ### API
 
@@ -303,7 +315,8 @@ A tenant's routes:
 
 The server's routes, a server administrator's; `{source}` is `tenant:<name>`, `upstream:<name>`, or
 a removed upstream's `upstream-id:<id>` (its `id`, which its answer and `kista admin upstream show`
-give; spec 0053 phase 5b-5):
+gave while it was live; the catalogue's sources list names a removed upstream that still has builds
+by that form):
 
 | Route | What |
 | --- | --- |

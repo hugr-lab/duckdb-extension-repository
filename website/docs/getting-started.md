@@ -176,9 +176,10 @@ upstreams:
 ```
 
 kista opens the key at its next start. Its public key, which the token endpoint registers, is at
-`GET /api/v1/credentials/client-key` and on the console's server **Credentials** page. A server
-administrator then writes a [credential row](upstreams.md#credential-rows) over the API, with no edit
-of this file and no restart; the row's own `allow_public` says whether what it brings may be made
+`GET /api/v1/credentials/client-key`, on the console's server **Credentials** page and from
+`kista admin credential client-key`. A server administrator then writes a
+[credential row](upstreams.md#credential-rows) over the API or with `kista admin credential add`, with
+no edit of this file and no restart; the row's own `allow_public` says whether what it brings may be made
 public (see [Security](security.md#credential-rows)).
 
 ## Put an extension into the channel

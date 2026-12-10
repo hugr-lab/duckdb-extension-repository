@@ -250,6 +250,41 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   - The API's routes, a token's canonical audience (`<public_url>/<tenant>`), the console's paths and
     the events keep the tenant's name.
 
+### The CLI's server forms (spec 0053, phase 5c-4)
+
+No migration: the schema stays at 76. No route changes. `kista admin` gains the server's forms of
+what the API had; the old forms below are usage errors (exit `2`), and scripts move:
+
+- **Credentials** ([Commands](commands.md#credentials)): `upstream credentials` is `credential list`
+  (the same two tables). New: `credential show`, `add`, `set`, `remove` and `check` write and check
+  [credential rows](../upstreams.md#credential-rows) as `/api/v1/credentials` does (`check` exits
+  `1` unless the outcome is `ok`), and `credential client-key` prints the server's client key's
+  public key alone on standard output, its fingerprint and protection on standard error.
+  `credential set` keeps every member a flag leaves out, unlike the API's `PUT`. `upstream
+  credential <name> <credential>` is unchanged.
+- **Attachments**: `attachment add|list|show|readers|administrators|remove` take a source in place
+  of a tenant: `attachment list acme geo` is `attachment list tenant:acme geo`, and an upstream's
+  entry is `upstream:<name>` (a removed one's `upstream-id:<id>`). They act as the server's routes
+  do: `list` shows every document of the source's entry (it showed what the tenant saw, other sources'
+  documents through its visibility rows among them; a tenant's view is read on its routes), with a
+  `BUILD PURGED` column. A first argument that is no source's form is a usage error.
+- **Visibility rows**: `documents list <tenant>`, `documents set <tenant> <source> <extension>` and
+  `documents clear …` read and write a tenant's rows, as `GET`, `PUT` and `DELETE
+  /api/v1/tenants/{t}/documents…` do, with the same events.
+- **Metadata**: `catalogue meta <tenant> <source> <name>` is `catalogue meta <source> <name>`, the
+  server's route, which reads and writes every source's entry, a deleted tenant's too (an entry's
+  metadata is the catalogue's, not a tenant's).
+- **A malformed source is a usage error** (exit `2`; it was `1`, and `catalogue list` and
+  `license list -source` answered an empty table, exit `0`) in every command that takes one, as an
+  argument or as `-source`: `catalogue meta`, `take-back`, `lift`, `show`, `list` and `take-backs`,
+  `channel follow`, `unfollow` and `source -set`, `release place`, `license …`, `attachment` and
+  `documents`. A source is `tenant:<name>`, `upstream:<name>` or `upstream-id:<id>`. `-source` on
+  a subcommand that takes none (`catalogue add` and `show`, `license verify`) is a usage error too,
+  as on the others it was.
+- **Paged lists stop on a failure**: `upstream cells`, `upstream channels` and `documents list`
+  exit `1` when a later page fails or ends where its cursor stood (the rows read before it
+  printed); `upstream cells` and `upstream channels` printed an `error:` line and exited `0`.
+
 ### The catalogue for a channel's administrators (spec 0053, phase 5c-3)
 
 No migration: the schema stays at 76. No route is added or removed.

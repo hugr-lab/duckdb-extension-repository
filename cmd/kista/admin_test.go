@@ -268,7 +268,7 @@ func TestAdminCLI(t *testing.T) {
 		t.Fatalf("catalogue show: %q", got)
 	}
 	// spec 0036: an entry's metadata, each flag keeping the field it does not name
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "summary: -") || !strings.Contains(got, "icon: -") {
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor"); !strings.Contains(got, "summary: -") || !strings.Contains(got, "icon: -") {
 		t.Fatalf("catalogue meta: %q", got)
 	}
 	iconFile := filepath.Join(t.TempDir(), "icon.png")
@@ -282,36 +282,36 @@ func TestAdminCLI(t *testing.T) {
 	}
 	sum := sha256.Sum256(pngBuf.Bytes())
 	iconLine := "icon: " + hex.EncodeToString(sum[:]) + " 64x64"
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-icon", iconFile); !strings.Contains(got, iconLine) {
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-icon", iconFile); !strings.Contains(got, iconLine) {
 		t.Fatalf("catalogue meta -icon: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "Secrets"); !strings.Contains(got, "summary: Secrets") ||
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "Secrets"); !strings.Contains(got, "summary: Secrets") ||
 		!strings.Contains(got, iconLine) {
 		t.Fatalf("catalogue meta -summary keeps the icon: %q", got)
 	}
 	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "summary: Secrets\n"+iconLine+"\n") {
 		t.Fatalf("catalogue show with the summary and the icon: %q", got)
 	}
-	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-icon", "") // an empty file name
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-clear-icon"); !strings.Contains(got, "summary: Secrets") ||
+	run(2, "catalogue", "meta", "tenant:acme", "tresor", "-icon", "") // an empty file name
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-clear-icon"); !strings.Contains(got, "summary: Secrets") ||
 		!strings.Contains(got, "icon: -") {
 		t.Fatalf("catalogue meta -clear-icon keeps the summary: %q", got)
 	}
 	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "summary: Secrets") {
 		t.Fatalf("catalogue show with the summary: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-clear-summary"); !strings.Contains(got, "summary: -") {
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-clear-summary"); !strings.Contains(got, "summary: -") {
 		t.Fatalf("catalogue meta -clear-summary: %q", got)
 	}
 	// spec 0050: the links and the licence text, each flag keeping the members it does not name
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "docs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor"); !strings.Contains(got, "docs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
 		t.Fatalf("catalogue meta without links: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-docs", "https://docs.example/tresor", "-license", "Apache-2.0",
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-docs", "https://docs.example/tresor", "-license", "Apache-2.0",
 		"-summary", "Secrets"); !strings.Contains(got, "summary: Secrets\nicon: -\ndocs: https://docs.example/tresor\nhomepage: -\nrepository: -\nlicense: Apache-2.0\n") {
 		t.Fatalf("catalogue meta -docs -license: %q", got)
 	}
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-homepage", "https://tresor.example", "-repository",
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-homepage", "https://tresor.example", "-repository",
 		"https://github.com/hugr-lab/tresor", "-clear-docs"); !strings.Contains(got,
 		"summary: Secrets\nicon: -\ndocs: -\nhomepage: https://tresor.example\nrepository: https://github.com/hugr-lab/tresor\nlicense: Apache-2.0\n") {
 		t.Fatalf("catalogue meta -homepage -repository -clear-docs keeps the rest: %q", got)
@@ -319,27 +319,23 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
 		t.Fatalf("catalogue show with the links: %q", got)
 	}
-	// without a tenant: the server's route, any source (spec 0053 phase 5b-6, the coordinator's review)
-	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
-		t.Fatalf("catalogue meta without a tenant reads: %q", got)
-	}
-	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "Secrets kept"); !strings.Contains(got, "summary: Secrets kept\n") {
-		t.Fatalf("catalogue meta without a tenant writes: %q", got)
-	}
-	run(0, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "Secrets")
-	run(2, "catalogue", "meta", "tresor")                                                        // a source and a name, at least
-	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-docs", "http://docs.example") // not https
-	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-license", "two\nlines")
-	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-homepage", "https://x.example", "-clear-homepage") // contradicting flags
-	run(2, "catalogue", "list", "acme", "-clear-license")                                                             // meta's flag
-	if got := run(0, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-clear-homepage", "-clear-repository", "-clear-license",
+	// spec 0053 phase 5c-4: the server's route only, any source; the tenant's form is a usage error
+	// (TestRemovedCommandsUsage)
+	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor")
+	run(2, "catalogue", "meta", "tresor") // a source and a name
+	run(1, "catalogue", "meta", "tenant:nope", "tresor")
+	run(1, "catalogue", "meta", "tenant:acme", "tresor", "-docs", "http://docs.example") // not https
+	run(1, "catalogue", "meta", "tenant:acme", "tresor", "-license", "two\nlines")
+	run(2, "catalogue", "meta", "tenant:acme", "tresor", "-homepage", "https://x.example", "-clear-homepage") // contradicting flags
+	run(2, "catalogue", "list", "acme", "-clear-license")                                                     // meta's flag
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-clear-homepage", "-clear-repository", "-clear-license",
 		"-clear-summary"); !strings.Contains(got, "summary: -\nicon: -\ndocs: -\nhomepage: -\nrepository: -\nlicense: -\n") {
 		t.Fatalf("catalogue meta cleared: %q", got)
 	}
-	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "x", "-clear-summary") // contradicting flags
-	run(2, "catalogue", "list", "acme", "-summary", "x")                                            // meta's flag
-	run(1, "catalogue", "meta", "acme", "tenant:acme", "nothere")
-	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-summary", "two\nlines")
+	run(2, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "x", "-clear-summary") // contradicting flags
+	run(2, "catalogue", "list", "acme", "-summary", "x")                                    // meta's flag
+	run(1, "catalogue", "meta", "tenant:acme", "nothere")
+	run(1, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "two\nlines")
 	run(2, "catalogue", "add", "acme", file) // no -name
 	// spec 0053 phase 5b-1: the server's purge, a build's id naming it server-wide (the tenant's form is
 	// a usage error)
@@ -351,7 +347,7 @@ func TestAdminCLI(t *testing.T) {
 	// -early goes with a source's hold (spec 0053 phase 4d)
 	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0", "-early")
 
-	run(1, "channel", "follow", "acme/prod", "tenant") // malformed: tenant:<the tenant's name>
+	run(2, "channel", "follow", "acme/prod", "tenant") // malformed (spec 0053 phase 5c-4: a usage error)
 	if got := run(0, "channel", "follow", "acme/prod"); !strings.Contains(got, "SOURCE") {
 		t.Fatalf("channel follow: %q", got)
 	}
@@ -380,29 +376,30 @@ func TestAdminCLI(t *testing.T) {
 	sbom := filepath.Join(dir, "sbom.json")
 	os.WriteFile(sbom, []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library"}]}`), 0o600)
 	addAtt := func(want int, file, kind string) string {
-		return strings.TrimSpace(run(want, "attachment", "add", "acme", "tresor", file, "-body-hash", bodyHash.String(), "-kind", kind,
+		return strings.TrimSpace(run(want, "attachment", "add", "tenant:acme", "tresor", file, "-body-hash", bodyHash.String(), "-kind", kind,
 			"-media-type", "application/vnd.cyclonedx+json", "-title", "SBOM"))
 	}
-	addAtt(1, sbom, "review")                                            // a CycloneDX document is not a review
-	addAtt(1, filepath.Join(dir, "k.db"), "sbom")                        // not JSON
-	run(2, "attachment", "add", "acme", "tresor", sbom, "-kind", "sbom") // no -body-hash
+	addAtt(1, sbom, "review")                                                   // a CycloneDX document is not a review
+	addAtt(1, filepath.Join(dir, "k.db"), "sbom")                               // not JSON
+	run(2, "attachment", "add", "tenant:acme", "tresor", sbom, "-kind", "sbom") // no -body-hash
 	aid := addAtt(0, sbom, "sbom")
-	// spec 0053 phase 5b-2: the CLI acts as the OS, so its documents are the server's, about the
-	// tenant's own source's build
-	if got := run(0, "attachment", "list", "acme", "tresor"); !strings.Contains(got, aid) || !strings.Contains(got, `"components":1`) ||
+	// spec 0053 phase 5b-2: the CLI acts as the OS, so its documents are the server's; phase 5c-4: on
+	// the server's scope, the source named by its form (the tenant's own source's build here;
+	// TestAdminAttachmentSources has the others)
+	if got := run(0, "attachment", "list", "tenant:acme", "tresor"); !strings.Contains(got, aid) || !strings.Contains(got, `"components":1`) ||
 		!strings.Contains(got, "administrators") || !strings.Contains(got, "tenant:acme") || !strings.Contains(got, "server") {
 		t.Fatalf("attachment list: %q", got)
 	}
-	if got := run(0, "attachment", "show", "acme", "tresor", aid, "-content"); !strings.Contains(got, "CycloneDX") {
+	if got := run(0, "attachment", "show", "tenant:acme", "tresor", aid, "-content"); !strings.Contains(got, "CycloneDX") {
 		t.Fatalf("attachment content: %q", got)
 	}
-	run(0, "attachment", "readers", "acme", "tresor", aid)
-	if got := run(0, "attachment", "show", "acme", "tresor", aid); !strings.Contains(got, "readers") {
+	run(0, "attachment", "readers", "tenant:acme", "tresor", aid)
+	if got := run(0, "attachment", "show", "tenant:acme", "tresor", aid); !strings.Contains(got, "readers") {
 		t.Fatalf("attachment show: %q", got)
 	}
 	// spec 0053: the feed, its offer and attestation keys are gone
-	run(2, "attachment", "feedable", "acme", "tresor", aid)
-	run(2, "attachment", "unfeedable", "acme", "tresor", aid)
+	run(2, "attachment", "feedable", "tenant:acme", "tresor", aid)
+	run(2, "attachment", "unfeedable", "tenant:acme", "tresor", aid)
 	run(2, "attestation-key", "list", "acme")
 	run(2, "feed", "list", "acme")
 	// spec 0053 phase 5b-4: the client key is the server's setting; the command is gone (an unknown one)
@@ -410,8 +407,8 @@ func TestAdminCLI(t *testing.T) {
 		{"client-key", "retire", "acme", "x"}, {"client-key"}} {
 		runErr(2, args...)
 	}
-	run(0, "attachment", "remove", "acme", "tresor", aid)
-	run(1, "attachment", "show", "acme", "tresor", aid)
+	run(0, "attachment", "remove", "tenant:acme", "tresor", aid)
+	run(1, "attachment", "show", "tenant:acme", "tresor", aid)
 	run(0, "release", "yank", "acme/prod", rid)
 	run(1, "release", "yank", "acme/prod", rid)
 	// blocks
@@ -504,13 +501,13 @@ func TestAdminCLI(t *testing.T) {
 		runErr(2, args...)
 	}
 	run(2, "upstream", "hold", "acme", "core", "2d") // removed: the channel's hold (spec 0053 phase 4d)
-	// the server's credentials (spec 0053 phase 5b-4): the file's entries, then the rows, each with the
-	// upstreams that name it
-	if got := run(0, "upstream", "credentials"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
-		t.Fatalf("upstream credentials without a row: %q", got)
+	// the server's credentials (spec 0053 phase 5b-4; phase 5c-4: credential list): the file's entries,
+	// then the rows, each with the upstreams that name it
+	if got := run(0, "credential", "list"); !strings.Contains(got, "NAME") || strings.Contains(got, "TOKEN HOST") {
+		t.Fatalf("credential list without a row: %q", got)
 	}
 	credentialRowInUse(t, filepath.Join(dir, "k.db"))
-	listed := run(0, "upstream", "credentials")
+	listed := run(0, "credential", "list")
 	var line []string
 	for _, l := range strings.Split(listed, "\n") {
 		if f := strings.Fields(l); len(f) > 0 && f[0] == "enterest" {
@@ -520,7 +517,7 @@ func TestAdminCLI(t *testing.T) {
 	if !strings.Contains(listed, "ROW") || !strings.Contains(listed, "TOKEN HOST") || !strings.Contains(listed, "USED BY") ||
 		strings.Join(line, " ") != "enterest https://source.example/acme idp.example:8443 false private-mirror" ||
 		strings.Contains(listed, "client-1") || strings.Contains(listed, "/oauth2/token") {
-		t.Fatalf("upstream credentials: %q", listed)
+		t.Fatalf("credential list: %q", listed)
 	}
 	// its own DuckDB versions (spec 0053 phase 4b): registered ones; - for the server's
 	run(1, "upstream", "duckdb-versions", "core", "v9.9.9")
@@ -741,7 +738,7 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
 	run(2, "catalogue", "take-back", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE") // no tenant: a source
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "9.9", "-reason", "CVE")         // not arrived: its row all the same
-	run(1, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed: tenant:<name>, upstream:<name> or upstream-id:<id>
+	run(2, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed (spec 0053 phase 5c-4: a usage error)
 	run(1, "catalogue", "take-back", "upstream:core", "geo", "1.0", "-reason", "CVE")       // no upstream of the name on the server
 	run(1, "catalogue", "take-back", "tenant:nope", "geo", "1.0", "-reason", "CVE")
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
@@ -1014,8 +1011,9 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 }
 
 // Spec 0053 phase 5c-1 (P31): what kista says names no history: a removed command, a removed flag or
-// a command's removed form (the tenant an upstream or bundle command took) is an unknown one, a usage
-// error (exit 2) naming nothing that was.
+// a command's removed form (the tenant an upstream or bundle command took; phase 5c-4: an attachment's
+// or catalogue meta's tenant, upstream credentials) is an unknown one, a usage error (exit 2) naming
+// nothing that was.
 func TestRemovedCommandsUsage(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "kista.yaml")
@@ -1050,6 +1048,15 @@ func TestRemovedCommandsUsage(t *testing.T) {
 		{"upstream", "remove", "acme", "core"}, {"bundle", "reset", "acme", "core"},
 		{"upstream", "extension", "remove", "acme", "core", "x"}, {"upstream", "platform", "remove", "acme", "core", "linux_amd64"},
 		{"upstream", "key", "remove", "acme", "core", "sha256:x"}, {"catalogue", "purge", "acme", "b", "-drop-releases"},
+		// phase 5c-4: upstream credentials is credential list; the attachment and catalogue meta commands
+		// name a source, not a tenant (the destructive forms among them)
+		{"upstream", "credentials"},
+		{"attachment", "add", "acme", "geo", "sbom.json", "-body-hash", strings.Repeat("d", 64), "-kind", "sbom", "-media-type",
+			"application/vnd.cyclonedx+json", "-title", "SBOM"},
+		{"attachment", "list", "acme", "geo"}, {"attachment", "show", "acme", "geo", "a"}, {"attachment", "readers", "acme", "geo", "a"},
+		{"attachment", "administrators", "acme", "geo", "a"}, {"attachment", "remove", "acme", "geo", "a"},
+		{"catalogue", "meta", "acme", "tenant:acme", "geo"}, {"catalogue", "meta", "acme", "tenant:acme", "geo", "-summary", "x"},
+		{"catalogue", "meta", "acme", "tenant:acme", "geo", "-clear-icon"},
 	} {
 		if got, _, _ := strings.Cut(run(2, args...), "usage:"); strings.Contains(got, "was removed") || strings.Contains(got, "takes no tenant") {
 			t.Errorf("%v names its history: %q", args, got)

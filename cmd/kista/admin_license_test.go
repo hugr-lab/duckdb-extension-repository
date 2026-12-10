@@ -91,7 +91,7 @@ func TestAdminLicense(t *testing.T) {
 		run(2, "", append([]string{"license"}, sub...)...)
 	}
 	run(1, "", "license", "import", "acme", lic, "-source", "tenant:acme") // no live build of tresor declares a key
-	run(1, "", "license", "import", "acme", lic, "-source", "tenant")      // malformed: tenant:<the tenant's name>
+	run(2, "", "license", "import", "acme", lic, "-source", "tenant")      // malformed (spec 0053 phase 5c-4: a usage error)
 	if got := run(0, "", "license", "keys", "acme"); strings.Contains(got, "tresor") {
 		t.Fatalf("keys before any were recorded: %q", got)
 	}

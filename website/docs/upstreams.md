@@ -1444,7 +1444,7 @@ upstreams:
 | `allow` | CIDRs with ports where the token endpoint lives, beside `egress.allow` (`client_credentials` only) |
 
 ```bash
-kista admin -config /etc/kista/kista.yaml upstream credentials       # the file's entries, then the rows
+kista admin -config /etc/kista/kista.yaml credential list            # the file's entries, then the rows
 kista admin -config /etc/kista/kista.yaml upstream add hugr -kind repository \
   -prefix https://kista.hugr.example/hugr/prod -keys sha256:3f9a… \
   -platforms linux_amd64 -extensions tresor -credential hugr
@@ -1476,16 +1476,31 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
 ### Credential rows {#credential-rows}
 
 A server administrator connects a private upstream without the server's file and without a restart:
-a **credential row**, written over the API. It is an OAuth 2.0 `client_credentials` login with one
-client authentication, `private_key_jwt`, and it holds **no secret**: its assertion is signed by the
-server's one [client key](signing-keys.md#the-client-key), the setting `upstreams.client_key`, whose
-public key the token endpoint registers for the client. Without a client key no row is written
-(`400`), nor changed but for its `allow_public`. The console's server **Credentials** page lists the rows and shows the client key's public
-key; its forms for rows are to come: write them over the API.
+a **credential row**, written over the API or with `kista admin credential`. It is an OAuth 2.0
+`client_credentials` login with one client authentication, `private_key_jwt`, and it holds **no
+secret**: its assertion is signed by the server's one [client key](signing-keys.md#the-client-key),
+the setting `upstreams.client_key`, whose public key the token endpoint registers for the client.
+Without a client key no row is written (`400`), nor changed but for its `allow_public`. The console's
+server **Credentials** page lists the rows and shows the client key's public key; its forms for rows
+are to come: write them over the API or with the CLI.
+
+```bash
+# the public key the token endpoint registers for the client
+kista admin -config /etc/kista/kista.yaml credential client-key
+kista admin -config /etc/kista/kista.yaml credential add enterest \
+  -token-url https://enterest.example/oauth2/token -client-id sa-0b6f... \
+  -prefix https://enterest.example/acme
+kista admin -config /etc/kista/kista.yaml credential check enterest     # one token request, now
+kista admin -config /etc/kista/kista.yaml upstream add hugr -kind repository \
+  -prefix https://enterest.example/acme/prod -keys sha256:3f9a… \
+  -platforms linux_amd64 -extensions tresor -credential enterest
+kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
+```
+
+The same over the API:
 
 ```bash
 A=https://kista.example.com/api/v1
-# the public key the token endpoint registers for the client
 curl -H "Authorization: Bearer $TOKEN" $A/credentials/client-key | jq -r .public_key
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' $A/credentials -d '{
   "name": "enterest",
@@ -1493,11 +1508,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
   "client_id": "sa-0b6f...",
   "prefix": "https://enterest.example/acme"
 }'
-curl -X POST -H "Authorization: Bearer $TOKEN" $A/credentials/enterest/check     # one token request, now
-kista admin -config /etc/kista/kista.yaml upstream add hugr -kind repository \
-  -prefix https://enterest.example/acme/prod -keys sha256:3f9a… \
-  -platforms linux_amd64 -extensions tresor -credential enterest
-kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
+curl -X POST -H "Authorization: Bearer $TOKEN" $A/credentials/enterest/check
 ```
 
 | Member | Rule |
@@ -1557,10 +1568,13 @@ start warns when it holds more (a ceiling lowered under them).
 - **A change** (`PUT`, with `If-Match`) states every member the `POST` takes (`token_url`,
   `client_id`, `prefix`, and `scope`, `audience` and `allow_public` when they are to stay; one left
   out is cleared, `allow_public` false). What a `GET` adds (`origin`, `kind`, `used_by`, the
-  `created_*` and `changed_*` members, `etag`) is not sent back. A change of `allow_public` alone
-  needs no client key. **A removal** is refused, `409`
-  naming them, while an upstream names the row. A file entry's name is read
-  at `GET …/credentials/{name}`; a `PUT`, a `DELETE` or a check of it is `409`: it is the file's.
+  `created_*` and `changed_*` members, `etag`) is not sent back. **`kista admin credential set`**
+  differs: it reads the row and keeps every member a flag leaves out (`-scope ''` and `-audience ''`
+  clear theirs, `-allow-public=false` clears `allow_public`), then writes the whole row with the
+  version it read. A change of `allow_public` alone needs no client key. **A removal** is refused,
+  `409` naming them, while an upstream names the row. A file entry's name is read at
+  `GET …/credentials/{name}` (and by `credential show`); a `PUT`, a `DELETE` or a check of it is
+  `409`: it is the file's.
 - Each write is a server event: `credential.add`, `credential.change` (with `changed`, the members
   that moved) and `credential.remove` ([Observability](observability.md)); no tenant is told: the
   upstreams that name a row are the server's.
@@ -1569,7 +1583,9 @@ start warns when it holds more (a ceiling lowered under them).
 brought, `200` whatever the outcome; a token it obtains is cached for use. It asks the endpoint now,
 unless the endpoint was asked for this credential's name within the last 30 seconds (or a failure's
 30 seconds still run): then it answers that request's outcome from memory, **and says so**. A failed
-check does not drop a cached token that is still valid.
+check does not drop a cached token that is still valid. `kista admin credential check <name>` prints
+the same members and exits `1` unless the outcome is `ok`; it runs in a process of its own, which
+remembers no earlier request, so it asks the endpoint.
 
 | Member | |
 | --- | --- |
@@ -1617,9 +1633,9 @@ credential could not be read` and the cause is in the server's log.
 **What the operator sees.** `GET /api/v1/credentials`, for server administrators, lists the file's
 entries (their name, kind, prefixes and `allow_public`, never their settings; `origin: file`) and
 the rows (every member, none a secret, and `used_by`, the upstreams that name each, `[{"upstream":
-"<name>"}]`; `origin: row`), by name. `kista admin upstream credentials` prints the same in two
+"<name>"}]`; `origin: row`), by name. `kista admin credential list` prints the same in two
 tables, each row with its prefix, its token endpoint's host, `allow_public` and the upstreams that
-name it.
+name it; `credential show <name>` prints one.
 
 ## Egress
 
