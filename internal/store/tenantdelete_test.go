@@ -203,6 +203,28 @@ func TestReapTenant(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// a third tenant's channel whose rule names the deleting tenant's source (it follows nothing)
+		third, thirdCh := store.Tenant{Name: "third", DisplayName: "Third"}, store.Channel{Name: "prod", Kind: store.ChannelSigned}
+		inTx(t, s, func(tx *store.Tx) error {
+			if err := tx.CreateTenant(ctx, &third); err != nil {
+				return err
+			}
+			thirdCh.TenantID = third.ID
+			if err := tx.CreateChannel(ctx, &thirdCh); err != nil {
+				return err
+			}
+			_, err := tx.SetChannelRule(ctx, thirdCh.ID, "acl", goneSrc, store.RuleManual, "os:1:t")
+			return err
+		})
+		version := func(tenant string) int64 {
+			t.Helper()
+			c, err := s.GetChannel(ctx, tenant, "prod")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c.ReleaseVersion
+		}
+		keptAt, thirdAt := version("kept"), version("third")
 
 		// only a suspended tenant starts deleting; the transition records the keys and channels
 		start := func(tn *store.Tenant) (store.Deletion, error) {
@@ -279,6 +301,19 @@ func TestReapTenant(t *testing.T) {
 		})
 		if !errors.Is(err, store.ErrDeleting) { // spec 0053 phase 5a-4: the deletion fence answers as the closed tenant
 			t.Fatalf("a Build for a deleting tenant: %v", err)
+		}
+		// the follower is told and both channels' snapshots move (as an upstream's removal does: the
+		// coordinator's review); the third tenant follows nothing of it and is told nothing
+		if evs, err := s.ListEvents(ctx, kept.ID, store.EventFilter{Kind: "follow.clear"}); err != nil || len(evs) != 1 ||
+			evs[0].Subject != "channel:prod" || !strings.Contains(evs[0].Data, `"reason":"its tenant was deleted"`) ||
+			!strings.Contains(evs[0].Data, `"source":"tenant:gone"`) {
+			t.Errorf("the follower's follow.clear: %+v %v", evs, err)
+		}
+		if evs, err := s.ListEvents(ctx, third.ID, store.EventFilter{Kind: "follow.clear"}); err != nil || len(evs) != 0 {
+			t.Errorf("the third tenant told: %+v %v", evs, err)
+		}
+		if k, th := version("kept"), version("third"); k <= keptAt || th <= thirdAt {
+			t.Errorf("the snapshots: kept %d -> %d, third %d -> %d", keptAt, k, thirdAt, th)
 		}
 		// nothing follows its source, nor holds a decision of it, in the other tenant; the other
 		// tenant's own follow and decision stand

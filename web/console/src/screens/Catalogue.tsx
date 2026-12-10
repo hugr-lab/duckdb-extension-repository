@@ -7,7 +7,7 @@ import { useHome } from '../lib/home'
 import { ApiError, ownSource, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
 import { sizeText } from '../lib/size'
-import { useOwnSources } from '../lib/sources'
+import type { Owns } from '../lib/sources'
 import { bytesOf } from '../lib/upload'
 import { AddBuildButton } from './AddBuild'
 import { PromoteButton } from './Promote'
@@ -132,8 +132,8 @@ export function linkOf(value: string | undefined): { href: string; host: string 
 
 /** Whether a live source is not the reading tenant's own (spec 0053 phase 5b-5: every tenant reads
  * every source, and writes its own only): another tenant's source, or an upstream (phase 5b-6: the
- * server's, written by a server administrator). own: its own sources' labels (lib/sources,
- * useOwnSources). Any source is taken: followed, ruled, placed and licensed. */
+ * server's, written by a server administrator). own: its own sources' labels (the home's
+ * reads.own). Any source is taken: followed, ruled, placed and licensed. */
 export function anotherTenant(source: string, own: string[]) {
   return !removedSource(source) && !own.includes(source)
 }
@@ -761,7 +761,9 @@ export function CatalogueNamePage() {
   const targets = (channels.data?.data.channels ?? []).filter((c) => c.kind === 'signed' && !c.package_type && perms.mayPromote(c.name, name)).map((c) => c.name)
   const list = (entries.data?.data.entries ?? []).filter((e) => e.name === name)
   const meta = list.find((e) => e.icon || e.summary) ?? list[0]
-  const owns = useOwnSources() // the tenant's own source: what it edits and purges
+  // the tenant's own sources (what it edits and purges), read with the home's reads; none known for
+  // a caller who reads no home (no tenant administrator)
+  const owns: Owns = home ? home.reads?.own : null
   const reload = () => {
     entries.reload()
     home?.reload()
@@ -777,6 +779,7 @@ export function CatalogueNamePage() {
       {meta?.summary && <p className="m-0"><EntrySummary summary={meta.summary} /></p>}
       {entries.error != null && <ErrorBox error={entries.error} />}
       {channels.error != null && <ErrorBox error={channels.error} />}
+      {home?.error != null && <ErrorBox error={home.error} />}
       {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
         list.map((e, i) => (
@@ -909,7 +912,7 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
  * rows, each taken-back version of any source with its reason; purging a build no release holds, of
  * the tenant's sources; its licence. */
 function SourceSection({ entry: e, many, targets, owns, onChanged }: {
-  entry: CatalogueEntry; many: boolean; targets: string[]; owns: string[]; onChanged: () => void
+  entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; onChanged: () => void
 }) {
   const { client, api, perms, tenant } = useTenant()
   const { source, name } = e
@@ -939,7 +942,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="m-0 text-[18px] font-bold leading-[26px]"><Mono>{source}</Mono></h2>
         <span className="flex items-center gap-2 text-ink-muted">Taken by <Rules rules={e.rules} source={source} /></span>
-        {mayEditMeta(e, perms.tenantAdmin, owns) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
+        {mayEditMeta(e, perms.tenantAdmin, owns ?? []) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
       <EntryLinks entry={e} name={name} source={source} />
       {perms.tenantAdmin && <SourceLicence source={source} name={name} />}
@@ -974,7 +977,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
                     </span>
                   ))],
                   ['Arrived', (b) => <span className="text-[13px] text-ink-muted">{when(b.created_at)}</span>],
-                  ['', (b) => (perms.tenantAdmin && purgeable(b) && !anotherTenant(source, owns)
+                  ['', (b) => (perms.tenantAdmin && purgeable(b) && !anotherTenant(source, owns ?? [])
                     ? <Button tone="danger-outline" disabled={busy} onClick={() => setPurging({ b, version: v.version })}>Purge…</Button> : '')],
                 ]}
               />

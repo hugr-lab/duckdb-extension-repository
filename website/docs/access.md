@@ -313,7 +313,7 @@ gets `404`. See [HTTP API](api.md).
   group with its grants, `?extension=` too), `extension-groups/{g}` and its `members`,
   `publisher-keys` and `publisher-keys/{id}` (upstreams, credentials and the client key are the
   server's: a tenant reads none; a live upstream's kind, mode and visibility show in the
-  [sources list](catalogue.md#see-every-source)). It writes nothing, and reads no
+  [sources list](catalogue.md#the-sources-a-tenant-reads)). It writes nothing, and reads no
   `grants/principals`. An administrator of
   one package type, a channel, an extension or a group holds no tenant-wide `audit` (a group's
   administrator still reads its own group). These reads write no event. An auditor reads the

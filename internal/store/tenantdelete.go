@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -152,9 +154,46 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 	}
 	// spec 0053 phase 5b-5 (the coordinator's review): nothing follows its source in any tenant, and
 	// the decisions on its names go, as an upstream's removal drops its own; rules naming it stay,
-	// counting as none
-	if err := t.dropFollows(ctx, TenantSource(tn.ID)); err != nil {
+	// counting as none. As an upstream's removal does, each other tenant's channel that followed it is
+	// told (follow.clear), and the channels that followed it or whose rules name it move their
+	// snapshots (release_version), so what they serve of it is read again (Snapshot.Gone).
+	src := TenantSource(tn.ID)
+	type follower struct{ id, tenantID, name string }
+	var followers []follower
+	if err := t.each(ctx, `SELECT c.id, c.tenant_id, c.name FROM channel_follows f JOIN channels c ON c.id = f.channel_id
+WHERE f.source = ? AND c.tenant_id <> ? ORDER BY c.id`, []any{src, tn.ID}, func(rows *sql.Rows) error {
+		var f follower
+		if err := rows.Scan(&f.id, &f.tenantID, &f.name); err != nil {
+			return err
+		}
+		followers = append(followers, f)
+		return nil
+	}); err != nil {
 		return Deletion{}, err
+	}
+	ruled, err := t.strings(ctx, `SELECT DISTINCT cs.channel_id FROM channel_sources cs JOIN channels c ON c.id = cs.channel_id
+WHERE cs.source = ? AND c.tenant_id <> ?`, src, tn.ID) // its own channels are closed with it
+	if err != nil {
+		return Deletion{}, err
+	}
+	if err := t.dropFollows(ctx, src); err != nil {
+		return Deletion{}, err
+	}
+	bump := map[string]bool{}
+	for _, id := range ruled {
+		bump[id] = true
+	}
+	for _, f := range followers {
+		bump[f.id] = true
+		if err := t.Event(ctx, f.tenantID, by, "follow.clear", "channel:"+f.name,
+			map[string]any{"source": SourceTenantPrefix + tn.Name, "reason": "its tenant was deleted"}); err != nil {
+			return Deletion{}, err
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(bump)) { // in id order: the channels' rows locked as every bump locks them
+		if err := t.BumpReleaseVersion(ctx, id); err != nil {
+			return Deletion{}, err
+		}
 	}
 	d := Deletion{TenantID: tn.ID, StartedAt: now, StartedBy: by, Keys: []DeletionKey{}, ChannelIDs: []string{}, RunLeases: []string{},
 		NextAttemptAt: now}
@@ -183,7 +222,7 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 	keys, _ := json.Marshal(d.Keys)
 	chans, _ := json.Marshal(d.ChannelIDs)
 	runs, _ := json.Marshal(d.RunLeases)
-	_, err := t.exec(ctx, "INSERT INTO tenant_deletions ("+deletionCols+") VALUES (?, ?, ?, ?, ?, ?, 0, 0, '', 0, '', ?, NULL, NULL)",
+	_, err = t.exec(ctx, "INSERT INTO tenant_deletions ("+deletionCols+") VALUES (?, ?, ?, ?, ?, ?, 0, 0, '', 0, '', ?, NULL, NULL)",
 		tn.ID, t.s.d.timeArg(now), clip(by, 400), string(keys), string(chans), string(runs), t.s.d.timeArg(now))
 	return d, err
 }

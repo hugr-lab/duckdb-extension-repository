@@ -554,7 +554,7 @@ func (s *Store) ServerSource(ctx context.Context, label string) (source, tenantI
 	if !SourceForm(label) {
 		return "", "", fmt.Errorf("%w: a source is tenant:<name>, upstream:<name> or upstream-id:<id>", ErrInvalid)
 	}
-	if source, err = s.ResolveSource(ctx, label); err != nil {
+	if source, err = s.ResolveAnySource(ctx, label); err != nil { // a deleted tenant's too: the server's
 		return "", "", err
 	}
 	return source, SourceTenant(source), nil

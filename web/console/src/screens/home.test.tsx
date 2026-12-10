@@ -368,6 +368,29 @@ describe('the pages', () => {
     expect(await screen.findByText(/^The licence keys could not be read/)).toBeTruthy()
   })
 
+  // spec 0053 phase 5b-5 (the coordinator's review): the own sources come with the home's reads; while
+  // they are not known (read, or failed) the actions they gate are not offered, and a failure is shown
+  // (phase 5b-6: they gate Edit and Purge only; any source is placed and licensed)
+  it("offers no Edit while the tenant's own sources are unknown, and shows why", async () => {
+    const r = reads()
+    r.entries = [entry('tenant:acme', 'maps')]
+    api(r)
+    const inner = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => (new URL(input).pathname.endsWith('/catalogue/sources')
+      ? json({ status: 500, title: 'Internal Server Error', detail: 'the sources could not be read' }, 500) : inner(input, init))))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter initialEntries={['/t/acme/catalogue/maps']}>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <HomeProvider>
+            <Routes><Route path="/t/acme/catalogue/:name" element={<CatalogueNamePage />} /></Routes>
+          </HomeProvider>
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    expect(await screen.findByText(/the sources could not be read/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit…' })).toBeNull()
+  })
+
   it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {
     const r = reads()
     // the page's copy: read when the page opened

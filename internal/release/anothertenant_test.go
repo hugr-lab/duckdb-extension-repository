@@ -173,10 +173,12 @@ func TestFollowAnotherTenant(t *testing.T) {
 			})
 		})
 		must(t, func() error { _, _, err := en.ten.Delete(ctx, admin, "gamma", 0, 0); return err })
-		for _, label := range []string{"upstream-id:" + gone.ID, "tenant:gamma"} {
+		// a removed upstream (by its id) answers "was removed"; a deleted tenant answers as an unknown
+		// name, "is no source" (the coordinator's review: deletion history is not read by typing names)
+		for label, want := range map[string]string{"upstream-id:" + gone.ID: "was removed", "tenant:gamma": `"tenant:gamma" is no source`} {
 			for _, tenant := range []string{"acme", "beta"} {
 				if _, err := en.rel.SetFollow(ctx, admin, tenant, "prod", label, ""); !errors.Is(err, store.ErrInvalid) ||
-					!strings.Contains(err.Error(), "was removed") {
+					!strings.Contains(err.Error(), want) {
 					t.Errorf("%s follows %s: %v", tenant, label, err)
 				}
 			}
@@ -184,7 +186,7 @@ func TestFollowAnotherTenant(t *testing.T) {
 		// nor placed by hand (spec 0053 phase 5b-5, the owner's: a removed source brings no new release;
 		// phase 5b-6: a removed upstream is no tenant's, so no tenant places its leftovers)
 		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "geo", release.PlaceOptions{Source: "tenant:gamma", Version: "1.0"}); !errors.Is(err, store.ErrInvalid) ||
-			!strings.Contains(err.Error(), "was removed") {
+			!strings.Contains(err.Error(), `"tenant:gamma" is no source`) {
 			t.Errorf("beta places a deleted tenant's build: %v", err)
 		}
 		for _, tenant := range []string{"acme", "beta"} {
@@ -200,6 +202,10 @@ func TestFollowAnotherTenant(t *testing.T) {
 		landUpstream(t, en, mirror, "json", "1.0", "v2.0.0")
 		// the catalogue's ?source= matches the source a form resolves to, whatever the form (the
 		// coordinator's review: upstream-id:<id> names a live upstream too), several at once
+		// an empty value is no source: every entry
+		if es, err := en.rel.Catalogue(ctx, admin, "beta", pkgtype.DuckDBExtension, []string{""}, ""); err != nil || len(es) < 2 {
+			t.Errorf("beta's catalogue of ?source= empty: %+v %v", es, err)
+		}
 		for _, q := range [][]string{{"upstream-id:" + mirror.ID}, {"upstream:mirror"}, {"upstream:mirror", "tenant:acme"}} {
 			es, err := en.rel.Catalogue(ctx, admin, "beta", pkgtype.DuckDBExtension, q, "")
 			var got []string

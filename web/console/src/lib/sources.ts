@@ -2,8 +2,7 @@
 // build in the catalogue, removed ones too, every live upstream (phase 5b-6: the server's), and the
 // tenant's own source, marked own (the owner's, 2026-12-10). A source listed nowhere (another tenant's
 // with no build yet) is still followed by typing its name.
-import { useLoad, useTenant } from './context'
-import { type Client, ownSource } from './http'
+import type { Client } from './http'
 
 /** A source as a tenant reads it: how routes name it, its kind and name, whether it is removed and
  * whether it is the tenant's own, and a live upstream's kind, mode, fetch mode and visibility. */
@@ -27,10 +26,8 @@ export function ownSources(srcs: CatalogueSource[]): string[] {
   return srcs.filter((s) => s.own).map((s) => s.source)
 }
 
-/** The tenant's own sources' labels (ownSources), read for its administrators; its own source alone
- * until they are read, and for anyone else (the API lists them to its administrators only). */
-export function useOwnSources(): string[] {
-  const { client, api, tenant, perms } = useTenant()
-  const l = useLoad(() => (perms.tenantAdmin ? catalogueSources(client, api) : Promise.resolve(null)), [api, perms.tenantAdmin])
-  return l.data ? ownSources(l.data) : [ownSource(tenant)]
-}
+/** The tenant's own sources as the console knows them (the home's reads carry them: lib/home):
+ * their labels; undefined while they are read, or when their read failed (the home shows the
+ * failure), the actions they gate (edit, purge) hidden; null for a caller who reads no list (no
+ * tenant administrator: the API decides). */
+export type Owns = string[] | null | undefined

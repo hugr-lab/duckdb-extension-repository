@@ -101,11 +101,9 @@ func TestMigrationServerLicences(t *testing.T) {
 	})
 }
 
-// Spec 0053 phase 5b-3 with two tenants on one licensed entry, an upstream's of the first (until
-// 5b-6 an upstream is a tenant's): the store's candidates of the entry are the tenant's own row first,
-// then the server row of its sources' entries (which of them is served is the service's: the first
-// that counts); the second tenant's candidates are its own row only, the server row of another
-// tenant's upstream none of its; the list (two reads by UNION ALL) and a name's read agree; the levels
+// Spec 0053 phase 5b-3 with two tenants on one licensed entry, an upstream's (phase 5b-6: the
+// server's): each tenant's candidates of the entry are its own row first, then the server row (which
+// of them is served is the service's: the first that counts); the list (two reads by UNION ALL) and a name's read agree; the levels
 // hold their writes apart (a second row per level, older per level); the reader of an upstream's
 // rows is by its entry; expiry lists both levels.
 func TestServerLicences(t *testing.T) {

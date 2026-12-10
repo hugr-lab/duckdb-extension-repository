@@ -25,7 +25,7 @@ This page walks through what a tenant's administrators do with it. The reference
 
 | Part | What it is |
 | --- | --- |
-| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's; its name unique among the server's live upstreams), or `tenant:<tenant>`, a tenant itself (what its CI publishes with its publisher keys and its administrators upload by hand: one source), the tenant's own or another's. A removed upstream is named `upstream-id:<id>`. `GET …/catalogue/sources` lists the sources with builds, every live upstream and the tenant's own ([below](#see-every-source)). |
+| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's; its name unique among the server's live upstreams), or `tenant:<tenant>`, a tenant itself (what its CI publishes with its publisher keys and its administrators upload by hand: one source), the tenant's own or another's. A removed upstream is named `upstream-id:<id>`. `GET …/catalogue/sources` lists the sources with builds, every live upstream and the tenant's own ([below](#the-sources-a-tenant-reads)). |
 | **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source, a purged build's included. |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
@@ -148,13 +148,16 @@ tenant's metadata is shown without who set it; a write of either's is `403` (a s
 administrator writes an upstream's, at `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`); a
 purge of its build is `404`; only its tenant (or a server administrator) takes back its versions.
 
-A removed source brings no new release: a follow of it (a removed upstream by `upstream-id:<id>`, a
-deleted tenant by its name) is `400` ("… was removed"), and so is a placement by hand of its build
-("… was removed: it brings no new release"), in every channel. When a tenant's deletion starts, the other tenants'
-follows of its source and their decisions of it go; the releases they took stay, and so do the
-licences of them ([Licensing](licensing.md)).
+A removed source brings no new release: a follow of a removed upstream (by `upstream-id:<id>`) is
+`400` ("… was removed"), and so is a placement by hand of a removed source's build ("… was removed:
+it brings no new release"), in every channel. A deleted tenant's name answers as an unknown one
+("… is no source"): deletion history is not read by typing names. When a tenant's deletion starts,
+the other tenants' follows of its source and their decisions of it go, each follower told
+(`follow.clear`, "its tenant was deleted"), and the channels that followed it or whose rules name it
+are read again; the releases they took stay, and so do the licences of them
+([Licensing](licensing.md)).
 
-### See every source
+### The sources a tenant reads
 
 `GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators;
 `kista admin catalogue sources <tenant>`) lists, by kind and name, the sources with at least one
@@ -384,8 +387,9 @@ The lengths and the icon's bounds below are the defaults of the
   and nothing reads it for meaning; it is not a [licence](licensing.md) that lets an extension run.
 - Every write that changes something is a `catalogue.meta` event in the tenant, naming the writer
   and, for a signed write, the key. It shows at once in the [index](index-files.md) of every signed
-  channel of the type, of any tenant, whose rule, follow or release names the entry's source and
-  name (spec 0053 phase 5b-5).
+  channel of the type, of any tenant, whose rule of the name or release of it names the entry's
+  source (spec 0053 phase 5b-5: what its index serves; a follow serves a name through the rule it
+  writes).
 
 ## In the console
 
@@ -415,7 +419,7 @@ The lengths and the icon's bounds below are the defaults of the
   removes the rule. Beside it are the channel's **hold** and its **Follows**, each with its mode,
   followed and unfollowed there (an upstream too: a channel follows an upstream from here); **Follow
   a source** suggests the live tenants and the live upstreams of the
-  [sources list](#see-every-source) (another tenant not listed yet is followed by typing
+  [sources list](#the-sources-a-tenant-reads) (another tenant not listed yet is followed by typing
   `tenant:<name>`).
 
 See [Administration console](console.md#screens).

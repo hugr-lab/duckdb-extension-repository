@@ -64,7 +64,7 @@ func (s *Service) sourceOfType(ctx context.Context, ch store.Channel, src, label
 
 // leftover refuses a placement by hand from a removed source (spec 0053 phase 5b-5, the owner's: a
 // removed source's releases stay in their channels, no new ones; phase 5b-6: a removed upstream is
-// no tenant's, so none places its leftovers); 400.
+// no tenant's, so none places its leftovers); 400, naming the source as label does.
 func leftover(label string) error {
 	return fmt.Errorf("%w: %s was removed: it brings no new release", store.ErrInvalid, label)
 }

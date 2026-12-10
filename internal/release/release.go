@@ -503,7 +503,11 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				} else if !live && !it.hand {
 					return fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
 				} else if !live {
-					return leftover(it.source)
+					label, err := tx.SourceLabel(ctx, it.source) // what errors name: the source as answers name it
+					if err != nil {
+						return err
+					}
+					return leftover(label)
 				}
 				if it.b.Source != it.source {
 					return fmt.Errorf("release: a build of %s released as %s's", it.b.Source, it.source)

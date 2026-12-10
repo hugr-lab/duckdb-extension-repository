@@ -78,18 +78,15 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	case err != nil:
 		return nil, false, err
 	}
-	// spec 0053 phase 5b-5: a removed source brings no new release; checked again under the channel's
-	// lock
-	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		if live, err := tx.LiveSource(ctx, src); err != nil || live {
-			return err
-		}
-		return leftover(o.Source)
-	}); err != nil {
-		if !admin && errors.Is(err, store.ErrInvalid) {
+	// spec 0053 phase 5b-5: a removed source brings no new release (phase 5b-6: whosever it was, a
+	// removed upstream being no tenant's); read without a lock, checked again under the channel's lock
+	if live, err := s.Store.LiveSource(ctx, src); err != nil {
+		return nil, false, err
+	} else if !live {
+		if !admin {
 			return nil, false, missing
 		}
-		return nil, false, err
+		return nil, false, leftover(o.Source)
 	}
 	var placed map[string][]store.Placed
 	prev := "" // the previous channel of the order, whose live releases a promote holder places (spec 0053)
