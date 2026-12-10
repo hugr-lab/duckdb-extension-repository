@@ -365,3 +365,20 @@ func TestPublisherPrincipalRefused(t *testing.T) {
 		}
 	}
 }
+
+// Spec 0053 phase 5c-2 (the coordinator's post-PR review): a principal's value is valid UTF-8, so a
+// list paged by principals never answers a cursor a request could not send back; a claim's value
+// that is not is dropped.
+func TestPrincipalValueUTF8(t *testing.T) {
+	for _, p := range []string{"subject:corp|d\xff\xfe", "role:corp|\xc3", "client:corp|ok\x80"} {
+		if _, _, _, err := ParsePrincipalKey(p); !errors.Is(err, store.ErrInvalid) {
+			t.Errorf("%q: %v", p, err)
+		}
+	}
+	if _, _, v, err := ParsePrincipalKey("subject:corp|zoë"); err != nil || v != "zoë" {
+		t.Errorf("a valid UTF-8 value: %q %v", v, err)
+	}
+	if got := claimValues(map[string]any{"groups": []any{"ok", "bad\xff"}}, []string{"groups"}); len(got) != 1 || got[0] != "ok" {
+		t.Errorf("a claim's values: %q", got)
+	}
+}
