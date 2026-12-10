@@ -280,8 +280,8 @@ func TestServeBootstrapMakesTenant(t *testing.T) {
 
 // Spec 0051: a channel of main named as a tenant row (here a tenant being deleted, made before the
 // rule as a multi-tenant server would) is reachable at its long address alone: its short address is
-// that tenant's long one, which answers 404. A store of deleted tenants alone, without main, refuses
-// the start.
+// that tenant's long one, which answers 404. A store of deleting or deleted tenants alone, without main, refuses
+// the start. The start marks main, made unmarked by a multi-tenant configuration (the upgrade path).
 func TestServeTenantNamedChannel(t *testing.T) {
 	ctx := context.Background()
 	srv := newSTServer(t)
@@ -302,8 +302,8 @@ func TestServeTenantNamedChannel(t *testing.T) {
 	if _, _, err := multi.Tenants.Delete(ctx, a, "gone", 0, -time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	// a store of deleted tenants alone: main is made on a fresh store only
-	srv.refused(t, srv.config(t, "", ""), "the store holds deleted tenants (gone) and no tenant main", "kista admin tenant create main")
+	// a store of deleting or deleted tenants alone: main is made on a fresh store only
+	srv.refused(t, srv.config(t, "", ""), "the store holds deleting or deleted tenants (gone) and no tenant main", "kista admin tenant create main")
 	if _, err := multi.Tenants.CreateTenant(ctx, a, "main", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -313,8 +313,16 @@ func TestServeTenantNamedChannel(t *testing.T) {
 	if _, err := multi.Keys.Add(ctx, a, "main", "gone", "file:a.pem", true); err != nil {
 		t.Fatal(err)
 	}
+	// the upgrade path: main, made by a multi-tenant configuration, is unmarked until the first
+	// single-tenant start marks it
+	if m, err := st.GetTenant(ctx, "main"); err != nil || !m.ShortPrefixAt.IsZero() {
+		t.Fatalf("main before the start: %+v %v", m, err)
+	}
 	stop := srv.run(t, srv.config(t, "", ""))
 	defer stop()
+	if m, err := st.GetTenant(ctx, "main"); err != nil || m.ShortPrefixAt.IsZero() {
+		t.Fatalf("main is not marked by the start: %+v %v", m, err)
+	}
 	if code, _ := srv.get("/main/gone/.well-known/duckdb-extension-repo.json"); code != 200 {
 		t.Fatalf("the long address: %d", code)
 	}
@@ -334,7 +342,7 @@ func TestSingleTenantLayoutMarked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.MarkShortPrefix(ctx, "acme"); err != nil {
+	if _, err := st.MarkShortPrefix(ctx, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := singleTenantLayout(ctx, config.Default(), st, slog.New(slog.DiscardHandler)); !errors.Is(err, store.ErrShortPrefix) ||

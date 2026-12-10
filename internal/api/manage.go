@@ -353,8 +353,8 @@ type tenantOut struct {
 	State       string `json:"state"` // active, suspended, deleting or deleted (spec 0019)
 	CreatedAt   string `json:"created_at"`
 	SuspendedAt string `json:"suspended_at,omitempty"`
-	// ShortPrefixAt is when a single-tenant server first served it (spec 0051: the short-prefix
-	// mark); absent for none
+	// ShortPrefixAt is when it was marked as a single-tenant server's tenant (spec 0051: the
+	// short-prefix mark), where the server made it or at its first start with it; absent for none
 	ShortPrefixAt string       `json:"short_prefix_at,omitempty"`
 	DeletableAt   string       `json:"deletable_at,omitempty"` // server administrators only
 	Deletion      *deletionOut `json:"deletion,omitempty"`     // server administrators only

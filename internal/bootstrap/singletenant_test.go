@@ -148,7 +148,7 @@ func TestBootstrapShortPrefix(t *testing.T) {
 	if _, err := multi.CreateChannel(ctx, authz.OSActor(), "acme", "prod", store.ChannelPassthrough, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := en.st.MarkShortPrefix(ctx, "acme"); err != nil {
+	if _, err := en.st.MarkShortPrefix(ctx, "acme"); err != nil {
 		t.Fatal(err)
 	}
 	plan := func(b config.Bootstrap) bootstrap.Plan {

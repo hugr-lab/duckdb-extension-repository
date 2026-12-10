@@ -19,27 +19,37 @@ var ErrShortPrefix = errors.New("store: the host's short prefixes are another te
 const ShortPrefixLock = "kista/short-prefix"
 
 // MarkShortPrefix marks a single-tenant server's tenant's row at its start (spec 0051), once, under
-// ShortPrefixLock: Tx.MarkShortPrefix's rules.
-func (s *Store) MarkShortPrefix(ctx context.Context, name string) error {
-	return s.InTx(ctx, ShortPrefixLock, func(tx *Tx) error { return tx.MarkShortPrefix(ctx, name) })
+// ShortPrefixLock: Tx.MarkShortPrefix's rules. It reports whether it wrote the mark.
+func (s *Store) MarkShortPrefix(ctx context.Context, name string) (bool, error) {
+	var marked bool
+	err := s.InTx(ctx, ShortPrefixLock, func(tx *Tx) error {
+		var err error
+		marked, err = tx.MarkShortPrefix(ctx, name)
+		return err
+	})
+	return marked, err
 }
 
-// MarkShortPrefix marks the tenant's row with the short-prefix mark (spec 0051), once: a row of
-// another name marked already is ErrShortPrefix, naming it, with nothing written; the tenant's row
-// marked already, or no live row of its name, is no change. The mark is never cleared. The caller
-// holds ShortPrefixLock.
-func (t *Tx) MarkShortPrefix(ctx context.Context, name string) error {
+// MarkShortPrefix marks the tenant's row with the short-prefix mark (spec 0051), once, and reports
+// whether it wrote it: a row of another name marked already is ErrShortPrefix, naming it, with
+// nothing written; the tenant's row marked already, or no live row of its name, is no change. The
+// mark is never cleared. The caller holds ShortPrefixLock.
+func (t *Tx) MarkShortPrefix(ctx context.Context, name string) (bool, error) {
 	var other string
 	err := t.queryRow(ctx, "SELECT name FROM tenants WHERE short_prefix_at IS NOT NULL AND name <> ? ORDER BY name", name).Scan(&other)
 	switch {
 	case err == nil:
-		return fmt.Errorf("%w: tenant %s holds them", ErrShortPrefix, other)
+		return false, fmt.Errorf("%w: tenant %s holds them", ErrShortPrefix, other)
 	case !errors.Is(err, sql.ErrNoRows):
-		return err
+		return false, err
 	}
-	_, err = t.exec(ctx, "UPDATE tenants SET short_prefix_at = ? WHERE name = ? AND short_prefix_at IS NULL AND deleting_at IS NULL",
+	res, err := t.exec(ctx, "UPDATE tenants SET short_prefix_at = ? WHERE name = ? AND short_prefix_at IS NULL AND deleting_at IS NULL",
 		t.s.d.timeArg(t.Now()), name)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // ShortPrefixChannel is the tenant holding the short-prefix mark when one of its channels has the

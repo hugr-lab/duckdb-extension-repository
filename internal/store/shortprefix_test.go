@@ -37,7 +37,7 @@ func TestShortPrefixMark(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"gone", "main"} {
-			if err := s.MarkShortPrefix(ctx, name); err != nil {
+			if _, err := s.MarkShortPrefix(ctx, name); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
 		}
@@ -45,14 +45,14 @@ func TestShortPrefixMark(t *testing.T) {
 			t.Fatalf("marked: %d %v", n, err)
 		}
 		// acme marked, once: the second start keeps the first time
-		if err := s.MarkShortPrefix(ctx, "acme"); err != nil {
+		if _, err := s.MarkShortPrefix(ctx, "acme"); err != nil {
 			t.Fatal(err)
 		}
 		first, err := s.GetTenant(ctx, "acme")
 		if err != nil || first.ShortPrefixAt.IsZero() {
 			t.Fatalf("acme marked: %+v %v", first, err)
 		}
-		if err := s.MarkShortPrefix(ctx, "acme"); err != nil {
+		if _, err := s.MarkShortPrefix(ctx, "acme"); err != nil {
 			t.Fatal(err)
 		}
 		if again, _ := s.GetTenant(ctx, "acme"); !again.ShortPrefixAt.Equal(first.ShortPrefixAt) {
@@ -63,7 +63,7 @@ func TestShortPrefixMark(t *testing.T) {
 			id("m"), at); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.MarkShortPrefix(ctx, "main"); !errors.Is(err, store.ErrShortPrefix) || !strings.Contains(err.Error(), "tenant acme") {
+		if _, err := s.MarkShortPrefix(ctx, "main"); !errors.Is(err, store.ErrShortPrefix) || !strings.Contains(err.Error(), "tenant acme") {
 			t.Fatalf("another tenant marked: %v", err)
 		}
 		if n, err := store.CountRaw(ctx, s, "tenants", "short_prefix_at IS NOT NULL"); err != nil || n != 1 {
@@ -131,7 +131,7 @@ func TestShortPrefixMarkConcurrent(t *testing.T) {
 			for i := range n {
 				wg.Go(func() {
 					<-start
-					errs[i] = s.MarkShortPrefix(ctx, fmt.Sprintf("t%d", i))
+					_, errs[i] = s.MarkShortPrefix(ctx, fmt.Sprintf("t%d", i))
 				})
 			}
 			close(start)
@@ -185,7 +185,7 @@ func TestShortPrefixChannelName(t *testing.T) {
 		if err := mk("prod"); err != nil {
 			t.Fatalf("before the mark: %v", err)
 		}
-		if err := s.MarkShortPrefix(ctx, "main"); err != nil {
+		if _, err := s.MarkShortPrefix(ctx, "main"); err != nil {
 			t.Fatal(err)
 		}
 		channel("main", "stage")

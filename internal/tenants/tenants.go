@@ -64,7 +64,7 @@ func (s *Service) CreateTenantWithLimits(ctx context.Context, a authz.Actor, nam
 			return err
 		}
 		if s.DefaultTenant != "" {
-			if err := tx.MarkShortPrefix(ctx, t.Name); err != nil {
+			if _, err := tx.MarkShortPrefix(ctx, t.Name); err != nil {
 				return err
 			}
 		}
@@ -277,8 +277,9 @@ func (s *Service) CreateChannel(ctx context.Context, a authz.Actor, tenant, name
 		return c, err
 	}
 	// spec 0038: an update lock on the tenant's row orders its channel creates against its channels
-	// limit (and a change of its limits)
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, nil, func(tx *store.Tx) error {
+	// limit (and a change of its limits); spec 0051: the short-prefix lock, first, orders a channel
+	// against a tenant of its name being made (Tx.CreateTenant's rule on the holder's channels)
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.ShortPrefixLock}, func(tx *store.Tx) error {
 		if err := s.tenantNamed(ctx, tx, name); err != nil {
 			return err
 		}
@@ -319,7 +320,8 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 	} else if err != nil {
 		return c, err
 	}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.Shared(store.UpstreamLock(id))}, func(tx *store.Tx) error {
+	// spec 0051: the short-prefix lock first, as CreateChannel takes it
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.ShortPrefixLock, store.Shared(store.UpstreamLock(id))}, func(tx *store.Tx) error {
 		u, err := tx.GetUpstreamByID(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: upstream %s is none of the server's", store.ErrInvalid, upstream)

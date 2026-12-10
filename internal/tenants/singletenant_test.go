@@ -3,7 +3,9 @@ package tenants_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,6 +154,57 @@ func TestShortPrefixMade(t *testing.T) {
 			}
 			if _, err := st.GetTenantAny(ctx, "other"); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("the refused tenant was made: %v", err)
+			}
+		})
+	}
+}
+
+// Spec 0051 (the post-PR review's probe), on every engine: a channel of the short-prefix holder and a
+// tenant of the same name, made at once (a single-tenant server's channel, a multi-tenant
+// configuration's tenant), never both: both take the short-prefix lock first, so one sees the other.
+func TestShortPrefixChannelTenantRace(t *testing.T) {
+	ctx := context.Background()
+	admin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			st := e.Open(t)
+			single := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, DefaultTenant: "main"}
+			multi := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
+			if _, err := single.CreateTenant(ctx, admin, "main", ""); err != nil {
+				t.Fatal(err)
+			}
+			u := store.Upstream{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror, FetchMode: store.FetchEager,
+				Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
+			if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) }); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 20 {
+				for _, passthrough := range []bool{false, true} {
+					name := fmt.Sprintf("x%d", i)
+					if passthrough {
+						name = fmt.Sprintf("p%d", i)
+					}
+					var wg sync.WaitGroup
+					start := make(chan struct{})
+					var cerr, terr error
+					wg.Go(func() {
+						<-start
+						if passthrough {
+							_, cerr = single.CreatePassthrough(ctx, admin, "main", name, "core")
+						} else {
+							_, cerr = single.CreateChannel(ctx, admin, "main", name, store.ChannelSigned, "")
+						}
+					})
+					wg.Go(func() {
+						<-start
+						_, terr = multi.CreateTenant(ctx, admin, name, "")
+					})
+					close(start)
+					wg.Wait()
+					if (cerr == nil) == (terr == nil) {
+						t.Fatalf("%s: the channel %v, the tenant %v: exactly one is made", name, cerr, terr)
+					}
+				}
 			}
 		})
 	}

@@ -121,7 +121,7 @@ func startSingleTenant(ctx context.Context, cfg config.Config, st *store.Store, 
 		for i, t := range ts {
 			names[i] = t.Name
 		}
-		return fmt.Errorf("serve: the store holds deleted tenants (%s) and no tenant %s, this single-tenant server's tenant: it is made "+
+		return fmt.Errorf("serve: the store holds deleting or deleted tenants (%s) and no tenant %s, this single-tenant server's tenant: it is made "+
 			"on a fresh store only; make it with kista admin tenant create %s", strings.Join(names, ", "), def, def)
 	}
 	return nil
@@ -137,10 +137,14 @@ func singleTenantLayout(ctx context.Context, cfg config.Config, st *store.Store,
 	if def == "" {
 		return lay, nil
 	}
-	if err := st.MarkShortPrefix(ctx, def); errors.Is(err, store.ErrShortPrefix) {
+	marked, err := st.MarkShortPrefix(ctx, def)
+	switch {
+	case errors.Is(err, store.ErrShortPrefix):
 		return lay, fmt.Errorf("serve: %w: set serve.multi_tenant: true", err)
-	} else if err != nil {
+	case err != nil:
 		return lay, err
+	case marked:
+		log.Info("serve: marked the single-tenant server's tenant as the holder of this host's short prefixes, for good", "tenant", def)
 	}
 	ts, err := st.ListTenants(ctx)
 	if err != nil {

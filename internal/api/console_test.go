@@ -145,7 +145,7 @@ func TestTenantShortPrefixAt(t *testing.T) {
 	if _, ok := get()["short_prefix_at"]; ok {
 		t.Fatal("an unmarked tenant shows a mark")
 	}
-	if err := m.st.MarkShortPrefix(context.Background(), "acme"); err != nil {
+	if _, err := m.st.MarkShortPrefix(context.Background(), "acme"); err != nil {
 		t.Fatal(err)
 	}
 	if at, _ := get()["short_prefix_at"].(string); at == "" {

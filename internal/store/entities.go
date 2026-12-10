@@ -48,8 +48,9 @@ type Tenant struct {
 	// Limits are its own values of the limits (spec 0038): LimitDefault where the server's default
 	// applies
 	Limits Limits
-	// ShortPrefixAt is when a single-tenant server first started with it as its tenant (spec 0051:
-	// the short-prefix mark), zero for none: the host's short prefixes are its channels for good.
+	// ShortPrefixAt is when it was marked as a single-tenant server's tenant (spec 0051: the
+	// short-prefix mark), where the server made it or at the server's first start with it, zero for
+	// none: the host's short prefixes are its channels for good.
 	ShortPrefixAt time.Time
 }
 
