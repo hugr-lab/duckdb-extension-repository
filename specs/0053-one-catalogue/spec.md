@@ -3942,26 +3942,31 @@ to four times the first estimates *(coordinator, review)*.
      channel).
    - **Enterest**: none.
    - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*, the
-     coordinator's brief *(coordinator, brief)*; about 550 lines of Go written and 170 removed, 1,490 and
-     570 in tests, 140 and 60 in the docs: under the plan's estimate, the services being reused):
+     coordinator's brief *(coordinator, brief)*, the two reviews' decisions *(coordinator, review)*: no
+     blocker; about 590 lines of Go written and 160 removed, 1,680 and 570 in tests, 160 and 60 in the
+     docs: under the plan's estimate, the services being reused):
      - **Configuration** (`internal/config/bootstrap.go`): `BootstrapUpstream` has no `Channel` (a
        file naming one is refused, an unknown key); `BootstrapChannel` gains `Upstream`, `Hold`,
        `Follows []BootstrapFollow{Source, Mode}` and `Rules []BootstrapRule{Name, Source, Mode}`, each
        `omitempty`. `Defaulted` fills a follow's mode (`auto`) and a rule's (`manual`) on copies, and
-       an upstream's visibility is `private` whatever takes it. `hold` is a string read as `kista
-       admin channel hold` reads it (a duration, `<days>d`, `0` for none): the CLI's parser moved to
-       `store.ParseHold`, which both use (the CLI still answers a usage error), so `hold: 0` and `hold:
-       2d` load, which YAML's duration would refuse; the string is not normalised in the digest
-       *(drafting)*. `validateBootstrapTakes` checks at load: `upstream` a passthrough channel's only;
-       naming one of the section's upstreams, that one a `duckdb-core` mirror, not lazy, public (the
-       private one, the default, refused `a passthrough channel's upstream is public: add
-       "visibility: public" to upstream <name>`: quotes in place of the plan's backticks, the text
+       an upstream's visibility is `private` whatever takes it. **`hold` is a Go duration**, as every
+       other duration of the configuration and as the API takes a hold (`24h`, `0` for none; the
+       CLI's `2d` is its own dialect, `channel hold`'s parser unchanged): a string parsed by
+       `time.ParseDuration`, so an unquoted `0` loads, which YAML's duration would refuse, and
+       `Defaulted` writes it as Go prints it (`24h0m0s`), so a cosmetic rewrite keeps the digest
+       *(coordinator, review)*. `validateBootstrapTakes` checks at load: `upstream` a passthrough
+       channel's only; naming one of the section's upstreams, that one a `duckdb-core` mirror, not
+       lazy, public (the private one, the default, refused `a passthrough channel's upstream is public:
+       add "visibility: public" to upstream <name>`: quotes in place of the plan's backticks, the text
        being a log line *(drafting)*); another name the plan's. `hold`, `follows` and `rules` a signed
-       channel's only; a hold `store.ValidHold` takes; a source in `store.SourceForm`'s `tenant:` or
-       `upstream:` form, `upstream-id:` refused ("names a removed upstream, which brings nothing"); a
-       mode `auto` or `manual`; a rule's name `release.ValidName`'s; a source once in a channel's
-       follows, a name once in its rules. `validateBootstrapUpstreams` loses the channel's check and
-       the passthrough block, which the channel's check replaces.
+       channel's only; **a hold up to the configuration's `limits.ceilings.max_hold`**
+       (`store.ValidHoldUnder` with `c.Limits.Ceilings.Settings().MaxHold`, as the issuer's lifetime is
+       checked) *(coordinator, review)*; a source in `store.SourceForm`'s `tenant:` or `upstream:` form,
+       `upstream-id:` refused ("names a removed upstream, which brings nothing"); a mode `auto` or
+       `manual`; a rule's name `release.ValidName`'s; a source once in a channel's follows, a name once
+       in its rules. `validateBootstrapUpstreams` loses the channel's check and the passthrough block,
+       which the channel's check replaces. A multi-tenant server's refusal of a section naming a
+       tenant's parts without a tenant says a server's section is "(versions and upstreams)".
      - **The digest** *(coordinator, brief)*: the new members are `omitempty` and a section that
        names none of them has the JSON it had (pinned: `TestBootstrapDigestPackageTypes`' digest is
        unchanged; `TestBootstrapTakesConfig` compares a channel's JSON); a section with `upstreams`
@@ -3971,92 +3976,127 @@ to four times the first estimates *(coordinator, review)*.
        alone (`serverUpstream` reads one by name; the reuse, `upstreamDiff`, `CheckAddAll` and the
        ceiling unchanged; the `follow` closure, `followKey` and the channel in `classify`'s and the
        `-adopt` item's words go). `checkTakes` plans per channel, after it: `passthrough <channel>
-       upstream:<name>`, `hold <channel>`, `follow <channel> <source>` and `rule <channel> <name>`
+       upstream:<name>`, `hold <channel>`, `rule <channel> <name>` and `follow <channel> <source>`
        (`takes.source` resolves a source as `SetFollow` and `SetSource` do, the section's tenant and
        upstreams counting as made, then `LiveSource`; one that is none is "… is no source: neither the
-       section's nor one the server has"). A passthrough channel's upstream is the section's (its row
+       section's nor one the server has", **a deleted tenant "… was removed"**, `ResolveAnySource`
+       telling it *(coordinator, review)*). A passthrough channel's upstream is the section's (its row
        when the server has it, else `planned`) or the server's by name; `followRefusal` checks it;
        one that follows another is refused, naming it ("the channel follows upstream:<name>: a
-       passthrough channel's one follow is never changed"). An upstream's source in a channel that
-       exists of another package type is refused, as `sourceOfType` refuses it *(drafting)*. **What
-       is absent is made, what differs is refused** (P37): a follow or a rule the channel has not, and
-       a hold of `0` (none), are `create`; one there the same is `same` (its mode, `<source> <mode>`
-       or the duration in the detail); another mode, source or hold is `refused` ("its mode differs
-       (it is manual, not auto)", "its source differs (it is tenant:beta, not tenant:acme)", "its hold
-       differs (it is 24h0m0s, not 48h0m0s)"). So `-rearm` then `-adopt` makes again a follow, a rule
-       or a hold removed since, as it does a revoked grant *(drafting)*. A channel that exists of
-       another kind plans no takes: its own refusal answers *(drafting)*.
+       passthrough channel's one follow is never changed"). **A source of another package type** than
+       a channel that exists is refused, as `sourceOfType` refuses it: the type `Store.SourceType`
+       reads for a source that exists, DuckDB extensions for the section's upstream to make
+       *(coordinator, review)*. **A hold past the ceiling in force** (`store.ValidHold`) is a refused
+       item, so the apply never meets one *(coordinator, review)*. **What is absent is made, what
+       differs is refused** (P37): a follow or a rule the channel has not is `create`; one there the
+       same is `same` (its mode, `<source> <mode>` or the duration in the detail); another mode,
+       source or hold is `refused` ("its mode differs (it is manual, not auto)", "its source differs
+       (it is tenant:beta, not tenant:acme)", "its hold differs (it is 24h0m0s, not 0s)"). So `-rearm`
+       then `-adopt` makes again a follow or a rule removed since, as it does a revoked grant
+       *(drafting)*. **A hold of 0 counts as none** *(coordinator, review)*: the store does not tell
+       a hold an administrator cleared from none ever set, so a channel holding none takes the
+       section's (`create`; the one change of an administrator's setting the bootstrap makes, and
+       `configuration.md` says so), a channel holding one and a section saying `0` is refused, and a
+       new channel's `0` plans nothing (no `hold … same 0s` line). **A rule that counts as absent**
+       is made, the section's rule taking it over through `SetSource` *(coordinator, review)*: one a
+       follow wrote (mode `follow`; "in place of a follow's rule") and one naming a removed source,
+       which counts as none (spec 0053 phase 4d; "in place of a rule of the removed
+       upstream-id:<id>"). A channel that exists of another kind plans no takes: its own refusal
+       answers *(drafting)*.
      - **The apply**: the server's upstreams after the audiences, before the channels; a new
        passthrough channel with its upstream made by `tenants.Service.CreatePassthrough`, one that
        exists without a follow given it by `release.Service.SetFollow`; after the grants, every
-       channel's hold (`SetChannelHold`), then every follow (`SetFollow`, its mode), then every rule
-       (`SetSource`, its mode) (P40). `Deps.Releases`, which `app.BootstrapDeps` passes
-       (`svc.Releases`, the service its upstreams' service shares). The record's `created` names the
-       new kinds (`passthrough`, `hold`, `follow`, `rule`).
+       channel's hold (`SetChannelHold`, P40), **then every rule (`SetSource`, its mode), then every
+       follow (`SetFollow`, its mode)**, so the placement pass never lets a follow take a name a
+       section's rule gives another source *(coordinator, review)*: an apply that stopped between the
+       two, with a server's placement pass in between, would otherwise find on its next start the
+       follow's rule of the name. `Deps.Releases`, which `app.BootstrapDeps` passes (`svc.Releases`,
+       the service its upstreams' service shares). The record's `created` names the new kinds
+       (`passthrough`, `hold`, `rule`, `follow`).
      - **A section of `upstreams` alone** (with `versions` or not) is the server's, as spec 0051's
-       rule reads it: its upstreams are planned and made, the section recorded without a tenant,
-       applied and re-armed at the server (P37); without this, such a section, which loads now that an
-       upstream names no channel, would be recorded with nothing made *(drafting)*. Its subject (5c-6
-       makes it `bootstrap`), `-adopt` for a server's section and a tenant's section's upstreams in a
-       tenant that exists (still `-adopt`, as in 5b-6) are 5c-6's.
+       rule reads it: its upstreams are planned (their sources read) and made, the section recorded
+       without a tenant, applied and re-armed at the server (P37); without this, such a section, which
+       loads now that an upstream names no channel, would be recorded with nothing made. Accepted in
+       5c-5, its events' subject staying `server`, as spec 0051's PR 2 documented; 5c-6's plan line is
+       amended so *(coordinator, review)*. `-adopt` for a server's section, and a tenant's section's
+       upstreams in a tenant that exists (still `-adopt`, as in 5b-6), are 5c-6's.
      - **Routes, CLI, console, deploy**: none; `kista admin bootstrap -dry-run` prints the new items.
        The Bicep template, the Marketplace form and `managed-app-live.sh` write no member that
        changed.
      - **Docs**: `configuration.md#bootstrap` (the example: a signed channel's hold, follows and rules,
-       a passthrough channel naming its upstream, the upstreams without `channel`; the checks; "What a
-       channel takes"; the validation; "Upstreams": a follow, a rule or a hold added later),
-       `upstreams.md` ("From the bootstrap"; a passthrough channel's follow), `administration/
-       tenants-and-channels.md` (a passthrough channel from the bootstrap), `upgrading.md` (the
-       section of 5c-5: the move, written out, and the digest). `deployment/kubernetes.md:128` and
-       `azure.md` are unchanged: what they say of the bootstrap still holds. Specs 0020, 0024 and 0051
-       have their "Changed by 0053 (phase 5c-5)" lines, and the changes table its 0013/0020/0024 row.
+       the upstream it follows eager, since a channel with a hold asks no lazy mirror *(coordinator,
+       review)*, a passthrough channel naming its upstream, the upstreams without `channel`; the
+       checks; "What a channel takes": the order, a hold of 0, the rules that count as absent, a
+       deleted tenant; the validation: a hold a duration up to `limits.ceilings.max_hold`;
+       "Upstreams": a follow, a rule or a hold added later), `upstreams.md` ("From the bootstrap": a
+       bundle-mode upstream fits a passthrough channel, the refusals; a passthrough channel's follow),
+       `administration/tenants-and-channels.md` (a passthrough channel from the bootstrap; its
+       paragraph wrapped), `upgrading.md` (the section of 5c-5, first of the release's: the move,
+       written out, the digest, the order, a hold's form). `deployment/kubernetes.md:128` and
+       `azure.md` are unchanged: what they say of the bootstrap still holds. Specs 0009, 0020, 0024
+       and 0051 have their "Changed by 0053 (phase 5c-5)" lines (0024's names its defaults and its
+       tenant rule superseded), and the changes table its 0013/0020/0024 and 0051 rows.
      - **Tests**: `internal/config`: `TestBootstrapTakesConfig` (the shape loaded; the defaults, not
-       written into the configuration's section; `24h`, `2d`, `0`; a default written out the same
-       JSON; eighteen refusals; a channel without takes keeping its JSON), `TestBootstrapUpstreamsConfig`
-       (an upstream's `channel` refused; a passthrough's upstream refused as repository, as private
-       and by default, as lazy; a section of upstreams alone the server's on both flavours),
-       `TestBootstrapUpstreamsLimits`, `TestEgressHostsBootstrap` (`egress_test.go`: its upstreams
-       prod's follows); **`TestTemplateBootstraps`** *(coordinator, brief)*: the Marketplace form's
-       `bootstrap`, `serverIssuers`, `serverAudiences`, `serverAdmins` and `serverConsoleClients`
-       outputs evaluated for two sets of answers (the server's directory, no console; another
-       directory, a console) by the test's evaluator of `parse`, `concat`, `first`, `skip`, `split`,
-       `if`, `or`, `equals`, `empty` and `steps()`, Bicep's `bootstrapSection` applied over it in Go
-       (the channel's kind and key added) with the template's `serve` settings (`public_url`,
-       `shutdown_timeout`, `default_tenant` the section's tenant), each loaded by `config.Load`;
-       `checkBicep` holds `main.bicep`'s `bootstrapChannel`, `bootstrapSection` and `default_tenant`
-       expressions (whitespace normalised) to what the test applies, so a change there fails until it
-       is carried in; `configuration.md`'s first `yaml` block under `## bootstrap`, its placeholders
-       filled, loaded too. `internal/bootstrap`: `upstreams_test.go` became `takes_test.go`:
-       `TestBootstrapUpstreams` (the follows in prod; a follow removed since made again, one there
-       `same`), `TestBootstrapServerUpstreams` (a section of upstreams alone: made, recorded without a
-       tenant, `bootstrap.apply` and `bootstrap.rearm` at the server; then a tenant's channel following
-       an upstream the server has, not the section, and one of the section's, in each mode; one no
+       written into the configuration's section; `24h`, `48h`, `0`, written as Go prints them; a
+       default written out, and `1440m` for `24h`, the same JSON; nineteen refusals, `2d` among them;
+       a lowered `max_hold` refusing `24h`, a raised one taking `2280h`; a channel without takes
+       keeping its JSON), `TestBootstrapUpstreamsConfig` (an upstream's `channel` refused; a
+       passthrough's upstream refused as repository, as private and by default, as lazy; a section of
+       upstreams alone the server's on both flavours), `TestBootstrapUpstreamsLimits`,
+       `TestEgressHostsBootstrap` (`egress_test.go`: its upstreams prod's follows);
+       **`TestTemplateBootstraps`** *(coordinator, brief; review)*: the Marketplace form's `bootstrap`,
+       `serverIssuers`, `serverAudiences`, `serverAdmins` and `serverConsoleClients` outputs
+       evaluated once per DuckDB version the form's dropdown offers (its `allowedValues`), each text
+       box at its literal `defaultValue` and the rest at fixed answers, for two directories (the
+       server's, no console; another, a console), by the test's evaluator of `parse`, `concat` (of
+       strings only), `first`, `skip`, `split`, `if`, `or`, `equals`, `empty` and `steps()` (a member
+       the answers lack is an error: `TestEvalARMRefuses`), Bicep's `bootstrapSection` applied over it
+       in Go (the channel's kind and a `channelSigner`-shaped key added) with the template's `serve`
+       settings (`public_url`, `shutdown_timeout`, `default_tenant` the section's tenant), each loaded
+       by `config.Load`; `checkBicep` holds `main.bicep`'s `channelSigner`, `bootstrapChannel`,
+       `bootstrapSection` and `default_tenant` expressions (whitespace normalised) to what the test
+       applies, so a change there fails until it is carried in; `configuration.md`'s first `yaml`
+       block under `## bootstrap`, its placeholders filled, loaded too. `internal/bootstrap`:
+       `upstreams_test.go` became `takes_test.go`: `TestBootstrapUpstreams` (the follows in prod; a
+       follow removed since made again, one there `same`), `TestBootstrapServerUpstreams` (a server's
+       section with a source lacking the pinned key refused, no version written, no record
+       *(coordinator, review)*; a section of upstreams alone: made, recorded without a tenant,
+       `bootstrap.apply` and `bootstrap.rearm` at the server; then a tenant's channel following an
+       upstream the server has, not the section, and one of the section's, in each mode; one no
        channel takes followed by none), `TestBootstrapPassthrough` (four refusals with nothing
        written: none, repository, private, lazy; made with the channel from an administrator's
        upstream and from the section's; one existing without a follow given it; the same one `same`;
-       one following another refused), `TestBootstrapFollowsAndRules` (a hold, a follow and a rule of each mode, of the
-       tenant's own source, another tenant's and an upstream; the plan's items; **the hold's event
-       before every follow's and rule's**; done twice, then re-armed with nothing written; seven
-       refusals with nothing written: a follow's mode, a rule's source (one that exists, and the
-       section's upstream to make), a rule's mode, the hold, a tenant and an upstream that are no
-       source; without `-adopt`; a hold cleared, a follow and a rule removed since made again),
+       one following another refused), `TestBootstrapFollowsAndRules` (a hold, a follow and a rule of
+       each mode, of the tenant's own source, another tenant's and an upstream; the plan's items; a new
+       channel's `0` planning nothing; **the hold's event, then the rules', then the follows'**; done
+       twice, then re-armed with nothing written; nine refusals with nothing written: a follow's mode,
+       a rule's source (one that exists, and the section's upstream to make), a rule's mode, the hold,
+       `0` on a channel holding `24h`, a tenant and an upstream that are no source, a deleted tenant;
+       without `-adopt`; a hold cleared, a follow and a rule removed since made again; a rule a follow
+       wrote and one naming a removed upstream taken over, the upstream made again),
        **`TestBootstrapHoldBeforeFollow`** (another tenant's build in the catalogue before the apply;
        prod's follow of it places nothing within the 24h hold, and places it after),
-       `TestBootstrapTakesPackageType` (in a channel that exists of another package type, an
-       upstream's follow and rule refused, a tenant's follow not), and the
-       rest moved (`TestBootstrapUpstreamsExisting`: the second core's follow planned;
-       `TestBootstrapUpstreamsShared`); `bootstrap_test.go` (the env's `Releases`; the digest's
-       section without a channel), `diff_test.go`; `internal/app`: `TestBootstrapDepsTakes` (the
-       release service the server's; a section's hold and follow made through it); e2e
-       `TestUpstreamBootstrap` (prod's follow named in the channel; `Deps.Releases`).
-     - **Mutation-checked** (SQLite): each fails a test: the holds set after the follows (the events'
-       order); a rule's default mode `auto`, a follow's `manual`; an upstream's default visibility
-       `public`; the passthrough's visibility check dropped; `upstream-id:` taken; a passthrough
-       channel's hold taken; a hold of `0` refused in place of made; a follow's mode, a rule's source
-       or a rule's mode not compared; a passthrough channel's same follow planned as made; a new
+       `TestBootstrapHoldCeiling` (a lowered ceiling: refused at plan time, nothing written; a raised
+       one: `2280h` made) *(coordinator, review)*, `TestBootstrapTakesPackageType` (in a channel that
+       exists of another package type, an upstream's follow and rule refused, a tenant's follow not),
+       and the rest moved (`TestBootstrapUpstreamsExisting`: the second core's follow planned;
+       `TestBootstrapUpstreamsShared`); `bootstrap_test.go` (the env's `Releases`; the digest's section
+       without a channel), `diff_test.go`; `internal/app`: `TestBootstrapDepsTakes` (the release
+       service the server's; a section's hold and follow made through it); e2e `TestUpstreamBootstrap`
+       (prod's follow named in the channel; `Deps.Releases`).
+     - **Mutation-checked** (SQLite): each fails a test: the follows set before the rules (the
+       events' order); a rule's default mode `auto`, a follow's `manual`; an upstream's default
+       visibility `public`; the passthrough's visibility check dropped; `upstream-id:` taken; a
+       passthrough channel's hold taken; a hold of `0` refused in place of made; a new channel's `0`
+       planned `same`; a hold not normalised; the load's ceiling the default's, the plan's dropped; a
+       follow's mode, a rule's source or a rule's mode not compared; a follow's rule, or one naming a
+       removed source, not taken as absent; a passthrough channel's same follow planned as made; a new
        passthrough channel made by `CreateChannel`; an existing one's follow not made; a server's
-       section planning no upstreams; a source that is none taken; `checkTakes` dropped; the package
-       type's check dropped; `BootstrapDeps` without `Releases`.
+       section planning no upstreams, or planning them without reading their sources; a source that is
+       none taken; a deleted tenant "no source"; `checkTakes` dropped; the package type's check
+       dropped; `BootstrapDeps` without `Releases`; the evaluator's `concat` taking no string.
+       Equivalent, as expected: the type read by `SourceType` in place of an `upstream:` label's
+       (every upstream brings DuckDB extensions today).
 6. **5c-6, the bootstrap: server credentials, the tenant's keys, a section without a tenant** (about
    2,800 written, 400 removed). The shape's rest (P39, P41):
 
@@ -4076,7 +4116,9 @@ to four times the first estimates *(coordinator, review)*.
      server's, and one that names any of those without a tenant is refused at load. A server's
      section (`versions`, `upstreams`, `credentials` alone) records the tenant `''`; `-adopt` changes
      nothing for it; its `bootstrap.apply`, and `Accept`'s and `Rearm`'s events (`tenantID`), are
-     written at the server, the subject `bootstrap` *(drafting)*.
+     written at the server, the subject `server`, as spec 0051's PR 2 documented *(coordinator,
+     review of 5c-5)*. Its `upstreams` part landed in 5c-5 (planned, their sources read, made and
+     recorded without a tenant); 5c-6 adds `credentials` and `-adopt`.
    - **Credentials** (P39) *(coordinator, review)*: `BootstrapCredential` (a row's members: `name`,
      `prefix`, `token_url`, `client_id`, `scope`, `audience`, `allow_public`), checked at load as
      `credential.Service.Add` checks a row (the name's grammar, not `client-key`, no file entry's
@@ -4499,7 +4541,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0005 | One storage domain |
 | 0006 | `publish` and `feed` go; a publisher key holds no grant |
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
-| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/channels` and `upstream channels` (phase 5c-2); `upstream credentials` is `credential list` (phase 5c-4) |
+| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/channels` and `upstream channels` (phase 5c-2); `upstream credentials` is `credential list` (phase 5c-4); the bootstrap's upstreams name no channel, a channel naming the upstreams it follows or rules, a passthrough channel its one (phase 5c-5) |
 | 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1); the daily pass keys installers by the release's stored source, and every event of a source names it as resolved, `follow.*` and `source.set` included, an upstream's removal with `upstream-id:<id>` (phase 5c-1); the read by source, a server administrator's `GET /api/v1/stats/downloads` across tenants, aggregated before the row bound (phase 5c-2) |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1); `kista admin attachment` names a source and acts on the server's scope, `documents list/set/clear` the visibility rows (phase 5c-4) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
@@ -4528,7 +4570,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0046 | The rules for feeds, statements and the relay go with them |
 | 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4); `credentials[].tenants` goes (phase 5b-6); `kista admin credential list/show/add/set/remove/check/client-key`, `set` keeping what its flags leave out (phase 5c-4) |
 | 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded |
-| 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4); `upstream credentials` is `credential list` and the client key is read by `credential client-key`; the grammar table names `documents list/set/clear` (phase 5c-4) |
+| 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4); `upstream credentials` is `credential list` and the client key is read by `credential client-key`; the grammar table names `documents list/set/clear` (phase 5c-4); a bootstrap section of `upstreams` alone is the server's, its upstreams made, its events' subject `server` (phase 5c-5) |
 | 0052 | Absorbed as phase 1 |
 
 ## Alternatives considered
