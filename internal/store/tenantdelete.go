@@ -100,7 +100,7 @@ type Deletion struct {
 	StartedBy     string
 	Keys          []DeletionKey
 	ChannelIDs    []string
-	RunLeases     []string // its upstreams' run leases, removed with the tombstone
+	RunLeases     []string // its channels' re-signers' leases, removed with the tombstone (spec 0053 phase 5b-6: no upstream's)
 	Passes        int64
 	Failures      int64  // failed passes in a row, for the backoff
 	Table         string // the table the last pass reached
@@ -145,9 +145,9 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 		[]any{t.s.d.timeArg(now), tn.ID, tn.Version, TenantSuspended}, func() { tn.DeletingAt = now; tn.Version++ }); err != nil {
 		return Deletion{}, err
 	}
-	// spec 0053 phase 5a-4 (Q11): its source and its upstreams' are removed now (the deletion fence:
-	// nothing arrives from them, SourceLive); their rows stay
-	if err := t.removeSources(ctx, "", tn.ID); err != nil {
+	// spec 0053 phase 5a-4 (Q11): its source is removed now (the deletion fence: nothing arrives from
+	// it, SourceLive); its row stays. Phase 5b-6: nothing else of the catalogue's is the tenant's
+	if err := t.removeSources(ctx, KeySourceTenant, tn.ID); err != nil {
 		return Deletion{}, err
 	}
 	// spec 0053 phase 5b-5 (the coordinator's review): nothing follows its source in any tenant, and
@@ -179,22 +179,6 @@ func (t *Tx) StartDeletion(ctx context.Context, tn *Tenant, by string) (Deletion
 		return nil
 	}); err != nil {
 		return Deletion{}, err
-	}
-	// no upstream can be added from now on: their run leases are known for good
-	for _, q := range []struct{ prefix, sql string }{
-		{"kista/upstream/", "SELECT id FROM upstreams WHERE tenant_id = ? ORDER BY id"},
-		{"kista/licenses/upstream/", "SELECT id FROM upstreams WHERE tenant_id = ? ORDER BY id"},
-	} {
-		if err := t.each(ctx, q.sql, []any{tn.ID}, func(r *sql.Rows) error {
-			var id string
-			if err := r.Scan(&id); err != nil {
-				return err
-			}
-			d.RunLeases = append(d.RunLeases, q.prefix+id)
-			return nil
-		}); err != nil {
-			return Deletion{}, err
-		}
 	}
 	keys, _ := json.Marshal(d.Keys)
 	chans, _ := json.Marshal(d.ChannelIDs)
@@ -267,12 +251,8 @@ type reapStep struct {
 }
 
 const (
-	ofUpstreams = "upstream_id IN (SELECT id FROM upstreams WHERE tenant_id = ?)"
-	ofChannels  = "channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)"
-	ofTenant    = "tenant_id = ?"
-	// ofUpstreamSources: a row naming one of the tenant's upstreams' sources, removed ones included
-	// (upstream:<id>; spec 0053 phase 5a-4)
-	ofUpstreamSources = "source LIKE 'upstream:%' AND SUBSTRING(source, 10, 36) IN (SELECT so.id FROM sources so WHERE so.tenant_id = ? AND so.kind = 'upstream')"
+	ofChannels = "channel_id IN (SELECT id FROM channels WHERE tenant_id = ?)"
+	ofTenant   = "tenant_id = ?"
 )
 
 // reapSteps is the order the reaper deletes a tenant's rows in (spec 0019). TestReapCompleteness
@@ -285,19 +265,11 @@ var reapSteps = []reapStep{
 	{"grants", ofTenant, false}, {"issuer_console_clients", "issuer_id IN (SELECT id FROM issuers WHERE tenant_id = ?)", false},
 	{"issuers", ofTenant, false},
 	{"publisher_keys", ofTenant, false},
-	// spec 0053 phase 5a-4: the catalogue (builds, build_license_keys, entry_meta) and the sources'
-	// rows are the server's: they stay, the tenant's sources marked removed at the deletion's
-	// start; of the metadata, its own source's stays (the owner's: a deleted tenant's versions
-	// stay), its upstreams' goes
-	{"entry_meta", ofUpstreamSources, false},
-	// spec 0053 phase 5b-3: the tenant's own licence rows; the server rows of its upstreams' entries
-	// stay, bound to their ids, as a removed source's licences do
-	{"license_syncs", ofTenant, false}, {"licenses", ofTenant, false},
-	{"upstream_names", ofUpstreams, false}, {"upstream_asks", ofUpstreams, false}, {"upstream_cells", ofUpstreams, false}, {"upstream_versions", ofUpstreams, false}, {"upstream_entries", ofUpstreams, false},
-	{"upstream_duckdb_versions", ofUpstreams, false}, // spec 0053 phase 4b: an upstream's own matrix
-	{"upstream_platforms", ofUpstreams, false}, {"upstream_keys", ofUpstreams, false}, {"upstreams", ofTenant, false},
-	{"bundle_upload_chunks", "upload_id IN (SELECT id FROM bundle_uploads WHERE tenant_id = ?)", false}, {"bundle_uploads", ofTenant, false},
-	{"bundle_imports", ofTenant, false}, {"blocks", ofTenant, false},
+	// spec 0053 phase 5b-3: the tenant's own licence rows; the server rows stay, bound to their
+	// entries (phase 5b-6: the catalogue, the sources' rows, the upstreams and the bundles are the
+	// server's, GlobalTables)
+	{"licenses", ofTenant, false},
+	{"blocks", ofTenant, false},
 	{"decisions", ofTenant, false},        // spec 0041: before the channels it references
 	{"channel_next", ofChannels, false},   // spec 0043: the channels' order, both its columns the tenant's channels
 	{"retention_pins", ofChannels, false}, // spec 0042: a channel's pins, before channels
@@ -322,15 +294,18 @@ var GlobalTables = []string{"blobs", "blob_claims", "blob_tombstones", "icon_cla
 	"deployment", "leases", "event_sinks", "statistics_days", "schema_migrations",
 	"bootstrap", // spec 0020: the bootstrap names its tenant, and outlives it
 	// spec 0053 phase 5a-4: the catalogue and the sources' rows are the server's (a deleted
-	// tenant's sources stay, marked removed at the deletion's start; entry_meta is reaped of its
-	// upstreams' rows only)
-	"sources", "builds", "build_license_keys",
+	// tenant's source stays, marked removed at the deletion's start)
+	"sources", "builds", "build_license_keys", "entry_meta",
 	// spec 0053 phase 5b-1: a take-back outlives its build and its source's tenant
 	"taken_back",
 	// spec 0053 phase 5b-2: a document is about a source's body, and goes with its last build
 	"attachments",
 	// spec 0053 phase 5b-4: the credential rows are the server's
 	"credentials",
+	// spec 0053 phase 5b-6: the upstreams, their relays and the bundles' uploads and imports are the
+	// server's
+	"upstreams", "upstream_keys", "upstream_platforms", "upstream_entries", "upstream_versions", "upstream_cells", "upstream_asks",
+	"upstream_names", "upstream_duckdb_versions", "license_syncs", "bundle_imports", "bundle_uploads", "bundle_upload_chunks",
 }
 
 // TenantRows counts a tenant's rows in every table the reaper deletes from (purged_slots by the
@@ -587,17 +562,10 @@ func (s *Store) DeletionPaused(ctx context.Context, tenantID string, next time.T
 	})
 }
 
-// RunLeases are the leases of a tenant's upstream and licence relay runs, and its channels'
-// re-signers.
+// RunLeases are the leases of a tenant's channels' re-signers (spec 0053 phase 5b-6: the upstreams'
+// runs and relays are the server's, no tenant's).
 func (s *Store) RunLeases(ctx context.Context, tenantID string, channelIDs []string) ([]string, error) {
 	var names []string
-	ups, err := s.ids(ctx, "SELECT id FROM upstreams WHERE tenant_id = ?", tenantID)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range ups {
-		names = append(names, "kista/upstream/"+id, LicenseRelayLease(id))
-	}
 	for _, id := range channelIDs {
 		names = append(names, "resign/"+id)
 	}

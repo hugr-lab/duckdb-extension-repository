@@ -10,9 +10,9 @@ import (
 
 // Spec 0036: a catalogue entry's metadata, a row of its own keyed as the entry (package type, source,
 // name; spec 0053 phase 5a-4: the server's, no tenant's; phase 5b-5: every tenant reads every
-// source's, and writes its own sources' until 5b-6). A
-// publication never touches it, and it is kept when every build of the entry goes, and when its
-// source's tenant is deleted.
+// source's; phase 5b-6: a tenant writes its own source's, the server any source's, an upstream's
+// among them). A publication never touches it, and it is kept when every build of the entry goes,
+// and when its source's tenant is deleted.
 
 // EntryMeta is an entry's metadata.
 type EntryMeta struct {
@@ -90,14 +90,18 @@ func (s *Store) EntryMetas(ctx context.Context, packageType string, sources, nam
 	return out, err
 }
 
-// PutEntryMeta writes the metadata of an entry of one of a tenant's sources, replacing what it had,
-// and marks the name for the indexes of the channels, of any tenant, that take the source (spec 0050;
-// TouchInfoName); another tenant's source's entry
-// is ErrInvalid (spec 0053 phase 5a-4: the metadata is the server's, keyed by source; phase 5b-5: a
-// write stays on the tenant's sources until 5b-6, a read takes any). The caller holds
-// the tenant's auth lock (PublisherAuthLock), which orders an entry's writes, and the icon's lock with
-// its claim committed (CommitIcon) when the icon is new.
+// PutEntryMeta writes the metadata of an entry, replacing what it had, and marks the name for the
+// indexes of the channels, of any tenant, that take the source (spec 0050; TouchInfoName). A tenant
+// (tenantID set) writes its own source's entries only, another source's being ErrInvalid (spec 0053
+// phase 5a-4: the metadata is the server's, keyed by source; phase 5b-6: an upstream's is the
+// server's to write); the server (tenantID "") any source's. A read takes any (phase 5b-5). The caller
+// holds the source's lock that orders an entry's writes (a tenant's auth lock, PublisherAuthLock; an
+// upstream's, UpstreamLock), and the icon's lock with its claim committed (CommitIcon) when the icon
+// is new.
 func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) error {
+	if tenantID != "" && m.Source != TenantSource(tenantID) {
+		return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, m.Source)
+	}
 	null := func(s string) any {
 		if s == "" {
 			return nil
@@ -111,21 +115,15 @@ func (t *Tx) PutEntryMeta(ctx context.Context, tenantID string, m EntryMeta) err
 	d := t.s.d
 	res, err := t.exec(ctx, "UPDATE entry_meta SET summary = ?, icon_sha256 = ?, icon_width = ?, icon_height = ?, icon_bytes = ?, set_by = ?, "+
 		"set_at = ?, signed_at = ?, signed_body = ?, docs = ?, homepage = ?, repository = ?, license = ? "+
-		"WHERE source IN "+d.ofTenant()+" AND package_type = ? AND source = ? AND name = ?",
+		"WHERE package_type = ? AND source = ? AND name = ?",
 		null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt), d.nullTimeArg(m.SignedAt), null(m.SignedBody),
-		null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License), tenantID, m.PackageType, m.Source, m.Name)
+		null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License), m.PackageType, m.Source, m.Name)
 	if err != nil {
 		return err
 	}
 	if k, err := res.RowsAffected(); err != nil {
 		return err
 	} else if k == 0 {
-		// a write stays on the tenant's sources until 5b-6 (spec 0053 phase 5b-5): another's is refused
-		if owner, _, err := t.SourceTenantOf(ctx, m.Source); err != nil {
-			return err
-		} else if owner != tenantID {
-			return fmt.Errorf("%w: source %s is not the tenant's", ErrInvalid, m.Source)
-		}
 		if _, err := t.exec(ctx, "INSERT INTO entry_meta ("+entryMetaCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 			m.PackageType, m.Source, m.Name, null(m.Summary), null(m.IconSHA256), w, h, n, m.SetBy, d.timeArg(m.SetAt),
 			d.nullTimeArg(m.SignedAt), null(m.SignedBody), null(m.Docs), null(m.Homepage), null(m.Repository), null(m.License)); err != nil {

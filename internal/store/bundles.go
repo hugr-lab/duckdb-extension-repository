@@ -14,33 +14,34 @@ const (
 	ImportFailed  = "failed"
 )
 
-// BundleImport is one bundle import into a tenant, dry runs included (spec 0014).
+// BundleImport is one bundle import into the server's bundle-mode upstreams, dry runs included (spec
+// 0014; spec 0053 phase 5b-6: the server's).
 type BundleImport struct {
-	ID, TenantID, ManifestID string
-	ManifestCreatedAt        time.Time
-	ManifestSHA256           string
-	Exporter                 string // the manifest's, as data
-	BundleKey                string // the fingerprint
-	InputSHA256              string // "" until the import ends
-	DryRun                   bool
-	State                    string
-	Counts                   string // JSON: per target and outcome
-	StartedAt, FinishedAt    time.Time
-	Actor                    string
-	Interrupted              bool // not stored: running, its lease expired
+	ID, ManifestID        string
+	ManifestCreatedAt     time.Time
+	ManifestSHA256        string
+	Exporter              string // the manifest's, as data
+	BundleKey             string // the fingerprint
+	InputSHA256           string // "" until the import ends
+	DryRun                bool
+	State                 string
+	Counts                string // JSON: per target and outcome
+	StartedAt, FinishedAt time.Time
+	Actor                 string
+	Interrupted           bool // not stored: running, its lease expired
 }
 
 // ImportLease is the lease an import holds while it runs: a running record whose lease is not held
 // was interrupted.
 func ImportLease(id string) string { return "kista/bundle-import/" + id }
 
-const bundleImportCols = `id, tenant_id, manifest_id, manifest_created_at, manifest_sha256, exporter, bundle_key, input_sha256,
+const bundleImportCols = `id, manifest_id, manifest_created_at, manifest_sha256, exporter, bundle_key, input_sha256,
 dry_run, state, counts, started_at, finished_at, actor`
 
 func scanBundleImport(r interface{ Scan(...any) error }) (BundleImport, error) {
 	var b BundleImport
 	var input sql.NullString
-	err := r.Scan(&b.ID, &b.TenantID, &b.ManifestID, scanTime{&b.ManifestCreatedAt}, &b.ManifestSHA256, &b.Exporter, &b.BundleKey,
+	err := r.Scan(&b.ID, &b.ManifestID, scanTime{&b.ManifestCreatedAt}, &b.ManifestSHA256, &b.Exporter, &b.BundleKey,
 		&input, &b.DryRun, &b.State, &b.Counts, scanTime{&b.StartedAt}, scanTime{&b.FinishedAt}, &b.Actor)
 	b.InputSHA256 = input.String
 	return b, err
@@ -58,8 +59,8 @@ func (t *Tx) InsertBundleImport(ctx context.Context, b *BundleImport) error {
 	if len(b.Exporter) > 1000 {
 		b.Exporter = strings.ToValidUTF8(b.Exporter[:1000], "")
 	}
-	_, err := t.exec(ctx, "INSERT INTO bundle_imports ("+bundleImportCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		b.ID, b.TenantID, b.ManifestID, t.s.d.timeArg(b.ManifestCreatedAt), b.ManifestSHA256, b.Exporter, b.BundleKey, nil,
+	_, err := t.exec(ctx, "INSERT INTO bundle_imports ("+bundleImportCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		b.ID, b.ManifestID, t.s.d.timeArg(b.ManifestCreatedAt), b.ManifestSHA256, b.Exporter, b.BundleKey, nil,
 		b.DryRun, b.State, b.Counts, t.s.d.timeArg(b.StartedAt), nil, b.Actor)
 	return err
 }
@@ -79,12 +80,11 @@ func (t *Tx) FailBundleImport(ctx context.Context, id string) error {
 	return err
 }
 
-// ListBundleImports reads a tenant's imports, the newest first, at most limit.
-func (s *Store) ListBundleImports(ctx context.Context, tenantID string, limit int) ([]BundleImport, error) {
+// ListBundleImports reads the server's imports (spec 0053 phase 5b-6), the newest first, at most limit.
+func (s *Store) ListBundleImports(ctx context.Context, limit int) ([]BundleImport, error) {
 	var out []BundleImport
 	err := s.InTx(ctx, "", func(tx *Tx) error {
-		rows, err := tx.query(ctx, "SELECT "+bundleImportCols+" FROM bundle_imports WHERE tenant_id = ? ORDER BY started_at DESC, id DESC",
-			tenantID)
+		rows, err := tx.query(ctx, "SELECT "+bundleImportCols+" FROM bundle_imports ORDER BY started_at DESC, id DESC")
 		if err != nil {
 			return err
 		}
@@ -101,18 +101,17 @@ func (s *Store) ListBundleImports(ctx context.Context, tenantID string, limit in
 	return out, err
 }
 
-// RunningBundleImports reads a tenant's imports still recorded as running.
-func (t *Tx) RunningBundleImports(ctx context.Context, tenantID string) ([]string, error) {
-	return t.strings(ctx, "SELECT id FROM bundle_imports WHERE tenant_id = ? AND state = ?", tenantID, ImportRunning)
+// RunningBundleImports reads the imports still recorded as running.
+func (t *Tx) RunningBundleImports(ctx context.Context) ([]string, error) {
+	return t.strings(ctx, "SELECT id FROM bundle_imports WHERE state = ?", ImportRunning)
 }
 
-// GetBundleImport reads one of a tenant's imports.
-func (s *Store) GetBundleImport(ctx context.Context, tenantID, id string) (BundleImport, error) {
+// GetBundleImport reads one of the server's imports.
+func (s *Store) GetBundleImport(ctx context.Context, id string) (BundleImport, error) {
 	var b BundleImport
 	err := s.InTx(ctx, "", func(tx *Tx) error {
 		var err error
-		b, err = scanBundleImport(tx.queryRow(ctx, "SELECT "+bundleImportCols+" FROM bundle_imports WHERE tenant_id = ? AND id = ?",
-			tenantID, id))
+		b, err = scanBundleImport(tx.queryRow(ctx, "SELECT "+bundleImportCols+" FROM bundle_imports WHERE id = ?", id))
 		return notFound(err, "bundle import "+id)
 	})
 	return b, err

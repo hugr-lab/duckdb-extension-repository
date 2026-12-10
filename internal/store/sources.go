@@ -32,78 +32,31 @@ const (
 
 var sourceID = regexp.MustCompile(`^[A-Za-z0-9-]{0,36}$`)
 
-// sourcesOf is the SQL of a tenant's sources as stored labels (kind:id), tenant an expression or a
-// placeholder for the tenant's id (spec 0053 phase 5a-4: the rows of sources with its id, its own
-// and its upstreams', removed ones included, until 5b-6): what a tenant writes (a purge, an entry's
-// metadata, its backlog) and the server licence rows it serves; it reads every source (phase 5b-5).
-func (d *Dialect) sourcesOf(tenant string) string {
-	return "(SELECT so.kind " + d.concat + " ':' " + d.concat + " so.id FROM sources so WHERE so.tenant_id = " + tenant + ")"
-}
-
-// ofTenant is sourcesOf with its tenant a placeholder.
-func (d *Dialect) ofTenant() string { return d.sourcesOf("?") }
-
 // insertSource writes a source's row (spec 0053 phase 5a-4): a tenant's at its creation, an
 // upstream's at its add. An upstream's name is unique among the server's live upstreams (ErrExists;
 // phase 5b-5, ux_sources_upstream); a tenant's row bears its tenant's name, unique for good
-// (tenants.name).
-func (t *Tx) insertSource(ctx context.Context, kind, id, name, tenantID string) error {
-	_, err := t.exec(ctx, "INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, ?, ?, ?)", id, kind, name, tenantID)
+// (tenants.name). No row names a tenant (phase 5b-6): a tenant's source is its tenant, by its id; an
+// upstream's is the server's.
+func (t *Tx) insertSource(ctx context.Context, kind, id, name string) error {
+	_, err := t.exec(ctx, "INSERT INTO sources (id, kind, name) VALUES (?, ?, ?)", id, kind, name)
 	return t.s.mapErr(err, kind+" "+name)
 }
 
-// ForeignUpstream reports whether a source is another tenant's upstream (spec 0053 phase 5b-5, the
-// interim until 5b-6): a tenant's channel takes any source's build, another tenant's own source's
-// too, but no upstream of another tenant, whose credential, privacy, licence relay, passthrough
-// guards and delays stay its tenant's until upstreams are the server's. A removed upstream stays its
-// tenant's (its row keeps the tenant).
-func (t *Tx) ForeignUpstream(ctx context.Context, tenantID, source string) (bool, error) {
-	return foreignUpstream(ctx, t.queryRow, tenantID, source)
+// SourceTenant is the tenant a source is (spec 0053 phase 5b-6): a tenant's own source's, by its id;
+// "" for an upstream's, which is the server's, and for anything else.
+func SourceTenant(source string) string {
+	if id, ok := strings.CutPrefix(source, SourceTenantPrefix); ok {
+		return id
+	}
+	return ""
 }
 
-// ForeignUpstream is Tx.ForeignUpstream outside a transaction.
-func (s *Store) ForeignUpstream(ctx context.Context, tenantID, source string) (bool, error) {
-	return foreignUpstream(ctx, s.queryRow, tenantID, source)
-}
-
-func foreignUpstream(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, tenantID, source string) (bool, error) {
-	id, ok := strings.CutPrefix(source, SourceUpstreamPrefix)
-	if !ok || id == "" {
-		return false, nil
-	}
-	var tid sql.NullString
-	err := queryRow(ctx, "SELECT tenant_id FROM sources WHERE kind = 'upstream' AND id = ?", id).Scan(&tid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil && tid.String != tenantID, err
-}
-
-// SourceOwner is the tenant a source is attributed to (spec 0053 phase 5a-4: sources.tenant_id until
-// 5b), removed or not; "" for a source with no row.
-func (s *Store) SourceOwner(ctx context.Context, source string) (string, error) {
-	kind, id, ok := splitKeySource(source)
-	if !ok || id == "" {
-		return "", nil
-	}
-	var tid sql.NullString
-	err := s.db.QueryRowContext(ctx, s.d.rebind("SELECT tenant_id FROM sources WHERE kind = ? AND id = ?"), kind, id).Scan(&tid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return tid.String, err
-}
-
-// removeSources marks a source removed (an upstream's removal), or every source of a tenant (kind
-// "": its deletion starting, spec 0053 phase 5a-4, the owner's Q11): its row stays, with its builds
-// and their releases; nothing arrives from it any more (SourceLive).
+// removeSources marks a source removed: an upstream's removal, or a tenant's deletion starting (spec
+// 0053 phase 5a-4, the owner's Q11; phase 5b-6: its own source only, the server's upstreams are no
+// tenant's): its row stays, with its builds and their releases; nothing arrives from it any more
+// (SourceLive).
 func (t *Tx) removeSources(ctx context.Context, kind, id string) error {
-	now := t.s.d.timeArg(t.Now())
-	if kind == "" {
-		_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE tenant_id = ? AND removed_at IS NULL", now, id)
-		return err
-	}
-	_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE kind = ? AND id = ? AND removed_at IS NULL", now, kind, id)
+	_, err := t.exec(ctx, "UPDATE sources SET removed_at = ? WHERE kind = ? AND id = ? AND removed_at IS NULL", t.s.d.timeArg(t.Now()), kind, id)
 	return err
 }
 
@@ -572,9 +525,10 @@ func (s *Store) ResolveSource(ctx context.Context, label string) (string, error)
 }
 
 // CatalogueSource is a source as a tenant reads it (spec 0053 phase 5b-5, P24): its kind, id and
-// name, whether it is removed, whether it is the reading tenant's own (its own source or one of its
-// upstreams), and a live upstream's kind, mode, fetch mode and visibility (what a follow and a
-// passthrough channel depend on), never its prefix, credential, keys, platforms, entries or cells.
+// name, whether it is removed, whether it is the reading tenant's own (its own source; phase 5b-6: an
+// upstream is the server's, no tenant's own), and a live upstream's kind, mode, fetch mode and
+// visibility (what a follow and a passthrough channel depend on), never its prefix, credential, keys,
+// platforms, entries or cells.
 type CatalogueSource struct {
 	Kind, ID, Name string
 	Removed, Own   bool
@@ -584,15 +538,17 @@ type CatalogueSource struct {
 
 // CatalogueSources lists, by kind and name, the sources a tenant reads (spec 0053 phase 5b-5; the
 // owner's, 2026-12-10): those with a build in the catalogue (a tombstone is none), removed ones
-// included, and the tenant's own (its own source and its upstreams, with or without builds), marked
-// Own. A source listed nowhere is still named by typing its name.
+// included, the tenant's own source, marked Own, and (phase 5b-6) every live upstream, the server's,
+// which any channel may follow before its first build (*(drafting)*: they are few, under
+// limits.ceilings.upstreams). Another tenant's source listed nowhere is still named by typing its
+// name.
 func (s *Store) CatalogueSources(ctx context.Context, tenantID string) ([]CatalogueSource, error) {
 	var out []CatalogueSource
 	label := "so.kind " + s.d.concat + " ':' " + s.d.concat + " so.id"
 	err := s.eachRow(ctx, `SELECT so.kind, so.id, so.name, CASE WHEN so.removed_at IS NULL THEN 0 ELSE 1 END,
-CASE WHEN so.tenant_id = ? THEN 1 ELSE 0 END, u.kind, u.mode, u.fetch_mode, u.visibility
+CASE WHEN so.kind = 'tenant' AND so.id = ? THEN 1 ELSE 0 END, u.kind, u.mode, u.fetch_mode, u.visibility
 FROM sources so LEFT JOIN upstreams u ON so.kind = 'upstream' AND so.removed_at IS NULL AND u.id = so.id
-WHERE so.tenant_id = ? OR EXISTS (SELECT 1 FROM builds b WHERE b.source = `+label+` AND b.purged_at IS NULL)
+WHERE so.kind = 'tenant' AND so.id = ? OR u.id IS NOT NULL OR EXISTS (SELECT 1 FROM builds b WHERE b.source = `+label+` AND b.purged_at IS NULL)
 ORDER BY so.kind, so.name, so.id`, []any{tenantID, tenantID},
 		func(sc func(...any) error) error {
 			var c CatalogueSource

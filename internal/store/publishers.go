@@ -15,10 +15,10 @@ func (s *Store) IssuerURLs(ctx context.Context) ([][4]string, error) {
 	return textRows[[4]string](ctx, s, "SELECT tenant_id, name, url, jwks_uri FROM issuers ORDER BY tenant_id, name")
 }
 
-// UpstreamPrefixes lists every tenant's upstreams as (tenant id, name, kind, mode, prefix or ""):
-// kista serve warns about hosts off egress.hosts (spec 0044).
-func (s *Store) UpstreamPrefixes(ctx context.Context) ([][5]string, error) {
-	return textRows[[5]string](ctx, s, "SELECT tenant_id, name, kind, mode, prefix FROM upstreams ORDER BY tenant_id, name")
+// UpstreamPrefixes lists the server's upstreams as (name, kind, mode, prefix or ""): kista serve
+// warns about hosts off egress.hosts (spec 0044).
+func (s *Store) UpstreamPrefixes(ctx context.Context) ([][4]string, error) {
+	return textRows[[4]string](ctx, s, "SELECT name, kind, mode, prefix FROM upstreams ORDER BY name")
 }
 
 // textRows reads a query's rows of text columns, as many as R holds (NULL as "").

@@ -548,7 +548,8 @@ func (s *Store) MarkTakeBacksFanned(ctx context.Context, ids []string, reason st
 // ServerSource reads a source as a server administrator names it (spec 0053 phase 5b-5: as anyone
 // names it, ResolveSource): tenant:<a tenant's name>, upstream:<a live upstream's name> or
 // upstream-id:<id> (a removed upstream's too); it answers the stored form and the tenant the source
-// is attributed to (sources.tenant_id until 5b-6). ErrInvalid for another form, ErrNoSource for none.
+// is (SourceTenant: a tenant's own source's, "" for an upstream's, the server's). ErrInvalid for
+// another form, ErrNoSource for none.
 func (s *Store) ServerSource(ctx context.Context, label string) (source, tenantID string, err error) {
 	if !SourceForm(label) {
 		return "", "", fmt.Errorf("%w: a source is tenant:<name>, upstream:<name> or upstream-id:<id>", ErrInvalid)
@@ -556,8 +557,7 @@ func (s *Store) ServerSource(ctx context.Context, label string) (source, tenantI
 	if source, err = s.ResolveSource(ctx, label); err != nil {
 		return "", "", err
 	}
-	tenantID, err = s.SourceOwner(ctx, source)
-	return source, tenantID, err
+	return source, SourceTenant(source), nil
 }
 
 // BuildWithdrawn reads whether a build is taken back (its mark), with a shared row lock its

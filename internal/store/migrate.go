@@ -61,6 +61,7 @@ var prechecks = map[int]func(ctx context.Context, tx *Tx) error{
 	72: liftClean(72), // spec 0053 phase 5b-3
 	73: liftClean(73), // spec 0053 phase 5b-4
 	74: liftClean(74), // spec 0053 phase 5b-5
+	75: liftClean(75), // spec 0053 phase 5b-6
 }
 
 // oneDomain refuses a store with a tenant on a storage domain other than the default one (spec 0053
@@ -108,7 +109,8 @@ func cleanStore(ctx context.Context, tx *Tx) error {
 // publisher while that table is there, a build), or a row naming a source (a channel's rule or
 // follow, a decision, a purged slot, an entry's metadata, a licence, a withdrawn version until 0070
 // or a take-back from it on, download statistics of a source, a document from 0071 on and a
-// document's visibility after it, a tenant's credential at 0073, which drops them). A freshly
+// document's visibility after it, a tenant's credential at 0073, which drops them, a bundle's upload or
+// import from 0075 on, which makes them the server's). A freshly
 // bootstrapped store (tenants, channels, keys, issuers, grants and groups, a tenant's client key,
 // but no upstream) passes.
 func liftClean(migration int) func(ctx context.Context, tx *Tx) error {

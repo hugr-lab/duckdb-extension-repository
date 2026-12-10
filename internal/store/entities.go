@@ -273,12 +273,11 @@ func (s *Store) ChannelType(ctx context.Context, tenantID, channel string) (stri
 	return t, notFound(err, "channel "+channel)
 }
 
-// UpstreamType reads the package type of a tenant's upstream, by the tenant's id and the upstream's
-// name (spec 0034): DuckDB extensions, which every source kista fetches from serves (spec 0053 phase
-// 4d: an upstream has no home channel).
-func (s *Store) UpstreamType(ctx context.Context, tenantID, upstream string) (string, error) {
+// UpstreamType reads the package type of an upstream, by its name (spec 0034): DuckDB extensions,
+// which every source kista fetches from serves (spec 0053 phase 4d: an upstream has no home channel).
+func (s *Store) UpstreamType(ctx context.Context, upstream string) (string, error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT id FROM upstreams WHERE tenant_id = ? AND name = ?`), tenantID, upstream).Scan(&id)
+	err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT id FROM upstreams WHERE name = ?`), upstream).Scan(&id)
 	if err != nil {
 		return "", notFound(err, "upstream "+upstream)
 	}
@@ -406,7 +405,7 @@ func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
 	if err := t.s.mapErr(err, "tenant "+tn.Name); err != nil {
 		return err
 	}
-	return t.insertSource(ctx, KeySourceTenant, tn.ID, tn.Name, tn.ID) // spec 0053 phase 5a-4: its own source
+	return t.insertSource(ctx, KeySourceTenant, tn.ID, tn.Name) // spec 0053 phase 5a-4: its own source
 }
 
 // GetTenant reads a tenant inside the transaction: ErrDeleting or ErrDeleted once its deletion

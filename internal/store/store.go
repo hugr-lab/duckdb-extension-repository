@@ -73,7 +73,7 @@ func (s *Store) InTx(ctx context.Context, lockKey string, fn func(*Tx) error) er
 }
 
 // InTxLocks is InTx holding several lock keys, taken in the order given: callers that take the same
-// keys take them in one order (spec 0009: the tenant's upstream lock, then a channel's).
+// keys take them in one order (spec 0009; spec 0053 phase 5b-6: an upstream's lock, then a channel's).
 func (s *Store) InTxLocks(ctx context.Context, lockKeys []string, fn func(*Tx) error) error {
 	return s.tx(ctx, lockKeys, fn)
 }
