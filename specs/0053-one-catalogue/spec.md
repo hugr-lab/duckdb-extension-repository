@@ -3997,12 +3997,15 @@ to four times the first estimates *(coordinator, review)*.
        a hold an administrator cleared from none ever set, so a channel holding none takes the
        section's (`create`; the one change of an administrator's setting the bootstrap makes, and
        `configuration.md` says so), a channel holding one and a section saying `0` is refused, and a
-       new channel's `0` plans nothing (no `hold … same 0s` line). **A rule that counts as absent**
-       is made, the section's rule taking it over through `SetSource` *(coordinator, review)*: one a
-       follow wrote (mode `follow`; "in place of a follow's rule") and one naming a removed source,
-       which counts as none (spec 0053 phase 4d; "in place of a rule of the removed
-       upstream-id:<id>"). A channel that exists of another kind plans no takes: its own refusal
-       answers *(drafting)*.
+       new channel's `0` plans nothing (no `hold … same 0s` line). **A rule naming a removed
+       source counts as absent** (spec 0053 phase 4d: it counts as none) and is made, the section's
+       rule taking it over through `SetSource` ("in place of a rule of the removed upstream-id:<id>")
+       *(coordinator, review)*. **A rule a follow wrote** (mode `follow`) is taken over only when it
+       names the section's source, a change of its mode alone ("in place of the follow's rule of the
+       source"); naming another live source it differs, refused naming the follow's source ("its
+       source differs (it is tenant:beta, a follow's rule, not tenant:acme)"), since taking it over
+       would stop serving the name *(coordinator, post-PR review: decision 5 refined)*. A channel
+       that exists of another kind plans no takes: its own refusal answers *(drafting)*.
      - **The apply**: the server's upstreams after the audiences, before the channels; a new
        passthrough channel with its upstream made by `tenants.Service.CreatePassthrough`, one that
        exists without a follow given it by `release.Service.SetFollow`; after the grants, every
@@ -4023,19 +4026,22 @@ to four times the first estimates *(coordinator, review)*.
      - **Routes, CLI, console, deploy**: none; `kista admin bootstrap -dry-run` prints the new items.
        The Bicep template, the Marketplace form and `managed-app-live.sh` write no member that
        changed.
-     - **Docs**: `configuration.md#bootstrap` (the example: a signed channel's hold, follows and rules,
-       the upstream it follows eager, since a channel with a hold asks no lazy mirror *(coordinator,
-       review)*, a passthrough channel naming its upstream, the upstreams without `channel`; the
-       checks; "What a channel takes": the order, a hold of 0, the rules that count as absent, a
-       deleted tenant; the validation: a hold a duration up to `limits.ceilings.max_hold`;
+     - **Docs**: `configuration.md#bootstrap` (the example: a signed channel's hold, as the API's (a
+       Go duration, not the CLI's `2d`), follows and rules, the upstream it follows an eager mirror,
+       since a channel with a hold asks no lazy mirror nor a pull-through upstream *(coordinator,
+       review; post-PR review)*, a passthrough channel naming its upstream, the upstreams without
+       `channel`; the checks; "What a channel takes": the order, a hold of 0, a removed source's rule
+       taken over, a follow's rule taken over only of the section's source, a deleted tenant; the
+       digest normalising a hold; the validation: a hold a duration up to `limits.ceilings.max_hold`;
        "Upstreams": a follow, a rule or a hold added later), `upstreams.md` ("From the bootstrap": a
-       bundle-mode upstream fits a passthrough channel, the refusals; a passthrough channel's follow),
-       `administration/tenants-and-channels.md` (a passthrough channel from the bootstrap; its
-       paragraph wrapped), `upgrading.md` (the section of 5c-5, first of the release's: the move,
-       written out, the digest, the order, a hold's form). `deployment/kubernetes.md:128` and
-       `azure.md` are unchanged: what they say of the bootstrap still holds. Specs 0009, 0020, 0024
-       and 0051 have their "Changed by 0053 (phase 5c-5)" lines (0024's names its defaults and its
-       tenant rule superseded), and the changes table its 0013/0020/0024 and 0051 rows.
+       bundle-mode upstream fits a passthrough channel, the refusals, the three made over what
+       exists; a passthrough channel's follow), `administration/tenants-and-channels.md` (a
+       passthrough channel from the bootstrap; its paragraph wrapped), `upgrading.md` (the section of
+       5c-5, first of the release's: the move, written out, the digest, the order, a hold's form, the
+       rules taken over). `deployment/kubernetes.md:128` and `azure.md` are unchanged: what they say
+       of the bootstrap still holds. Specs 0009, 0020, 0024 and 0051 have their "Changed by 0053
+       (phase 5c-5)" lines (0024's names its defaults and its tenant rule superseded), and the
+       changes table its 0009, 0013/0020/0024 and 0051 rows.
      - **Tests**: `internal/config`: `TestBootstrapTakesConfig` (the shape loaded; the defaults, not
        written into the configuration's section; `24h`, `48h`, `0`, written as Go prints them; a
        default written out, and `1440m` for `24h`, the same JSON; nineteen refusals, `2d` among them;
@@ -4048,7 +4054,8 @@ to four times the first estimates *(coordinator, review)*.
        `serverIssuers`, `serverAudiences`, `serverAdmins` and `serverConsoleClients` outputs
        evaluated once per DuckDB version the form's dropdown offers (its `allowedValues`), each text
        box at its literal `defaultValue` and the rest at fixed answers, for two directories (the
-       server's, no console; another, a console), by the test's evaluator of `parse`, `concat` (of
+       server's, no console; another, a console, and a tenant name typed over `main`, `acme`
+       *(coordinator, post-PR review)*), by the test's evaluator of `parse`, `concat` (of
        strings only), `first`, `skip`, `split`, `if`, `or`, `equals`, `empty` and `steps()` (a member
        the answers lack is an error: `TestEvalARMRefuses`), Bicep's `bootstrapSection` applied over it
        in Go (the channel's kind and a `channelSigner`-shaped key added) with the template's `serve`
@@ -4072,8 +4079,11 @@ to four times the first estimates *(coordinator, review)*.
        twice, then re-armed with nothing written; nine refusals with nothing written: a follow's mode,
        a rule's source (one that exists, and the section's upstream to make), a rule's mode, the hold,
        `0` on a channel holding `24h`, a tenant and an upstream that are no source, a deleted tenant;
-       without `-adopt`; a hold cleared, a follow and a rule removed since made again; a rule a follow
-       wrote and one naming a removed upstream taken over, the upstream made again),
+       without `-adopt`; a hold cleared, a follow and a rule removed since made again; a rule naming a
+       removed upstream taken over, the upstream made again), `TestBootstrapFollowRuleTakeover`
+       *(coordinator, post-PR review)* (a follow's rule naming another source refused, naming the
+       follow's, the name still served; one naming the section's source taken over, its mode the
+       section's, the name served, and served after a `Placer.Once`, with no `follow.skip`),
        **`TestBootstrapHoldBeforeFollow`** (another tenant's build in the catalogue before the apply;
        prod's follow of it places nothing within the 24h hold, and places it after),
        `TestBootstrapHoldCeiling` (a lowered ceiling: refused at plan time, nothing written; a raised
@@ -4089,8 +4099,9 @@ to four times the first estimates *(coordinator, review)*.
        visibility `public`; the passthrough's visibility check dropped; `upstream-id:` taken; a
        passthrough channel's hold taken; a hold of `0` refused in place of made; a new channel's `0`
        planned `same`; a hold not normalised; the load's ceiling the default's, the plan's dropped; a
-       follow's mode, a rule's source or a rule's mode not compared; a follow's rule, or one naming a
-       removed source, not taken as absent; a passthrough channel's same follow planned as made; a new
+       follow's mode, a rule's source or a rule's mode not compared; a rule naming a removed source not
+       taken as absent; a follow's rule of the section's source not taken over, or one of another
+       source taken over; the refusal not naming a follow's rule; a passthrough channel's same follow planned as made; a new
        passthrough channel made by `CreateChannel`; an existing one's follow not made; a server's
        section planning no upstreams, or planning them without reading their sources; a source that is
        none taken; a deleted tenant "no source"; `checkTakes` dropped; the package type's check
@@ -4118,7 +4129,8 @@ to four times the first estimates *(coordinator, review)*.
      nothing for it; its `bootstrap.apply`, and `Accept`'s and `Rearm`'s events (`tenantID`), are
      written at the server, the subject `server`, as spec 0051's PR 2 documented *(coordinator,
      review of 5c-5)*. Its `upstreams` part landed in 5c-5 (planned, their sources read, made and
-     recorded without a tenant); 5c-6 adds `credentials` and `-adopt`.
+     recorded without a tenant); 5c-6 adds `credentials` and makes `-adopt` a no-op for it
+     *(coordinator, post-PR review of 5c-5)*.
    - **Credentials** (P39) *(coordinator, review)*: `BootstrapCredential` (a row's members: `name`,
      `prefix`, `token_url`, `client_id`, `scope`, `audience`, `allow_public`), checked at load as
      `credential.Service.Add` checks a row (the name's grammar, not `client-key`, no file entry's
