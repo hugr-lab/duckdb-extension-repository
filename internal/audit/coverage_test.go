@@ -120,6 +120,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"SetFollow":  {"follow.set"}, "RemoveFollow": {"follow.clear"}, "Follows": nil, "Follow": nil,
 		"PlaceFollow":    {"source.set", "release.place", "follow.skip"},
 		"PlaceArrivals":  {"source.set", "release.place"}, // spec 0053 phase 4b: a source's arrivals placed by the channels' rules
+		"SetKick":        nil,                             // spec 0053 phase 5b-6: the placement pass's kick, set at start
 		"PlaceBuild":     {"source.set", "release.place"}, // spec 0053 phase 4c: a publication's, placed at once
 		"SetChannelHold": {"catalogue.hold"}, "ChannelHold": nil,
 		// spec 0053 phase 5b-1: a take-back and its lift, told in the source's tenant and at the server

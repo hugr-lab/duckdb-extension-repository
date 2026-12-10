@@ -161,7 +161,7 @@ func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store
 	case err != nil:
 		return err
 	}
-	return s.Store.InTxLocks(ctx, []string{store.UpstreamLock(id), lockKey(ch.ID)}, func(tx *store.Tx) error {
+	return s.Store.InTxLocks(ctx, []string{store.Shared(store.UpstreamLock(id)), lockKey(ch.ID)}, func(tx *store.Tx) error {
 		c, err := tx.GetChannel(ctx, tenant, channel) // a deleting tenant's refuses (spec 0019)
 		if err != nil {
 			return err
@@ -266,6 +266,14 @@ func (s *Service) PlaceFollow(ctx context.Context, f store.DueFollow, renew func
 	}
 	lk, ok, err := s.followLook(ctx, f, sel)
 	if err != nil || !ok {
+		return 0, "", err
+	}
+	// a passthrough channel whose upstream does not fit it takes nothing, and its look is not
+	// recorded: looked at again once it fits (P25, the coordinator's review of 5b-6)
+	if unfit, err := s.unfitNow(ctx, lk.channel); err != nil || unfit {
+		if err == nil {
+			err = errUnfit
+		}
 		return 0, "", err
 	}
 	names := lk.names

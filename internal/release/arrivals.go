@@ -43,6 +43,9 @@ func (s *Service) PlaceArrivals(ctx context.Context, source string, names []stri
 			return ctx.Err()
 		}
 	}
+	// the other channels that take the source, of any tenant, are the pass's: it looks now, not at
+	// its next interval (the coordinator's review of 5b-6)
+	s.kicked()
 	return first
 }
 
@@ -67,6 +70,11 @@ func (s *Service) placeArrivals(ctx context.Context, channelID, source string, n
 		return nil
 	}
 	if err != nil || !pkgtype.Known(ch.PackageType) {
+		return err
+	}
+	// spec 0053 phase 5b-6 (P25, the coordinator's review): a passthrough channel whose upstream does
+	// not fit it takes nothing; the pass places what arrived once it fits
+	if unfit, err := s.unfitNow(ctx, ch); err != nil || unfit {
 		return err
 	}
 	tenantID := ch.TenantID

@@ -281,7 +281,7 @@ func (s *Service) CreatePassthrough(ctx context.Context, a authz.Actor, tenant, 
 	} else if err != nil {
 		return c, err
 	}
-	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.UpstreamLock(id)}, func(tx *store.Tx) error {
+	err = s.Store.InTenantTxForUpdate(ctx, t.ID, []string{store.Shared(store.UpstreamLock(id))}, func(tx *store.Tx) error {
 		u, err := tx.GetUpstreamByID(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: upstream %s is none of the server's", store.ErrInvalid, upstream)

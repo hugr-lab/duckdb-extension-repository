@@ -307,7 +307,7 @@ const KeyTakeBackReason = "its publisher key was removed"
 // with take_back_since covers a stolen key), each wholly as its administrators take back a version
 // (a row for each build and the version's), with the reason KeyTakeBackReason. The caller authorised
 // it (a tenant administrator removing the key) and holds the source's locks
-// (store.TenantUpstreamLock, then store.PublisherAuthLock) in a transaction of the writable tenant;
+// (store.PublisherAuthLock) in a transaction of the writable tenant;
 // after its commit it gives the rows to FanOut. It answers the versions it took back; one taken
 // back already keeps its reason (an administrator's, more telling than the key's) and is left out.
 func TakeBackKey(ctx context.Context, tx *store.Tx, a authz.Actor, t store.Tenant, keyID string, since time.Time) ([]TakeBack, error) {

@@ -272,7 +272,7 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 			return x, err
 		}
-		x.src, err = s.Store.ResolveSource(ctx, label)
+		x.src, err = s.Store.ResolveAnySource(ctx, label) // a deleted tenant's too: the server's routes'
 	case a.Kind == authz.ActorPublisher:
 		if a.Tenant != tenant {
 			return x, authz.ErrDenied

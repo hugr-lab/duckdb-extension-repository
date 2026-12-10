@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
@@ -131,6 +132,11 @@ type Service struct {
 	// room); nil: slog's default.
 	Log *slog.Logger
 
+	// kick holds the placement pass's Kick (SetKick: a kickFn): PlaceArrivals calls it once it placed
+	// what it places at once, so the other channels taking the arrival do not wait for the pass's
+	// interval. An atomic.Value, which a test's copy of the service may copy.
+	kick atomic.Value
+
 	beforeResign     func([]store.Release)       // tests: between reading a re-sign batch and inserting it
 	beforeMetaCommit func()                      // tests: between a metadata write's checks (and upload) and its transaction
 	beforeTell       func() error                // tests: before a tell's transaction (spec 0041); an error fails the tell
@@ -152,6 +158,21 @@ func CredentialOf(r store.Release) string {
 	return p.Credential
 }
 
+// SetKick sets what PlaceArrivals calls once it has placed an arrival where it places at once (spec
+// 0053 phase 5b-6, the coordinator's review: the placement pass looks at the other channels then);
+// nil sets none.
+func (s *Service) SetKick(kick func()) { s.kick.Store(kickFn{kick}) }
+
+// kickFn is what Service.kick holds (an atomic.Value holds one type, never nil).
+type kickFn struct{ f func() }
+
+// kicked calls the placement pass's Kick, when one is set.
+func (s *Service) kicked() {
+	if k, ok := s.kick.Load().(kickFn); ok && k.f != nil {
+		k.f()
+	}
+}
+
 // log is the service's logger.
 func (s *Service) log() *slog.Logger {
 	if s.Log != nil {
@@ -162,13 +183,14 @@ func (s *Service) log() *slog.Logger {
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
 
-// upstreamLocks are the locks of the upstreams whose builds items holds, sorted (spec 0053 phase
-// 5b-6: an upstream's own lock, which its changes and its intake take, before any channel lock).
+// upstreamLocks are the locks of the upstreams whose builds items holds, shared, sorted (spec 0053
+// phase 5b-6: an upstream's own lock, exclusive for its changes, before any channel lock; shared, so
+// placements of one upstream's builds into many channels do not wait for each other).
 func upstreamLocks(items []item) []string {
 	var out []string
 	for _, it := range items {
 		if id, ok := strings.CutPrefix(it.b.Source, store.SourceUpstreamPrefix); ok {
-			out = append(out, store.UpstreamLock(id))
+			out = append(out, store.Shared(store.UpstreamLock(id)))
 		}
 	}
 	return slices.Compact(slices.Sorted(slices.Values(out)))
@@ -444,6 +466,14 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				if err := sameType(c, it.b); err != nil {
 					return err
 				}
+			}
+			// a passthrough channel takes nothing while its upstream does not fit it (P25), read under
+			// the upstream's lock, which a change takes exclusive
+			if unfit, err := passthroughUnfit(ctx, tx, c); err != nil || unfit {
+				if err == nil {
+					err = errUnfit
+				}
+				return err
 			}
 			keys, err := tx.ChannelKeys(ctx, channelID)
 			if err != nil {
@@ -747,6 +777,47 @@ func acceptsAny(capis map[string][]store.CAPI, c store.CAPI) bool {
 
 var errResign = errors.New("release: keys changed")
 
+// errUnfit is a placement into a passthrough channel while its upstream does not fit it (spec 0053
+// phase 5b-6, P25, the coordinator's review): nothing is placed there then, so what it serves once the
+// upstream fits again is placed with the upstream's visibility then; the pass looks again (the
+// upstream's change to fit makes the channel's follow and rules due afresh).
+var errUnfit = errors.New("release: the passthrough channel's upstream does not fit it now")
+
+// passthroughUnfit reports whether a channel is a passthrough one whose followed upstream does not
+// fit it now (store.PassthroughUpstream), read in tx: a removed upstream, or none followed, does not.
+func passthroughUnfit(ctx context.Context, tx *store.Tx, c store.Channel) (bool, error) {
+	if c.Kind != store.ChannelPassthrough {
+		return false, nil
+	}
+	fs, err := tx.FollowsTx(ctx, c.ID)
+	if err != nil || len(fs) != 1 {
+		return err == nil, err
+	}
+	id, ok := strings.CutPrefix(fs[0].Source, store.SourceUpstreamPrefix)
+	if !ok {
+		return true, nil
+	}
+	u, err := tx.GetUpstreamByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	return err == nil && store.PassthroughUpstream(u) != nil, err
+}
+
+// unfitNow is passthroughUnfit in a transaction of its own (a look's check before it places).
+func (s *Service) unfitNow(ctx context.Context, c store.Channel) (bool, error) {
+	if c.Kind != store.ChannelPassthrough {
+		return false, nil
+	}
+	unfit := false
+	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		unfit, err = passthroughUnfit(ctx, tx, c)
+		return err
+	})
+	return unfit, err
+}
+
 func (s *Service) channelByID(ctx context.Context, id string) (store.Channel, error) {
 	var c store.Channel
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
@@ -996,7 +1067,7 @@ func buildLocks(tenantID string, b store.Build) []string {
 		return []string{store.PublisherAuthLock(tenantID)}
 	}
 	if id, ok := strings.CutPrefix(b.Source, store.SourceUpstreamPrefix); ok && id != "" {
-		return []string{store.UpstreamLock(id)}
+		return []string{store.Shared(store.UpstreamLock(id))} // intakes of its cells at once; a take-back's is exclusive
 	}
 	return nil
 }
