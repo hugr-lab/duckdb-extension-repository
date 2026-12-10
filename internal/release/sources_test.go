@@ -107,18 +107,12 @@ func TestSources(t *testing.T) {
 		if got := served("staging"); strings.Join(got, " ") != "1.0@"+own+" 3.0@"+own {
 			t.Fatalf("served after the arrival: %v", got)
 		}
-		// a source the channel may not take: none, or another tenant's upstream (spec 0053 phase 5b-5: the
-		// interim until 5b-6)
+		// a source the channel may not take: none
 		must(t, func() error { _, err := en.ten.CreateTenant(ctx, admin, "beta", ""); return err })
-		upstreamIn(t, en, "beta", "betas")
-		for _, bad := range []string{"upstream:nope", "publisher:nope", "tenant", "upstream:betas", "everyone"} {
+		for _, bad := range []string{"upstream:nope", "publisher:nope", "tenant", "everyone"} {
 			if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", bad, ""); !errors.Is(err, store.ErrInvalid) {
 				t.Errorf("%s: %v", bad, err)
 			}
-		}
-		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "tresor", "upstream:betas", ""); err == nil ||
-			!strings.Contains(err.Error(), "another tenant's upstream") {
-			t.Errorf("another tenant's upstream: %v", err)
 		}
 		if _, err := en.rel.SetSource(ctx, admin, "acme", "staging", "Bad-Name", "tenant:acme", ""); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("a bad name: %v", err)

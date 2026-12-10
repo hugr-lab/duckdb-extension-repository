@@ -57,20 +57,17 @@ func licenseEnv(t *testing.T, scheme string) (*env, *fakeIDP, *tenants.AuthAdmin
 const ownEntry = "tenant:acme"
 
 // toUpstream makes a release's build an upstream's (spec 0053 phase 5a-3: the tenant is one source,
-// so another entry is an upstream's): an upstream of that name is made, the build and its releases
-// become its, and prod's rule of the name names it. It returns the upstream's id.
+// so another entry is an upstream's; phase 5b-6: the server's): an upstream of that name is made, the
+// build and its releases become its, and prod's rule of the name names it. It returns the upstream's
+// id.
 func toUpstream(t *testing.T, en *env, name string, r store.Release) string {
 	t.Helper()
-	tn, err := en.st.GetTenant(ctx, "acme")
-	if err != nil {
-		t.Fatal(err)
-	}
 	id := store.NewID()
 	src := store.UpstreamSource(id)
 	for _, q := range [][]any{
-		{"INSERT INTO upstreams (id, tenant_id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
-			"VALUES (?, ?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", id, tn.ID, name, false, store.TimeArg(en.st, time.Now())},
-		{"INSERT INTO sources (id, kind, name, tenant_id) VALUES (?, 'upstream', ?, ?)", id, name, tn.ID}, // spec 0053 phase 5a-4
+		{"INSERT INTO upstreams (id, name, kind, mode, visibility, state, version, request_dry_run, created_at, created_by) " +
+			"VALUES (?, ?, 'repository', 'mirror', 'public', 'active', 1, ?, ?, 'os:1:t')", id, name, false, store.TimeArg(en.st, time.Now())},
+		{"INSERT INTO sources (id, kind, name) VALUES (?, 'upstream', ?)", id, name}, // spec 0053 phase 5a-4
 		{"UPDATE builds SET source = ? WHERE id = ?", src, r.BuildID},
 		{"UPDATE releases SET source = ? WHERE build_id = ?", src, r.BuildID},
 	} {
@@ -400,8 +397,9 @@ func TestServerLicenceServed(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5b-3 with two tenants: acme serves the server row of its upstream's entry, beta its
-// own row of its own entry; neither serves the other's, and beta's channel lists only its own.
+// Spec 0053 phase 5b-3 with two tenants: acme serves the server row of the upstream's entry its
+// channel takes, beta its own row of its own entry; neither serves the other's (phase 5b-6: beta's
+// candidates hold every server row, but its channel takes no build of the upstream).
 func TestServerLicenceTwoTenants(t *testing.T) {
 	en, _, _, _, _ := licenseEnv(t, "https")
 	k, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
@@ -455,8 +453,10 @@ func TestServerLicenceTwoTenants(t *testing.T) {
 			t.Fatalf("%s: %d %q, want %q", path, a.status, a.body, want)
 		}
 	}
-	// beta's candidates hold no server row of acme's upstream (until 5b-6 an upstream is its tenant's)
-	if ls, err := en.st.ListLicenses(ctx, beta.ID, pkgtype.Default); err != nil || len(ls) != 1 || ls[0].Token != "beta-own" {
+	// beta's candidates hold the server row too (spec 0053 phase 5b-6: an upstream is the server's),
+	// its own first
+	if ls, err := en.st.ListLicenses(ctx, beta.ID, pkgtype.Default); err != nil || len(ls) != 2 || ls[0].Token != "beta-own" ||
+		ls[1].Token != "relayed" {
 		t.Fatalf("beta's licences: %+v %v", ls, err)
 	}
 }

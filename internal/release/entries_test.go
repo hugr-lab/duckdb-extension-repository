@@ -159,8 +159,7 @@ func TestCatalogueFull(t *testing.T) {
 			}
 			held = append(held, b)
 		}
-		tn, _ := p.st.GetTenant(ctx, "acme")
-		used, err := p.st.SourceUsage(ctx, tn.ID, p.own)
+		used, err := p.st.SourceUsage(ctx, p.own)
 		if err != nil || used == 0 {
 			t.Fatalf("the backlog: %d %v", used, err)
 		}

@@ -215,9 +215,11 @@ func TestEntryMetaWrites(t *testing.T) {
 }
 
 // Spec 0036: who reaches an entry's metadata. A tenant's administrators and a server administrator
-// every source's (spec 0053: no entry is a distributor's); a publisher key the tenant's own source
-// only, by its name (spec 0053 phase 5a-3: tenant:<the tenant's name>; no id form); an entry must
-// exist. Every refusal is a not-found.
+// read every source's (spec 0053: no entry is a distributor's) and write, on the tenant's routes, its
+// own source's; an upstream's is the server's to write, on the server's route (phase 5b-6: tenant
+// "", authz.ErrServerOnly on a tenant's); a publisher key the tenant's own source only, by its name
+// (spec 0053 phase 5a-3: tenant:<the tenant's name>; no id form); an entry must exist. Every other
+// refusal is a not-found.
 func TestEntryMetaAccess(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		p, _, key := metaEnv(t, en)
@@ -245,10 +247,24 @@ func TestEntryMetaAccess(t *testing.T) {
 		}
 		allowed("a tenant administrator, the tenant's", write(tenantAdmin, "tenant:acme", "acl"))
 		allowed("a tenant administrator, a key's", write(tenantAdmin, "tenant:acme", "tile"))
-		allowed("a tenant administrator, an upstream's", write(tenantAdmin, "upstream:theirs", "json"))
+		serverOnly := func(name string, err error) {
+			t.Helper()
+			if !errors.Is(err, authz.ErrServerOnly) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		serverOnly("a tenant administrator, an upstream's", write(tenantAdmin, "upstream:theirs", "json"))
 		allowed("a tenant administrator reads it", read(tenantAdmin, "upstream:theirs", "json"))
 		refused("another principal", write(authz.Actor{Kind: authz.ActorPrincipal, ID: "acme/dev", Tenant: "acme"}, "tenant:acme", "acl"))
-		allowed("a server administrator, an upstream's", write(admin, "upstream:theirs", "json"))
+		serverOnly("a server administrator, an upstream's, on the tenant's route", write(admin, "upstream:theirs", "json"))
+		serverWrite := func(a authz.Actor, source, name string) error {
+			_, err := rel.SetEntryMeta(ctx, a, "", "", source, name, w)
+			return err
+		}
+		allowed("a server administrator, an upstream's, on the server's route", serverWrite(admin, "upstream:theirs", "json"))
+		allowed("a server administrator, a tenant's, on the server's route", serverWrite(admin, "tenant:acme", "acl"))
+		refused("a tenant administrator, on the server's route", serverWrite(tenantAdmin, "upstream:theirs", "json"))
+		refused("a key, on the server's route", serverWrite(key, "tenant:acme", "geo"))
 		allowed("a server administrator, the tenant's", write(admin, "tenant:acme", "tile"))
 		refused("a server administrator, by id", write(admin, "tenant-id:"+p.tenantID, "geo"))
 		allowed("a key, the tenant's own", write(key, "tenant:acme", "geo"))
@@ -362,9 +378,8 @@ func TestEntryMetaCatalogueFull(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		_, _, key := metaEnv(t, en)
 		rel := en.rel
-		tn, _ := en.st.GetTenant(ctx, "acme")
 		src, _ := en.st.ResolveSource(ctx, "tenant:acme")
-		used, err := en.st.SourceUsage(ctx, tn.ID, src)
+		used, err := en.st.SourceUsage(ctx, src)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -377,7 +392,7 @@ func TestEntryMetaCatalogueFull(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a server administrator is not bounded: %v", err)
 		}
-		if n, _ := en.st.SourceUsage(ctx, tn.ID, src); n != used+int64(len(ic.Data)) {
+		if n, _ := en.st.SourceUsage(ctx, src); n != used+int64(len(ic.Data)) {
 			t.Fatalf("the usage counts the icon: %d", n)
 		}
 		// the same icon again, by its bytes: no growth, so within the cap

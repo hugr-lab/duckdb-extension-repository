@@ -130,19 +130,22 @@ var writes = map[string]map[string][]audit.Kind{
 		"RetentionPlan": nil, "Pins": nil, "Pin": {"retention.pin"}, "Unpin": {"retention.unpin"},
 		"RetireLine": {"retention.line", "release.retire"}, "RetainChannel": {"release.retire", "release.purge", "retention.run"},
 	},
+	// spec 0053 phase 5b-6: the server's; a change that makes a passthrough channel's upstream unfit or
+	// fit again tells its tenant (P25: follow.unfit, follow.fit)
 	"upstream.Service": {
-		"Add": {"upstream.add", "follow.set", "source.set"}, "Remove": {"upstream.remove", "follow.clear"}, "Set": {"upstream.change"}, "PutEntry": {"upstream.change"},
+		"Add": {"upstream.add"}, "Remove": {"upstream.remove", "follow.clear"}, "Set": {"upstream.change", "follow.unfit", "follow.fit"},
+		"PutEntry":    {"upstream.change"},
 		"RemoveEntry": {"upstream.change"}, "AddPlatform": {"upstream.change"}, "RemovePlatform": {"upstream.change"},
 		"AddKey": {"upstream.change"}, "RemoveKey": {"upstream.change"},
 		"SetCredential":     {"upstream.change"},
-		"SetFetchMode":      {"upstream.change"},
+		"SetFetchMode":      {"upstream.change", "follow.unfit", "follow.fit"},
 		"SetDuckDBVersions": {"upstream.change"}, // spec 0053 phase 4b: its own matrix
 		"RunUpstream":       {"upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected"},
 		"Import":            {"bundle.import", "upstream.run", "catalogue.arrival", "release.place", "source.set", "upstream.rejected"},
 		"ResetBundle":       {"bundle.reset"}, "Imports": nil,
 		"CreateUpload": {"bundle.upload"}, "CompleteUpload": {"bundle.upload_complete"}, "AbortUpload": {"bundle.upload_abort"},
 		"PutUploadChunk": nil, "GetUpload": nil, "ListUploads": nil, "UploadExpiresAt": nil, "WakeUploads": nil, "GetImport": nil, "Export": {"bundle.export"},
-		"Sync": nil, "List": nil, "Get": nil, "ReadAll": nil, "Read": nil, "Cells": nil, "WithAuthz": nil, "Plan": nil,
+		"Sync": nil, "List": nil, "Get": nil, "Cells": nil, "WithAuthz": nil, "Plan": nil,
 		"CheckAddAll": nil, "CheckSource": nil, // read only (spec 0024): the bootstrap's check
 	},
 	"attachment.Service": {
@@ -689,32 +692,39 @@ func TestCoverage(t *testing.T) {
 		_, _, err := en.rel.Place(rctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "tenant:acme", Version: "9.0"})
 		return err
 	}), "source.set", "release.place")
-	// upstreams
+	// upstreams (spec 0053 phase 5b-6: the server's, a channel of any tenant following one)
+	follow := func(channel, up string) {
+		en.expect("release.Service.SetFollow", do(func() error {
+			_, err := en.rel.SetFollow(rctx, admin, "acme", channel, "upstream:"+up, "")
+			return err
+		}), "follow.set")
+	}
 	en.expect("upstream.Service.Add", do(func() error {
-		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "staging",
+		_, err := en.up.Add(rctx, admin, upstream.Spec{Name: "core", Kind: store.UpstreamCore,
 			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "parquet"}}})
 		return err
-	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
+	}), "upstream.add")
+	follow("staging", "core")
 	for _, c := range []struct {
 		name string
 		op   func() error
 	}{
 		{"PutEntry", func() error {
-			_, err := en.up.PutEntry(rctx, admin, "acme", "core", store.UpstreamEntry{Name: "inet"})
+			_, err := en.up.PutEntry(rctx, admin, "core", store.UpstreamEntry{Name: "inet"})
 			return err
 		}},
-		{"RemoveEntry", func() error { return en.up.RemoveEntry(rctx, admin, "acme", "core", "inet") }},
-		{"AddPlatform", func() error { return en.up.AddPlatform(rctx, admin, "acme", "core", "osx_arm64") }},
-		{"RemovePlatform", func() error { return en.up.RemovePlatform(rctx, admin, "acme", "core", "osx_arm64") }},
-		{"Set", func() error { _, err := en.up.Set(rctx, admin, "acme", "core", store.Public, "", 0); return err }},
+		{"RemoveEntry", func() error { return en.up.RemoveEntry(rctx, admin, "core", "inet") }},
+		{"AddPlatform", func() error { return en.up.AddPlatform(rctx, admin, "core", "osx_arm64") }},
+		{"RemovePlatform", func() error { return en.up.RemovePlatform(rctx, admin, "core", "osx_arm64") }},
+		{"Set", func() error { _, err := en.up.Set(rctx, admin, "core", store.Public, "", 0); return err }},
 		{"SetFetchMode", func() error {
-			_, err := en.up.SetFetchMode(rctx, admin, "acme", "core", store.FetchLazy, 0)
+			_, err := en.up.SetFetchMode(rctx, admin, "core", store.FetchLazy, 0)
 			return err
 		}},
 		{"SetDuckDBVersions", func() error {
 			vs, err := en.ten.ListVersions(rctx)
 			if err == nil && len(vs) > 0 {
-				_, err = en.up.SetDuckDBVersions(rctx, admin, "acme", "core", []string{vs[0].Name}, 0)
+				_, err = en.up.SetDuckDBVersions(rctx, admin, "core", []string{vs[0].Name}, 0)
 			}
 			return err
 		}},
@@ -722,24 +732,25 @@ func TestCoverage(t *testing.T) {
 		en.expect("upstream.Service."+c.name, c.op, "upstream.change")
 	}
 	en.expect("upstream.Service.Add", do(func() error {
-		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example",
-			FollowIn: "prod", Keys: []string{repoFingerprint}, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "zzz"}}})
+		_, err := en.up.Add(rctx, admin, upstream.Spec{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example",
+			Keys: []string{repoFingerprint}, Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "zzz"}}})
 		return err
-	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
+	}), "upstream.add")
+	follow("prod", "repo")
 	other := "sha256:" + strings.Repeat("ab", 32)
-	en.expect("upstream.Service.AddKey", do(func() error { return en.up.AddKey(rctx, admin, "acme", "repo", other) }), "upstream.change")
-	en.expect("upstream.Service.RemoveKey", do(func() error { return en.up.RemoveKey(rctx, admin, "acme", "repo", other) }), "upstream.change")
-	creds, err := credential.New([]config.Credential{{Name: "repo-token", Tenants: []string{"acme"}, Prefixes: []string{"https://repo.example"},
+	en.expect("upstream.Service.AddKey", do(func() error { return en.up.AddKey(rctx, admin, "repo", other) }), "upstream.change")
+	en.expect("upstream.Service.RemoveKey", do(func() error { return en.up.RemoveKey(rctx, admin, "repo", other) }), "upstream.change")
+	creds, err := credential.New([]config.Credential{{Name: "repo-token", Prefixes: []string{"https://repo.example"},
 		Kind: "token_file", TokenFile: "/nonexistent"}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	en.up.Credentials = credential.Configured(creds)
 	en.expect("upstream.Service.SetCredential", do(func() error {
-		_, err := en.up.SetCredential(rctx, admin, "acme", "repo", "repo-token", 0)
+		_, err := en.up.SetCredential(rctx, admin, "repo", "repo-token", 0)
 		return err
 	}), "upstream.change")
-	en.expect("upstream.Service.Remove", do(func() error { return en.up.Remove(rctx, admin, "acme", "core", 0) }), "upstream.remove",
+	en.expect("upstream.Service.Remove", do(func() error { return en.up.Remove(rctx, admin, "core", 0) }), "upstream.remove",
 		"follow.clear") // the channel it was made in followed it
 	// licences (spec 0012): an import, its visibility, its removal
 	licKey, err := vectors.LoadKey("../license/testdata", vectors.TrustedKey)
@@ -765,15 +776,16 @@ func TestCoverage(t *testing.T) {
 	en.expect("licenses.Service.Remove", do(func() error { return lic.Remove(rctx, admin, "acme", "", "tresor", "tenant:acme", 0) }),
 		"license.remove")
 	en.expect("upstream.Service.Add", do(func() error {
-		_, err := en.up.Add(rctx, admin, "acme", upstream.Spec{Name: "offline", Kind: store.UpstreamCore, Mode: store.ModeBundle, Visibility: store.Public,
-			FollowIn: "staging", Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}})
+		_, err := en.up.Add(rctx, admin, upstream.Spec{Name: "offline", Kind: store.UpstreamCore, Mode: store.ModeBundle, Visibility: store.Public,
+			Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "inet"}}})
 		return err
-	}), "follow.set", "upstream.add") // spec 0053 phase 4b: an upstream made in a channel is followed there
-	en.expect("upstream.Service.ResetBundle", do(func() error { _, err := en.up.ResetBundle(rctx, admin, "acme", "offline"); return err }),
+	}), "upstream.add")
+	follow("staging", "offline")
+	en.expect("upstream.Service.ResetBundle", do(func() error { _, err := en.up.ResetBundle(rctx, admin, "offline"); return err }),
 		"bundle.reset")
 	// spec 0053 phase 5b-3: a server row in the offline upstream's entry (as a bundle's import writes
 	// one), made public and removed by a server administrator, told at the server
-	offline, err := en.up.Get(rctx, admin, "acme", "offline")
+	offline, err := en.up.Get(rctx, admin, "offline")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -853,7 +865,13 @@ func TestCoverage(t *testing.T) {
 		// spec 0053 phase 5b-3: the server rows, which are no tenant's
 		"licenses.Service.ServerSetVisibility": true, "licenses.Service.ServerRemove": true,
 		// spec 0053 phase 5b-4: the server's credential rows
-		"credential.Service.Add": true, "credential.Service.Put": true, "credential.Service.Remove": true}
+		"credential.Service.Add": true, "credential.Service.Put": true, "credential.Service.Remove": true,
+		// spec 0053 phase 5b-6: the upstreams are the server's
+		"upstream.Service.Add": true, "upstream.Service.PutEntry": true, "upstream.Service.RemoveEntry": true,
+		"upstream.Service.AddPlatform": true, "upstream.Service.RemovePlatform": true, "upstream.Service.Set": true,
+		"upstream.Service.SetFetchMode": true, "upstream.Service.SetDuckDBVersions": true, "upstream.Service.AddKey": true,
+		"upstream.Service.RemoveKey": true, "upstream.Service.SetCredential": true, "upstream.Service.Remove": true,
+		"upstream.Service.ResetBundle": true}
 	tid := en.tenantID()
 	chans, err := st.ListChannels(ctx, "acme")
 	if err != nil {
@@ -878,12 +896,12 @@ func TestCoverage(t *testing.T) {
 		before, evs := rows(), en.count()
 		store.SetTxHook(func() {
 			store.SetTxHook(nil)
-			// as StartDeletion does: the tenant closed, its sources removed (spec 0053 phase 5a-4: the
-			// deletion fence)
+			// as StartDeletion does: the tenant closed, its own source removed (spec 0053 phase 5a-4: the
+			// deletion fence; phase 5b-6: the upstreams are no tenant's)
 			if err := store.ExecRaw(ctx, st, "UPDATE tenants SET deleting_at = ? WHERE id = ?", store.TimeArg(st, base), tid); err != nil {
 				t.Error(err)
 			}
-			if err := store.ExecRaw(ctx, st, "UPDATE sources SET removed_at = ? WHERE tenant_id = ? AND removed_at IS NULL", store.TimeArg(st, base), tid); err != nil {
+			if err := store.ExecRaw(ctx, st, "UPDATE sources SET removed_at = ? WHERE kind = 'tenant' AND id = ? AND removed_at IS NULL", store.TimeArg(st, base), tid); err != nil {
 				t.Error(err)
 			}
 		})
@@ -892,7 +910,7 @@ func TestCoverage(t *testing.T) {
 		if err := store.ExecRaw(ctx, st, "UPDATE tenants SET deleting_at = NULL WHERE id = ?", tid); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.ExecRaw(ctx, st, "UPDATE sources SET removed_at = NULL WHERE tenant_id = ? AND removed_at = ?", tid, store.TimeArg(st, base)); err != nil {
+		if err := store.ExecRaw(ctx, st, "UPDATE sources SET removed_at = NULL WHERE kind = 'tenant' AND id = ? AND removed_at = ?", tid, store.TimeArg(st, base)); err != nil {
 			t.Fatal(err)
 		}
 		after := rows()

@@ -13,12 +13,12 @@ import (
 // holds the body, no channel's delay keeps it (only a channel that would place it by itself: an
 // automatic rule naming the upstream, not a manual one) and it is not of the catalogue.keep_landed
 // newest versions of its (type, name, platform, slot) in the upstream's order (by arrival, not by
-// the versions' strings; a held body's version is newer); per source, so two tenants' upstreams
-// sharing a name each keep their own; a taken-back one is unlanded whatever (its cells lose their
-// ETags: a cell never claims a body without a build); a release keeps its build landed and takes no
-// place among the newest. A name or platform the upstream has no cell of any more (an entry removed)
-// keeps none once no delay keeps it, a removed upstream none whatever, and a tenant's deletion
-// leaves its own source's builds landed only.
+// the versions' strings; a held body's version is newer); per source, so two upstreams sharing a
+// name each keep their own; a taken-back one is unlanded whatever (its cells lose their ETags: a cell
+// never claims a body without a build); a release keeps its build landed and takes no place among
+// the newest. A name or platform the upstream has no cell of any more (an entry removed) keeps none
+// once no delay keeps it, a removed upstream none whatever, and a tenant's deletion (its own source
+// removed, spec 0053 phase 5b-6: no upstream is a tenant's) leaves its own source's builds landed.
 func TestTrimLanded(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
@@ -31,7 +31,7 @@ func TestTrimLanded(t *testing.T) {
 		}
 		upstream := func(tn store.Tenant) string {
 			// spec 0053 phase 5b-5: an upstream's name is unique among the server's live upstreams
-			u := store.Upstream{TenantID: tn.ID, Name: "core-" + tn.Name, Kind: store.UpstreamRepo, Prefix: "https://core.example/" + tn.Name,
+			u := store.Upstream{Name: "core-" + tn.Name, Kind: store.UpstreamRepo, Prefix: "https://core.example/" + tn.Name,
 				Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 			must(t, func() error {
 				return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
@@ -49,7 +49,7 @@ func TestTrimLanded(t *testing.T) {
 			}
 			must(t, func() error {
 				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					if err := tx.FindOrInsertBuild(ctx, tn.ID, &bd); err != nil {
+					if err := tx.FindOrInsertBuild(ctx, store.SourceTenant(bd.Source), &bd); err != nil { // an upstream's names no tenant
 						return err
 					}
 					return tx.SetLanded(ctx, bd.ID)
@@ -160,17 +160,23 @@ func TestTrimLanded(t *testing.T) {
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 1 || isLanded(j2) {
 			t.Fatalf("trimmed after the entry's removal: %d %v", n, err)
 		}
-		// beta's upstream removed: none of its builds stays landed
+		// the second upstream removed: none of its builds stays landed
 		must(t, func() error {
-			return store.ExecRaw(ctx, en.st, "UPDATE sources SET removed_at = ? WHERE tenant_id = ? AND kind = 'upstream'", store.TimeArg(en.st, clock), b.ID)
+			return store.ExecRaw(ctx, en.st, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", store.TimeArg(en.st, clock),
+				strings.TrimPrefix(ub, store.SourceUpstreamPrefix))
 		})
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 1 || isLanded(b2) {
 			t.Fatalf("trimmed after the upstream's removal: %d %v", n, err)
 		}
-		// alpha's deletion (every source of it removed, spec 0053 phase 5a-4): its upstream's builds go
-		// whatever a delay or a cell keeps (the released one stays landed), its own source's stay
+		// the first upstream removed, and alpha's deletion (its own source removed, spec 0053 phase 5a-4):
+		// the upstream's builds go whatever a delay or a cell keeps (the released one stays landed),
+		// alpha's own source's stay
 		must(t, func() error {
-			return store.ExecRaw(ctx, en.st, "UPDATE sources SET removed_at = ? WHERE tenant_id = ?", store.TimeArg(en.st, clock), a.ID)
+			return store.ExecRaw(ctx, en.st, "UPDATE sources SET removed_at = ? WHERE kind = 'upstream' AND id = ?", store.TimeArg(en.st, clock),
+				strings.TrimPrefix(ua, store.SourceUpstreamPrefix))
+		})
+		must(t, func() error {
+			return store.ExecRaw(ctx, en.st, "UPDATE sources SET removed_at = ? WHERE kind = 'tenant' AND id = ?", store.TimeArg(en.st, clock), a.ID)
 		})
 		clock = t0.Add(time.Second) // within every delay
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 3 || isLanded(g2) || isLanded(t1) || isLanded(q1) || !isLanded(g1) || !isLanded(q2) {

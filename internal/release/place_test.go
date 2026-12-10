@@ -418,20 +418,11 @@ func TestPlaceByHand(t *testing.T) {
 // key of the tenant is one actor, publisher:acme).
 var keyActor = authz.Actor{Kind: authz.ActorPublisher, ID: "acme", Tenant: "acme"}
 
-// upstreamOf adds an upstream of the tenant (a second source, beside the tenant's own).
+// upstreamOf adds an upstream, the server's (spec 0053 phase 5b-6): a second source, beside the
+// tenant's own.
 func upstreamOf(t *testing.T, en *env, name string) store.Upstream {
 	t.Helper()
-	return upstreamIn(t, en, "acme", name)
-}
-
-// upstreamIn adds an upstream of a tenant.
-func upstreamIn(t *testing.T, en *env, tenant, name string) store.Upstream {
-	t.Helper()
-	tn, err := en.st.GetTenant(ctx, tenant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := store.Upstream{TenantID: tn.ID, Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example/acme/stable",
+	u := store.Upstream{Name: name, Kind: store.UpstreamRepo, Prefix: "https://" + name + ".example/acme/stable",
 		Mode: store.ModeMirror, FetchMode: store.FetchEager, Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) })
@@ -452,10 +443,10 @@ func landUpstreamBody(t *testing.T, en *env, u store.Upstream, name, version, du
 	t.Helper()
 	b := store.Build{Source: store.UpstreamSource(u.ID), Name: name, PackageVersion: version, Platform: "linux_amd64",
 		ABI: store.ABICPP, DuckDBVersion: duckdb, BodyHash: hash, Origin: store.OriginUpstream, Visibility: store.Public,
-		Checked: true, CreatedBy: "system:upstream:acme/" + u.Name}
+		Checked: true, CreatedBy: "system:upstream:" + u.Name}
 	must(t, func() error {
 		return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-			if err := tx.FindOrInsertBuild(ctx, u.TenantID, &b); err != nil {
+			if err := tx.FindOrInsertBuild(ctx, "", &b); err != nil { // an upstream's intake names no tenant
 				return err
 			}
 			if err := tx.SetLanded(ctx, b.ID); err != nil {

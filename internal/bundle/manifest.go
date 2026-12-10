@@ -68,9 +68,10 @@ var ErrNewer = errors.New("a newer format")
 
 // Plan is what a site asks for (spec 0014, The plan): its bundle-mode upstreams' sources and cells.
 type Plan struct {
-	Format     string       `json:"format"`
-	CreatedAt  time.Time    `json:"created_at"`
-	Tenant     string       `json:"tenant"`
+	Format    string    `json:"format"`
+	CreatedAt time.Time `json:"created_at"`
+	// Tenant informs only (spec 0053 phase 5b-6: a plan is the server's; kista writes none)
+	Tenant     string       `json:"tenant,omitempty"`
 	BundleKeys []string     `json:"bundle_keys"`
 	Sources    []PlanSource `json:"sources"`
 	// Licenses asks for the licences of the names whose files come (spec 0021), of LicenseHolder
@@ -131,7 +132,7 @@ type Exporter struct {
 
 // PlanRef is the plan a bundle answers.
 type PlanRef struct {
-	Tenant    string    `json:"tenant"`
+	Tenant    string    `json:"tenant,omitempty"` // the plan's, informing only (spec 0053 phase 5b-6)
 	CreatedAt time.Time `json:"created_at"`
 	SHA256    string    `json:"sha256"`
 	// the plan's licence request, so that the site, which keeps no plan, checks the holder
@@ -404,8 +405,10 @@ func (p *Plan) Validate() error {
 	if p.CreatedAt.IsZero() {
 		return fmt.Errorf("%w: the plan has no created_at", ErrInvalid)
 	}
-	if err := store.ValidName(p.Tenant); err != nil {
-		return fmt.Errorf("%w: tenant: %w", ErrInvalid, err)
+	if p.Tenant != "" { // informs only (spec 0053 phase 5b-6), a name when given
+		if err := store.ValidName(p.Tenant); err != nil {
+			return fmt.Errorf("%w: tenant: %w", ErrInvalid, err)
+		}
 	}
 	if len(p.BundleKeys) == 0 || len(p.BundleKeys) > 10 {
 		return fmt.Errorf("%w: a plan lists 1 to 10 bundle keys", ErrInvalid)
@@ -495,8 +498,10 @@ func (m *Manifest) Validate(now time.Time) error {
 		Text(m.Exporter.Version, MaxExporter) != m.Exporter.Version || Text(m.Exporter.PublicURL, MaxExporter) != m.Exporter.PublicURL {
 		return fmt.Errorf("%w: exporter: at most %d bytes of printable text each", ErrInvalid, MaxExporter)
 	}
-	if err := store.ValidName(m.Plan.Tenant); err != nil {
-		return fmt.Errorf("%w: plan tenant: %w", ErrInvalid, err)
+	if m.Plan.Tenant != "" { // informs only (spec 0053 phase 5b-6), a name when given
+		if err := store.ValidName(m.Plan.Tenant); err != nil {
+			return fmt.Errorf("%w: plan tenant: %w", ErrInvalid, err)
+		}
 	}
 	if !hexRE.MatchString(m.Plan.SHA256) {
 		return fmt.Errorf("%w: plan sha256", ErrInvalid)

@@ -95,7 +95,6 @@ func newEnv(t *testing.T) *env {
 				return err
 			}
 		}
-		up.TenantID = tn.ID
 		if err := tx.InsertUpstream(ctx, &up); err != nil {
 			return err
 		}
@@ -106,7 +105,8 @@ func newEnv(t *testing.T) *env {
 			if body == e.up {
 				b.Source = store.UpstreamSource(up.ID)
 			}
-			if err := tx.FindOrInsertBuild(ctx, tn.ID, &b); err != nil {
+			// an upstream's intake names no tenant (spec 0053 phase 5b-6)
+			if err := tx.FindOrInsertBuild(ctx, store.SourceTenant(b.Source), &b); err != nil {
 				return err
 			}
 		}
@@ -357,8 +357,8 @@ func reportOf(body string) []byte {
 // administrator made the entry's visible to it, as long as the row stays: the server's documents and
 // the source's readers heads, never one the source keeps to its administrators; documents.set is told
 // in the tenant, at the server and in the source's tenant. The rows are a server administrator's to
-// write, the tenant's auditors' to read, their sources named as the tenant names them (its own
-// upstream by name, another tenant's upstream by id).
+// write, the tenant's auditors' to read, their sources named as the tenant names them (a live
+// upstream, the server's, by name).
 func TestDocumentVisibility(t *testing.T) {
 	e := newEnv(t)
 	r, err := e.svc.Attach(ctx, server, attachment.Scope{Source: "tenant:acme"}, tresor, attachment.AttachInput{BodyHash: e.body,
@@ -485,7 +485,7 @@ func TestDocumentVisibility(t *testing.T) {
 	}
 	// a removed upstream's row clears by its id, as the server names it
 	if err := e.st.InTx(ctx, "", func(tx *store.Tx) error {
-		u, err := tx.GetUpstream(ctx, e.t.ID, "repo")
+		u, err := tx.GetUpstream(ctx, "repo")
 		if err != nil {
 			return err
 		}
