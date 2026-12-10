@@ -147,10 +147,11 @@ func (h *Handler) groupMembers(w http.ResponseWriter, r *http.Request, c caller,
 			kept = append(kept, m)
 		}
 	}
-	// by name, a name's members of other types than the default after its default one (spec 0034)
+	// by name, a name's members of other types than the default after its default one (spec 0034;
+	// "\n" sorts before every character of a name, and a cursor holds no NUL)
 	kept, next := paged(kept, func(m store.GroupMember) string {
 		if t := shownType(m.PackageType); t != "" {
-			return m.Name + "\x00" + t
+			return m.Name + "\n" + t
 		}
 		return m.Name
 	}, limit, after)

@@ -470,12 +470,13 @@ type RetentionPlan struct {
 	Next           string // the cursor of the next page, "" for none
 }
 
-// planKey is a (name, version)'s place in the plan's order.
-func planKey(name, version string) string { return name + "\x00" + version }
+// planKey is a (name, version)'s place in the plan's order (apart by a newline: an API cursor holds
+// no NUL).
+func planKey(name, version string) string { return name + "\n" + version }
 
 func comparePlanKeys(a, b string) int {
-	an, av, _ := strings.Cut(a, "\x00")
-	bn, bv, _ := strings.Cut(b, "\x00")
+	an, av, _ := strings.Cut(a, "\n")
+	bn, bv, _ := strings.Cut(b, "\n")
 	return cmp.Or(strings.Compare(an, bn), CompareVersions(av, bv))
 }
 
