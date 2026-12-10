@@ -261,8 +261,6 @@ func checkFetchMode(mode string, fetch *string) error {
 	return nil
 }
 
-var errPassthroughLazy = fmt.Errorf("%w: a passthrough channel takes no lazy mirror: its requests carry no token, so no one could ask", store.ErrInvalid)
-
 // ErrSourceFetch is a source's .well-known that cannot be read for now: no connection, a timeout, a
 // 5xx or 429 (a bootstrap tries again; spec 0024).
 var ErrSourceFetch = errors.New("upstream: the source cannot be read for now")

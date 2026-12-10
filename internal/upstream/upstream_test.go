@@ -383,16 +383,6 @@ func (en *env) addTo(sp upstream.Spec, tenant, follow string) (store.Upstream, e
 // add is addIn following prod, the tests' usual.
 func (en *env) add(sp upstream.Spec) (store.Upstream, error) { return en.addIn(sp, "prod") }
 
-// get reads an upstream by name.
-func (en *env) get(t *testing.T, name string) store.Upstream {
-	t.Helper()
-	u, err := en.up.Get(ctx, admin, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u
-}
-
 // specOne is spec with its own list of DuckDB versions, v2.0.0: the tests that count one version's
 // cells.
 func (en *env) specOne(entries ...store.UpstreamEntry) upstream.Spec {
