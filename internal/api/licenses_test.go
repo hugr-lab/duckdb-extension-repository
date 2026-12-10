@@ -344,13 +344,46 @@ func TestLicenseDeletedTenantEntry(t *testing.T) {
 	if _, _, err := m.env.ten.Delete(ctx, admin, "gone", 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	// other releases it: its import (a renewal) is taken; acme releases nothing of it: removed
-	if r := m.call(t, "POST", "/api/v1/tenants/other/licenses?source=tenant:gone", m.toks["other admin"], m.licence("geo", "pro")); r.status != 201 ||
+	// other releases it: its import (a renewal) is taken, its keys read, and it made public (the
+	// renewal path); acme has nothing to do with it: no source, exactly as an unknown name
+	const OL = "/api/v1/tenants/other/licenses"
+	oa, ta := m.toks["other admin"], m.toks["tenant admin"]
+	if r := m.call(t, "POST", OL+"?source=tenant:gone", oa, m.licence("geo", "pro")); r.status != 201 ||
 		r.json(t)["entry"] != "tenant:gone" || r.json(t)["status"] != "valid" {
 		t.Fatalf("other's licence of the deleted tenant's entry: %d %s", r.status, r.body)
 	}
-	if r := m.call(t, "POST", "/api/v1/tenants/acme/licenses?source=tenant:gone", m.toks["tenant admin"], m.licence("geo", "pro")); r.status != 400 ||
-		!strings.Contains(string(r.body), "is removed") {
-		t.Fatalf("acme's licence of the deleted tenant's entry: %d %s", r.status, r.body)
+	if r := m.call(t, "GET", "/api/v1/tenants/other/license-keys/geo?source=tenant:gone", oa, ""); r.status != 200 ||
+		!strings.Contains(string(r.body), vectors.Kid(&m.licKey.PublicKey)) {
+		t.Fatalf("other's keys of the deleted tenant's entry: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", OL+"/geo/public?source=tenant:gone", oa, "", "If-Match", "*"); r.status != 200 || r.json(t)["visibility"] != "public" {
+		t.Fatalf("other makes the renewal public: %d %s", r.status, r.body)
+	}
+	unknown := m.call(t, "POST", "/api/v1/tenants/acme/licenses?source=tenant:nope", ta, m.licence("geo", "pro"))
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/tenants/acme/licenses?source=tenant:gone", m.licence("geo", "pro")},
+		{"GET", "/api/v1/tenants/acme/license-keys?source=tenant:gone", ""},
+	} {
+		r := m.call(t, c.method, c.path, ta, c.body)
+		if r.status != 400 || strings.ReplaceAll(string(r.body), "gone", "nope") != string(unknown.body) {
+			t.Fatalf("acme's %s %s: %d %s (an unknown name: %s)", c.method, c.path, r.status, r.body, unknown.body)
+		}
+	}
+	// other's release yanked: it holds the licence, so the entry is named, but renews nothing: removed
+	if err := store.ExecRaw(ctx, m.st, "UPDATE releases SET state = 'yanked' WHERE source = ?", store.TenantSource(gone.ID)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", OL + "?source=tenant:gone", m.licence("geo", "max")},
+		{"GET", "/api/v1/tenants/other/license-keys/geo?source=tenant:gone", ""},
+		{"POST", OL + "/geo/private?source=tenant:gone", ""},
+	} {
+		h := []string{}
+		if c.method == "POST" && strings.HasSuffix(c.path, "private?source=tenant:gone") {
+			h = []string{"If-Match", "*"}
+		}
+		if r := m.call(t, c.method, c.path, oa, c.body, h...); r.status != 400 || !strings.Contains(string(r.body), "is removed") {
+			t.Fatalf("other's %s %s once nothing is released: %d %s", c.method, c.path, r.status, r.body)
+		}
 	}
 }

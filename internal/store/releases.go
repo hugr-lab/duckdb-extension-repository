@@ -544,7 +544,11 @@ func (t *Tx) InsertRelease(ctx context.Context, r *Release, actor string) error 
 	if foreign, err := t.ForeignUpstream(ctx, r.TenantID, src); err != nil {
 		return err
 	} else if foreign {
-		return fmt.Errorf("%w: the build's source %s is another tenant's upstream", ErrInvalid, src)
+		label, err := t.SourceLabel(ctx, src)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: the build's source %s is another tenant's upstream", ErrInvalid, label)
 	}
 	_, err := t.exec(ctx, `INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state,
 visibility, seq, created_at, created_by, state_changed_at, state_changed_by, version, origin, provenance, origin_signature,

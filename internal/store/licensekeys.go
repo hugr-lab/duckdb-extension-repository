@@ -49,13 +49,26 @@ WHERE r.build_id = b.id AND r.tenant_id = ` + tenant + ` AND r.state IN ('active
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.body_hash = b.body_hash)`
 }
 
-// ReleasesEntry reports whether a tenant releases a build of an entry (a source's name), as its keys
-// count there (releasedBuild): a deleted tenant's entry takes a licence import where it does (spec
-// 0053 phase 5b-5, the coordinator's review).
+// ReleasesEntry reports whether a tenant releases a build of an entry (a source's name; "": any of
+// its names), as its keys count there (releasedBuild): a deleted tenant's entry takes a licence
+// import, a visibility change and a keys' read where it does (spec 0053 phase 5b-5, the coordinator's
+// review: the renewal path).
 func (t *Tx) ReleasesEntry(ctx context.Context, tenantID, packageType, source, name string) (bool, error) {
+	return releasesEntry(ctx, t.queryRow, tenantID, packageType, source, name)
+}
+
+// ReleasesEntry is Tx.ReleasesEntry outside a transaction.
+func (s *Store) ReleasesEntry(ctx context.Context, tenantID, packageType, source, name string) (bool, error) {
+	return releasesEntry(ctx, s.queryRow, tenantID, packageType, source, name)
+}
+
+func releasesEntry(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, tenantID, packageType, source, name string) (bool, error) {
+	q, args := `SELECT COUNT(*) FROM builds b WHERE b.package_type = ? AND b.source = ?`, []any{packageType, source}
+	if name != "" {
+		q, args = q+` AND b.name = ?`, append(args, name)
+	}
 	var n int
-	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.package_type = ? AND b.source = ? AND b.name = ? AND `+
-		releasedBuild("?"), packageType, source, name, tenantID, tenantID).Scan(&n)
+	err := queryRow(ctx, q+` AND `+releasedBuild("?"), append(args, tenantID, tenantID)...).Scan(&n)
 	return n > 0, err
 }
 

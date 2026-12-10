@@ -11,45 +11,35 @@ import (
 // count reads the names marked since, and computes those again.
 //
 // An entry's metadata is its source's, not a channel's: it shows in every signed channel of the
-// package's type, of any tenant (spec 0053 phase 5b-5), whose rule, follow or release names the
-// entry's (source, name), so a change marks the name in each. The counters' rows are updated first,
-// which orders two changes of one channel.
+// package's type, of any tenant (spec 0053 phase 5b-5), whose rule of the name or release of it names
+// the entry's source (what its index may serve, snap.Serving), so a change marks the name in each.
+// The counters' rows are updated first, one by one in id order, which orders two changes of one
+// channel and locks the rows in one order on every engine.
 
 // TouchInfoName marks a package (type, name) of a source in the signed channels of that type, of any
-// tenant, whose rule of the name, follow of the source or release of the name from it names the
-// source: its entry's metadata changed (spec 0053 phase 5b-5, the coordinator's review: another
-// tenant's channel that takes the source shows it too). The channels are read first, then their rows
-// are updated, in id order, and stay locked until the transaction ends, which orders two changes of
-// one channel; the mark is written for exactly those channels.
+// tenant, whose rule of the name or release of the name from it names the source: its entry's
+// metadata changed (spec 0053 phase 5b-5, the coordinator's review: another tenant's channel that
+// takes the source shows it too; a follow alone serves the name only through a rule or a release, so
+// it is no clause). The channels are read first, then each one's row is updated, in id order, and
+// stays locked until the transaction ends; the mark is written for exactly those channels.
 func (t *Tx) TouchInfoName(ctx context.Context, packageType, source, name string) error {
-	rows, err := t.query(ctx, `SELECT c.id FROM channels c WHERE c.package_type = ? AND c.kind = ? AND (
+	ids, err := t.strings(ctx, `SELECT c.id FROM channels c WHERE c.package_type = ? AND c.kind = ? AND (
 	EXISTS (SELECT 1 FROM channel_sources cs WHERE cs.channel_id = c.id AND cs.name = ? AND cs.source = ?)
-	OR EXISTS (SELECT 1 FROM channel_follows f WHERE f.channel_id = c.id AND f.source = ?)
 	OR EXISTS (SELECT 1 FROM releases r WHERE r.channel_id = c.id AND r.name = ? AND r.source = ?)) ORDER BY c.id`,
-		packageType, ChannelSigned, name, source, source, name, source)
+		packageType, ChannelSigned, name, source, name, source)
 	if err != nil {
 		return err
 	}
-	ids, err := scanStrings(rows)
-	if err != nil || len(ids) == 0 {
-		return err // no channel takes it: nothing shows the change
-	}
-	for chunk := range chunked(ids, MaxNamesIn) {
-		args := make([]any, len(chunk))
-		for i, id := range chunk {
-			args[i] = id
-		}
-		in := "(" + marks(len(chunk)) + ")"
-		if _, err := t.exec(ctx, "UPDATE channels SET info_version = info_version + 1 WHERE id IN "+in, args...); err != nil {
+	for _, id := range ids {
+		if _, err := t.exec(ctx, "UPDATE channels SET info_version = info_version + 1 WHERE id = ?", id); err != nil {
 			return err
 		}
 		if _, err := t.exec(ctx, `UPDATE channel_info_names SET version = (SELECT c.info_version FROM channels c WHERE c.id = channel_info_names.channel_id)
-WHERE name = ? AND channel_id IN `+in, append([]any{name}, args...)...); err != nil {
+WHERE channel_id = ? AND name = ?`, id, name); err != nil {
 			return err
 		}
 		if _, err := t.exec(ctx, `INSERT INTO channel_info_names (channel_id, name, version) SELECT c.id, ?, c.info_version FROM channels c
-WHERE c.id IN `+in+` AND NOT EXISTS (SELECT 1 FROM channel_info_names n WHERE n.channel_id = c.id AND n.name = ?)`,
-			append(append([]any{name}, args...), name)...); err != nil {
+WHERE c.id = ? AND NOT EXISTS (SELECT 1 FROM channel_info_names n WHERE n.channel_id = c.id AND n.name = ?)`, name, id, name); err != nil {
 			return t.s.mapErr(err, "channel info name")
 		}
 	}

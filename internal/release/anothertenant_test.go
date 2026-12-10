@@ -173,22 +173,25 @@ func TestFollowAnotherTenant(t *testing.T) {
 			})
 		})
 		must(t, func() error { _, _, err := en.ten.Delete(ctx, admin, "gamma", 0, 0); return err })
-		for _, label := range []string{"upstream-id:" + gone.ID, "tenant:gamma"} {
+		// a removed upstream (by its id) answers "was removed"; a deleted tenant answers as an unknown
+		// name, "is no source" (the coordinator's review: deletion history is not read by typing names)
+		for label, want := range map[string]string{"upstream-id:" + gone.ID: "was removed", "tenant:gamma": `"tenant:gamma" is no source`} {
 			for _, tenant := range []string{"acme", "beta"} {
 				if _, err := en.rel.SetFollow(ctx, admin, tenant, "prod", label, ""); !errors.Is(err, store.ErrInvalid) ||
-					!strings.Contains(err.Error(), "was removed") {
+					!strings.Contains(err.Error(), want) {
 					t.Errorf("%s follows %s: %v", tenant, label, err)
 				}
 			}
 		}
 		// nor placed by hand (spec 0053 phase 5b-5, the owner's: a removed source brings no new release),
 		// but for the channel's tenant's own removed upstream, whose leftovers its administrators place
-		// (phase 4d)
+		// (phase 4d); another tenant's removed upstream is refused as another tenant's upstream first
 		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "geo", release.PlaceOptions{Source: "tenant:gamma", Version: "1.0"}); !errors.Is(err, store.ErrInvalid) ||
-			!strings.Contains(err.Error(), "was removed") {
+			!strings.Contains(err.Error(), `"tenant:gamma" is no source`) {
 			t.Errorf("beta places a deleted tenant's build: %v", err)
 		}
-		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "json", release.PlaceOptions{Source: "upstream-id:" + gone.ID, Version: "1.0"}); !errors.Is(err, store.ErrInvalid) {
+		if _, _, err := en.rel.Place(ctx, admin, "beta", "dev", "json", release.PlaceOptions{Source: "upstream-id:" + gone.ID, Version: "1.0"}); !errors.Is(err, store.ErrInvalid) ||
+			!strings.Contains(err.Error(), "upstream-id:"+gone.ID+" is another tenant's upstream") {
 			t.Errorf("beta places acme's removed upstream's build: %v", err)
 		}
 		if rs, _, err := en.rel.Place(ctx, admin, "acme", "prod", "json", release.PlaceOptions{Source: "upstream-id:" + gone.ID, Version: "1.0"}); err != nil || len(rs) != 1 {
@@ -201,6 +204,10 @@ func TestFollowAnotherTenant(t *testing.T) {
 		landUpstream(t, en, mirror, "json", "1.0", "v2.0.0")
 		// the catalogue's ?source= matches the source a form resolves to, whatever the form (the
 		// coordinator's review: upstream-id:<id> names a live upstream too), several at once
+		// an empty value is no source: every entry
+		if es, err := en.rel.Catalogue(ctx, admin, "beta", pkgtype.DuckDBExtension, []string{""}, ""); err != nil || len(es) < 2 {
+			t.Errorf("beta's catalogue of ?source= empty: %+v %v", es, err)
+		}
 		for _, q := range [][]string{{"upstream-id:" + mirror.ID}, {"upstream:mirror"}, {"upstream:mirror", "tenant:acme"}} {
 			es, err := en.rel.Catalogue(ctx, admin, "beta", pkgtype.DuckDBExtension, q, "")
 			var got []string

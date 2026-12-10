@@ -470,7 +470,11 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				// spec 0053 phase 5b-5: a channel takes a build of any source, whatever placed it (a rule, a
 				// follow, by hand), but not of another tenant's upstream until 5b-6 (the store refuses it
 				// too)
-				if err := s.takesSource(ctx, tx, c.TenantID, b.Source, b.Source); err != nil {
+				label, err := tx.SourceLabel(ctx, b.Source) // what errors name: the source as answers name it
+				if err != nil {
+					return err
+				}
+				if err := s.takesSource(ctx, tx, c.TenantID, b.Source, label); err != nil {
 					return err
 				}
 				// spec 0008: a body blocked after the caller's first check is never released
@@ -498,7 +502,11 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 				} else if !live && !it.hand {
 					return fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
 				} else if !live {
-					if err := leftover(ctx, tx, c.TenantID, it.source, it.source); err != nil {
+					owner, _, err := tx.SourceTenantOf(ctx, it.source)
+					if err != nil {
+						return err
+					}
+					if err := leftover(c.TenantID, it.source, owner, label); err != nil {
 						return err
 					}
 				}

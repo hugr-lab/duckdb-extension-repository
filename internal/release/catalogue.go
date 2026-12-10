@@ -54,6 +54,8 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 	if err != nil {
 		return nil, err
 	}
+	// an empty value names no source (?source= with nothing: every entry)
+	sources = slices.DeleteFunc(slices.Clone(sources), func(l string) bool { return l == "" })
 	var srcs, unresolved, names []string
 	for _, l := range sources {
 		switch r, err := s.Store.ResolveSource(ctx, l); {

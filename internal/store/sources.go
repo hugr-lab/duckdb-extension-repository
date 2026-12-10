@@ -542,18 +542,33 @@ func SourceForm(label string) bool {
 }
 
 // ResolveSource reads a source as a caller names it into the stored form, server-wide (spec 0053
-// phase 5b-5: every tenant reads every source): tenant:<a tenant's name> (any tenant's, a deleted
-// one's too: a tenant's name is never reused), upstream:<name> (a live upstream: names are unique
-// among live upstreams), upstream-id:<id> (an upstream by its id, a removed one too). ErrNoSource for
-// none, and for anything else.
+// phase 5b-5: every tenant reads every source): tenant:<a tenant's name> (any tenant's but a deleted
+// one's, which answers as an unknown name: ResolveAnySource), upstream:<name> (a live upstream: names
+// are unique among live upstreams), upstream-id:<id> (an upstream by its id, a removed one too).
+// ErrNoSource for none, and for anything else.
 func (s *Store) ResolveSource(ctx context.Context, label string) (string, error) {
+	return s.resolveSource(ctx, label, false)
+}
+
+// ResolveAnySource is ResolveSource that resolves a deleted tenant's name too (a tenant's name is
+// never reused): the server's routes', and a licence's entry where its tenant has to do with it (the
+// renewal path). Elsewhere a deleted tenant answers as an unknown name, so deletion history is not
+// read by typing names (spec 0053 phase 5b-5, the coordinator's review).
+func (s *Store) ResolveAnySource(ctx context.Context, label string) (string, error) {
+	return s.resolveSource(ctx, label, true)
+}
+
+func (s *Store) resolveSource(ctx context.Context, label string, deleted bool) (string, error) {
 	if !SourceForm(label) {
 		return "", ErrNoSource
 	}
 	var q, arg, prefix string
 	switch {
 	case strings.HasPrefix(label, SourceTenantPrefix):
-		q, arg, prefix = `SELECT id FROM tenants WHERE name = ?`, strings.TrimPrefix(label, SourceTenantPrefix), SourceTenantPrefix
+		q, arg, prefix = `SELECT id FROM tenants WHERE name = ? AND deleting_at IS NULL`, strings.TrimPrefix(label, SourceTenantPrefix), SourceTenantPrefix
+		if deleted {
+			q = `SELECT id FROM tenants WHERE name = ?`
+		}
 	case strings.HasPrefix(label, SourceUpstreamIDPrefix):
 		q, arg, prefix = `SELECT id FROM sources WHERE kind = 'upstream' AND id = ?`, strings.TrimPrefix(label, SourceUpstreamIDPrefix), SourceUpstreamPrefix
 	case strings.HasPrefix(label, SourceUpstreamPrefix):

@@ -84,12 +84,12 @@ func (s *Service) takesSource(ctx context.Context, tx *store.Tx, tenantID, src, 
 
 // leftover refuses a placement by hand from a removed source (spec 0053 phase 5b-5, the owner's: a
 // removed source's releases stay in their channels, no new ones), but for the channel's tenant's own
-// removed upstream, whose leftovers its administrators still place (phase 4d); 400.
-func leftover(ctx context.Context, tx *store.Tx, tenantID, src, label string) error {
-	if strings.HasPrefix(src, store.SourceUpstreamPrefix) {
-		if owner, _, err := tx.SourceTenantOf(ctx, src); err != nil || owner == tenantID {
-			return err
-		}
+// removed upstream (owner: the source's tenant), whose leftovers its administrators still place
+// (phase 4d); 400, naming the source as label does. Until 5b-6 another tenant's removed upstream is
+// refused before this, as another tenant's upstream (takesSource).
+func leftover(tenantID, src, owner, label string) error {
+	if strings.HasPrefix(src, store.SourceUpstreamPrefix) && owner == tenantID {
+		return nil
 	}
 	return fmt.Errorf("%w: %s was removed: it brings no new release", store.ErrInvalid, label)
 }

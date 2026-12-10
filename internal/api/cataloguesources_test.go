@@ -99,6 +99,30 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatalf("other's list with acme's upstream's build: %v", srcs)
 	}
 	upstreamOf(srcs["upstream:repo"])
+	// a source whose builds are all purged (tombstones) is listed to no other tenant
+	solo, err := m.env.ten.CreateTenant(ctx, admin, "solo", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var soloBuild string
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		b := store.Build{Source: store.TenantSource(solo.ID), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("5", 64), Origin: "admin", Visibility: store.Public, Checked: true, CreatedBy: "os:1:t"}
+		err := tx.FindOrInsertBuild(ctx, solo.ID, &b)
+		soloBuild = b.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if sources(oa, "other")["tenant:solo"] == nil {
+		t.Fatal("a source with a build is not listed")
+	}
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error { _, err := tx.PurgeBuild(ctx, "", soloBuild); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if s := sources(oa, "other")["tenant:solo"]; s != nil {
+		t.Fatalf("a source holding tombstones only: %v", s)
+	}
 	for _, who := range []string{"install", "ext admin", "channel adm"} {
 		call(404, "GET", "/api/v1/tenants/acme/catalogue/sources", m.toks[who], "")
 	}
