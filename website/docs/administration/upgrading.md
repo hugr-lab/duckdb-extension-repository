@@ -217,8 +217,10 @@ and any tenant's channel follows it, takes a name from it by a rule, or places i
     and `limits.ceilings.upstreams` counts the server's upstreams.
 
   The bootstrap's tenant `upstreams` stay: each is sugar for an upstream of the server's (made when
-  none of its name exists, reused when one is the same, refused when its spec differs) and its
-  `channel`'s follow; its `credential` names a file entry or a credential row.
+  none of its name exists, reused when one has exactly the section's spec, its keys, platforms and
+  allowlist included, refused when its spec differs, a part of it too) and its `channel`'s follow;
+  its `credential` names a file entry or a credential row. Every upstream a section would make
+  counts against `limits.ceilings.upstreams` when the section is planned.
 - **Before the upgrade, change what you run:**
   - The upstream routes move: `/api/v1/tenants/{t}/upstreams…` is `404`, and every one of them is at
     `/api/v1/upstreams…`, a server administrator's (the relay's `…/licenses` and `…/licenses/sync`,
@@ -229,8 +231,11 @@ and any tenant's channel follows it, takes a name from it by a rule, or places i
     <name> …`, `bundle import <file>`, `bundle plan`, `bundle export -plan …`. The old form, and
     `bundle import -any-tenant`, exit `2`, naming the new one. A channel still follows with
     `kista admin channel follow <tenant>/<channel> upstream:<name>`.
-  - An upstream's entry's metadata is written at `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`;
-    a tenant's administrator writing it on the tenant's route gets `403`.
+  - An upstream's entry's metadata is read and written by a server administrator at `GET` and `PUT
+    /api/v1/catalogue/{source}/extensions/{ext}/meta` (any source, a deleted tenant's too), or
+    written on a tenant's route as the server's write; a tenant's administrator writing it on the
+    tenant's route gets `403`. `kista admin catalogue meta <source> <name>` without a tenant takes
+    the server's route.
   - A bundle plan names no tenant; one written by an older kista still imports (its tenant informs
     only). An export reads the server's upstreams, or the signed channel a plan source's prefix
     names (`<public_url>/<tenant>/<channel>`).
@@ -240,25 +245,39 @@ and any tenant's channel follows it, takes a name from it by a rule, or places i
     `upload:<id>`, `manifest:<id>`) and the relay's `license.sync` are server events. A change of an
     upstream renews the snapshots of every channel taking it.
   - An upstream's arrivals are placed at once in the passthrough channels following it and, for a
-    lazy or pull-through fetch, the channel asked; every other channel, of any tenant, at the
-    placement pass's next look (it skips suspended and deleting tenants). A tenant's publication is
-    placed at once in its own channels, in the others by the pass.
+    lazy or pull-through fetch, the channel asked; every other channel, of any tenant, by the
+    placement pass (it skips suspended and deleting tenants), which an arrival now starts at once
+    rather than at its next minute. A tenant's publication is placed at once in its own channels, in
+    the others by the pass. The pass looks at `catalogue.placement_workers` channels at once (4, a
+    new setting), and at a follow or rule again only for builds since its last look the channel has
+    no release of.
+  - A lazy mirror's first request is answered `503`, never `404`, while its build is coming or in
+    the catalogue already (another tenant's ask or a run brought it) and the channel places it by
+    itself: the request's offer places it, and the retry is served. A lazy run places the cells it
+    was asked for in no signed channel.
   - A lazy or pull-through fetch is admitted per asking tenant: the `upstreams.pull_*` shares and the
     lazy gate per host are the asking tenant's.
   - A server administrator making a followed `duckdb-core` upstream private or lazy proceeds: the
-    passthrough channels following it keep the follow and serve nothing until it fits again, and each
-    of their tenants is told (`follow.unfit`, then `follow.fit`). Removing it drops its follows
+    passthrough channels following it keep the follow and serve and take nothing until it fits
+    again, then the pass places what arrived meanwhile with the upstream's visibility then; each of
+    their tenants is told (`follow.unfit`, then `follow.fit`). Removing it drops its follows
     (`follow.clear`).
+  - No tenant places a removed upstream's leftovers by hand, the upstream's former tenant included:
+    a removed source brings no new release in any channel.
   - Another tenant's upstream is no longer refused: any upstream may be followed, ruled, placed by
     hand, named as a passthrough channel's `upstream` and named in a licence import.
   - Licences: a relay's or a bundle's server rows are every tenant's to serve, their keys read
     server-wide; their changes are told at the server and in every tenant whose channels serve the
-    entry. The server's licence views carry no `upstream_tenant`.
+    entry. The server's licence views carry no `upstream_tenant`. The relay's card is on the
+    server's upstream page in the console (**Sync licences**), no longer the tenant's.
+  - An export carries an upstream source's server rows only, never a tenant's own licence import
+    into the upstream's entry; a signed channel's source carries the licences its tenant serves. It
+    no longer withholds a body a tenant blocked: a block acts where that tenant places and serves.
   - Credentials: `GET /api/v1/credentials` lists no `tenants`, and a row's `used_by` is
     `[{"upstream"}]`; `credential.change` is told at the server only.
   - `bundles.max_uploads` counts the server's uploads not yet imported, and the server imports one
     upload at a time.
-  - A tenant's catalogue sources list every live upstream; `own` marks its own source only. A
+  - The sources list names every live upstream; `own` marks the tenant's own source only. A
     tenant purges builds of its own source only (an upstream's `404`); a server administrator purges
     any.
   - Intake consults no tenant's block, and no cell is recorded `blocked`.

@@ -276,7 +276,8 @@ passthrough -upstream <name>`, or `"upstream"` in `POST …/channels`; spec 0053
 the bootstrap's `upstreams[].channel`, is its follow, and it has no delay. Another follow,
 removing its follow, or a rule naming another source are refused. The upstream is the server's: a
 server administrator's change that leaves it unfit (private, lazy) proceeds, the channel keeps its
-follow and serves nothing until the upstream fits again (the events `follow.unfit` and
+follow and serves and takes nothing until the upstream fits again, when the placement pass places
+what arrived meanwhile with the upstream's visibility then (the events `follow.unfit` and
 `follow.fit` in the tenant say so); removing the upstream proceeds, and the channel then follows
 nothing and serves nothing (`follow.clear`). A passthrough channel with no follow (none chosen at its creation, or its upstream
 removed) follows a fit `duckdb-core` upstream (`channel follow <tenant>/<channel> upstream:<name>`,

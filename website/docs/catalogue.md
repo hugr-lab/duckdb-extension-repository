@@ -161,9 +161,10 @@ are read again; the releases they took stay, and so do the licences of them
 
 `GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators;
 `kista admin catalogue sources <tenant>`) lists, by kind and name, the sources with at least one
-build in the catalogue, removed ones too, every live upstream, and the tenant's own source, marked
-`"own": true` (an upstream is the server's: none is a tenant's own). Each has its `source` as routes name it (`tenant:<name>`, `upstream:<name>`, a
-removed upstream's `upstream-id:<id>`), `kind`, `name`, `removed`, and a live upstream's `upstream`
+build in the catalogue (removed ones too), the tenant's own source, marked `"own": true`, and every
+live upstream, the server's (none is a tenant's own). Each has its `source` as routes name it
+(`tenant:<name>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>`), `kind`, `name`,
+`removed`, and a live upstream's `upstream`
 (`kind`, `mode`, a mirror's `fetch`, `visibility`: what a follow and a passthrough channel depend
 on), never its prefix, credential, keys, platforms, entries or cells. A source it does not list
 (another tenant with no build yet) is still followed or ruled by typing its name. The console's
@@ -345,8 +346,9 @@ Who sets them:
 | Source | Who writes the metadata |
 | --- | --- |
 | the tenant's own (`tenant:<tenant>`) | a tenant-wide administrator, a server administrator, or any of its publisher keys, by a [signed request](publishing.md#an-entrys-icon-and-summary) |
-| an upstream's (`upstream:<name>`) | a server administrator, at `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`, or on a tenant's route as the server's write (`kista admin catalogue meta <tenant> upstream:<name> …`); a tenant's principal's write is `403` |
-| another tenant's (spec 0053 phase 5b-5) | nobody on this tenant's route: read without `set_by`, a write `403` |
+| an upstream's (`upstream:<name>`) | a server administrator: on the server's route (`GET` and `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`, `kista admin catalogue meta upstream:<name> …`), or on a tenant's route as the server's write; a tenant's principal's write is `403` |
+| another tenant's | its own tenant's writers, and a server administrator (on the server's route, or on this tenant's route as the server's write); this tenant's principals read it without `set_by`, a write `403` |
+| a deleted tenant's | a server administrator, on the server's route only (`kista admin catalogue meta tenant:<name> …`, no tenant named) |
 
 ```bash
 kista admin catalogue meta acme tenant:acme maps                    # the metadata, and who set it
@@ -355,6 +357,7 @@ kista admin catalogue meta acme tenant:acme maps -clear-icon        # the summar
 kista admin catalogue meta acme tenant:acme maps -docs https://docs.example/maps \
   -repository https://github.com/acme/maps -license "Apache-2.0"
 kista admin catalogue meta acme tenant:acme maps -clear-docs        # the other members stay
+kista admin catalogue meta upstream:core json -summary "JSON"         # the server's route: no tenant
 ```
 
 A member not named keeps its value (`-summary`, `-icon`, `-docs`, `-homepage`, `-repository`,

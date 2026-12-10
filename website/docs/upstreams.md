@@ -121,8 +121,8 @@ A cell's binary is taken into the catalogue only if every step passes:
    fetch time and credential.
 8. **Placed** by the channels that take it: at once in the passthrough channels that follow the
    upstream (when the run or the import ends) and, for a lazy or pull-through fetch, in the channel
-   that asked; in every other channel, of any tenant, at the placement pass's next look, which skips
-   suspended and deleting tenants. Each channel whose rule of the name (with a mode) names the
+   that asked; in every other channel, of any tenant, by the placement pass, which looks at once when
+   something arrives and skips suspended and deleting tenants. Each channel whose rule of the name (with a mode) names the
    upstream places by that rule, and each channel that follows the upstream takes a name with no
    rule by the follow ([placement pass](#the-catalogue-and-a-channels-rules)); within a channel's
    delay it waits for the pass. A new release placed `auto` becomes
@@ -220,8 +220,10 @@ recorded once, with the rest of the section
 ([configuration](configuration.md#bootstrap), spec 0024). They are sugar for a server upstream and
 its follow in the section's channel: `channel:` names the channel that follows it (`auto`; in a
 passthrough channel, its one follow), and `duckdb_versions:` its own list. An upstream of the name
-that exists already is reused when it is the same, whichever section made it, and refused at plan
-time when it differs (`its <field> differs: an upstream of the name exists on the server`); `credential:`
+that exists already is reused only when its spec is the section's (its keys, platforms and allowlist
+exactly, not a part of them), whichever section made it, and refused at plan time when it differs
+(`its <field> differs: an upstream of the name exists on the server`); every upstream a section
+would make counts against `limits.ceilings.upstreams` when it is planned; `credential:`
 names a server credential, a file entry checked at load or a credential row checked at plan time. The
 section's channel, one that exists or one the section makes, follows the upstream where it does not
 (planned as `follow <channel> upstream:<name>`, `create`, checked as `channel follow` checks it,
@@ -231,8 +233,7 @@ once the follow was removed (only an apply does, after `-rearm` and with `-adopt
 
 ## Changing an upstream
 
-Every route is a server administrator's; the tenants' routes of upstreams (`/api/v1/tenants/{t}/upstreams…`)
-are `404`, and the CLI's form with a tenant exits `2`, naming the form without it.
+Every route is a server administrator's, and no command names a tenant.
 
 | Route (under `/api/v1/upstreams`) | CLI |
 | --- | --- |
@@ -540,11 +541,15 @@ Every rule has a mode.
   release is public only if its build is, unless the build's source is the tenant itself (spec
   0053: another tenant's private build is released private); the credential or bundle a mirror's build came through is a
   ceiling besides (`allow_public`). Making a release private no longer makes its build private.
-- **The placement pass** runs every minute on one replica per channel, for the rules whose source
-  has builds it has not looked at, and every hour for all of them; adding a DuckDB version to a
-  channel makes it look again. A failure (a slot holding another body, a block) is the rule's
-  last outcome. A passthrough channel's one follow is placed by it too. It skips suspended and
-  deleting tenants. What an upstream brings is placed at once besides, by the same rules, in the
+- **The placement pass** runs every minute on one replica per channel, and at once when something
+  arrives (a run, an import or a fetch placed what it places at once, a publication), for the
+  follows and rules whose source has builds since its last look that the channel has no release of,
+  and every hour for all of them; adding a DuckDB version to a channel makes it look again. It looks
+  at [`catalogue.placement_workers`](configuration.md#catalogue) channels at once (4). A failure (a
+  slot holding another body, a block) is the rule's last outcome. A passthrough channel's one follow
+  is placed by it too, but never while its upstream does not fit it (private, lazy): what arrived
+  meanwhile is placed once it fits again, with the upstream's visibility then. It skips suspended
+  and deleting tenants. What an upstream brings is placed at once besides, by the same rules, in the
   passthrough channels that follow it (when its run or import ends) and in the channel a lazy or
   pull-through fetch was asked from; the pass places it everywhere else, its next look keeping its
   records. A tenant's own publication is placed at once in that tenant's channels, in the others by
@@ -805,9 +810,10 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
   load from it; pull-through and a lazy mirror are refused (its callers carry no token), and so is
   another follow, removing its follow, or a rule naming another source.
   A server administrator's change of the upstream proceeds: made private or lazy, the upstream no
-  longer fits, the follow stays and the channel serves nothing (fail closed) while it does not fit,
-  each tenant whose passthrough channel follows it told `follow.unfit` (with the reason); made
-  public or eager again, the channel serves again by itself, told `follow.fit`. Removing its upstream
+  longer fits, the follow stays and the channel serves nothing (fail closed) and takes nothing while
+  it does not fit, each tenant whose passthrough channel follows it told `follow.unfit` (with the
+  reason); made public or eager again, the channel serves again by itself, told `follow.fit`, and the
+  placement pass places what the upstream brought meanwhile, public as the upstream is then. Removing its upstream
   proceeds too: the channel then follows nothing and serves nothing; the event `follow.clear` in the
   tenant says so. A passthrough channel with no follow
   (none chosen at its creation, or its upstream removed) serves once it follows a `duckdb-core`
@@ -984,19 +990,26 @@ alike:
 | The cell | Answer on the plain path |
 | --- | --- |
 | a fetch holds its lease, or it was never fetched | `503` with `Retry-After: 5`: the build is coming |
-| fetched, and answered something else (the upstream has no such cell, it was rejected or taken back, the fetch failed or could not start, or it landed but the channel did not place it: its rule of the name `manual`) | `404`, as without the mirror |
+| its record holds a body (another tenant's ask or a run brought it, `landed` or `unchanged`) that the asking channel places by itself (its rule of the name `auto`, or `follow` under an `auto` follow; or no rule of the name and an `auto` follow of the mirror) and the tenant has not blocked | `503` with `Retry-After: 5`: the request's offer places it |
+| fetched, and answered something else (the upstream has no such cell, it was rejected or taken back, the fetch failed or could not start), or its body is one the channel does not place by itself (its rule of the name, or its follow, `manual`) or the tenant blocked | `404`, as without the mirror |
 
-The cell is then offered to the same worker pull-through uses, which fetches it in the background
-under the cell's lease into the catalogue; the asking channel places it at once, so the retry is
-served (a channel whose rule of the name is `manual` does not: the retry misses; a channel with a
-delay asks nothing), and the other channels taking it, of any tenant, place it at the placement
-pass's next look; so does a cell a lazy run fetches because it was asked for. DuckDB 2.0 retries a `503` by itself after its `Retry-After` (eight times at
-most, each answer awaited 30 seconds), so the first `INSTALL` usually succeeds within about 40
-seconds ([Using kista from DuckDB](duckdb.md#install-and-load)). A failed fetch is tried again by
-the next run, or by an ask after a minute; a refused or missing one, or one a
-[full catalogue](#a-run-at-a-full-catalogue) refused, by an ask after `upstreams.negative_ttl`. A cell never fetched is answered `503` for two minutes after its ask; a
-plain request after them opens them again and is offered again, so a dropped offer or a stopped
-replica costs a client its retries, never more. A fetch that cannot start (the repository's keys
+So a first `INSTALL` is answered `200` or `503`, never `404`, while its build is coming or already
+in the catalogue. The cell is then offered to the same worker pull-through uses, which fetches it in
+the background under the cell's lease into the catalogue (a cell recorded already is fetched
+conditionally: the upstream answers it unchanged, `304`) and places it in the asking channel at
+once, so the retry is served (a channel with a delay asks nothing); the other channels taking it, of
+any tenant, place it at the placement pass's look, which an arrival starts at once. A lazy run that
+fetches a cell because it was asked for places it in no signed channel: the asking request's retry
+is answered `503` and its offer places it. A cell found unchanged is not fetched again for the
+asking channel for `upstreams.negative_ttl`; another channel's first request of it, another
+tenant's too, is offered and placed. DuckDB 2.0 retries a `503` by itself after its `Retry-After`
+(eight times at most, each answer awaited 30 seconds), so the first `INSTALL` usually succeeds
+within about 40 seconds ([Using kista from DuckDB](duckdb.md#install-and-load)). A failed fetch is
+tried again by the next run, or by an ask after a minute; a refused or missing one, or one a
+[full catalogue](#a-run-at-a-full-catalogue) refused, by an ask after `upstreams.negative_ttl`. A
+cell never fetched is answered `503` for two minutes after its ask; a plain request after them opens
+them again and is offered again, so a dropped offer or a stopped replica costs a client its retries,
+never more. A fetch that cannot start (the repository's keys
 unreadable, kista's own client refused) records the cell `failed`. The versioned path records the ask but fetches nothing (a
 repository serves its current build only) and answers as before. Anonymous callers and callers
 without the grant ask nothing and get the answer they would get without the mirror.
@@ -1228,8 +1241,7 @@ expired shows as `failed (interrupted)`. Each target's run is recorded as a run'
 naming the manifest; the command prints a line per target and exits `1` when a target failed, was
 busy or stale, or the import stopped early (the bundle truncated, malformed or stalled; a lost
 lease). Importing and `bundle reset` are a server administrator's acts, and their events
-(`bundle.import`, `bundle.reset`, the targets' `upstream.run`) are the server's. The CLI's form with
-a tenant, and `-any-tenant`, exit `2`.
+(`bundle.import`, `bundle.reset`, the targets' `upstream.run`) are the server's.
 
 ```bash
 kista admin -config /etc/kista/kista.yaml bundle list
@@ -1336,8 +1348,7 @@ curl -sSf "$T/bundle-imports/<import_id>" -H "Authorization: Bearer $TOKEN"
   uploads imported, aborted or expired, and the objects under `uploads/` no chunk names.
 - Each act is audited at the server (subject `upload:<id>`): `bundle.upload`,
   `bundle.upload_complete`, `bundle.upload_abort`, and the system's `bundle.upload_fail` and
-  `bundle.upload_expire`; chunks are not. The tenants' routes of uploads and imports
-  (`/api/v1/tenants/{t}/bundle-uploads…`, `…/bundle-imports…`) are `404`.
+  `bundle.upload_expire`; chunks are not.
 
 ## Private upstreams
 

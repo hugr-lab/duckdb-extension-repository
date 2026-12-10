@@ -77,7 +77,10 @@ spooled locally, verified, and the same spool is committed, with no second fetch
   channel administrator's act, as giving `install` is: the fetches fill the catalogue with the
   upstream's builds (its backlog bounded by `catalogue.max_bytes`), and what they bring lands there for
   every channel taking the upstream, of any tenant: one tenant's callers may fetch what another
-  tenant's channels then place.
+  tenant's channels then place. A `manual` rule of a name on a lazy upstream asks too: the request
+  fetches the cell into the catalogue though the channel places nothing, and the builds it lands
+  count toward the upstream's backlog, which every tenant taking the upstream shares; the operator
+  bounds it with `catalogue.max_bytes`.
 
 A build that fails any check is rejected: a publication gets an error answer, and an upstream run
 records the rejection as an `upstream.rejected` event.
@@ -339,9 +342,9 @@ Details: [Access](access.md).
 - **Blobs are never reachable by hash.** A body is resolved only through a release the caller may
   see, and whether another tenant stores the same body is not observable: every commit uploads.
 - **Every tenant reads every source** (spec 0053 phase 5b-5). A tenant's administrators read the
-  whole catalogue: every source's name (`GET …/catalogue/sources` lists those with a build and the
-  reader's own, removed ones of its own included: in a hosted kista, the organisations' names;
-  another is named by typing it, so a tenant's name is readable by typing it, accepted as following
+  whole catalogue: every source's name (`GET …/catalogue/sources` lists the sources with a build,
+  removed ones included, the reader's own source, and every live upstream, the server's: in a hosted
+  kista, the organisations' names; another is named by typing it, so a tenant's name is readable by typing it, accepted as following
   a tenant not listed by name is; a deleted tenant's name answers as an unknown one, so deletion
   history is not, but to a tenant that releases its build or holds a licence of it), every entry's
   names, summary, icon, links and versions,
@@ -362,7 +365,9 @@ Details: [Access](access.md).
 - **An upstream is the server's.** Only a server administrator adds, changes or removes one, sets
   its credential and privacy, and asks for its relay; any tenant's channel takes its builds, under the
   channel's own rules and hold. A tenant administrator learns of an upstream's change through its
-  effect on its channels (a passthrough channel's `follow.unfit`), never its settings.
+  effect on its channels (a passthrough channel's `follow.unfit`) and reads a live upstream's kind,
+  mode, fetch mode and visibility in the sources list; never its prefix, credential, pinned keys,
+  platforms, allowlist, cells or runs.
 
 ## Outbound requests
 
@@ -541,8 +546,7 @@ The trust comes from the site:
 
 - **Bundle keys.** Every bundle is signed with an Ed25519 key, and is imported only when that key's
   fingerprint is pinned in the configuration (`upstreams.bundle_keys`). An import fills the server's
-  bundle-mode upstreams, a server administrator's act: a bundle names no tenant, and a plan's tenant
-  written by an older kista informs only. Sign offline (`kista bundle sign`) rather
+  bundle-mode upstreams, a server administrator's act; a bundle names no tenant. Sign offline (`kista bundle sign`) rather
   than on an internet-facing gateway.
 - **Source keys.** Every file must still verify with the source's keys as the site pinned them:
   DuckDB's compiled-in keys, or a repository's pinned fingerprints, looked up in the bundle's copy

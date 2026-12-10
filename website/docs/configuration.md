@@ -540,17 +540,17 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.pull_tenant_per_minute` | integer | `60` | Fetches an asking tenant may start in a minute on a replica; `1..100000`. |
 | `upstreams.pull_max_per_host` | integer | `1` | A lazy mirror's first requests fetched at once per upstream host and asking tenant on a replica, a gate apart from runs'; `1..32`. |
 | `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
-| `upstreams.client_key` | signer reference | none | The server's [client key](signing-keys.md#the-client-key) (spec 0053 phase 5b-4): the key that signs every credential row's `private_key_jwt` assertion, made for the purpose `client-assertion`, never a channel key. Opened, checked, probed and registered as the client key at start: kista refuses to start on a reference not allowed, a key its source does not have, the wrong purpose, a failed check, or a fingerprint registered to another key; a key source that fails (unreachable, a timeout, access denied) is a warning, the key opened at its first use once the source is back, with no restart. Without it no credential row is written. Not the same reference as a bootstrap channel's `key`. Read at start. |
+| `upstreams.client_key` | signer reference | none | The server's [client key](signing-keys.md#the-client-key): the key that signs every credential row's `private_key_jwt` assertion, made for the purpose `client-assertion`, never a channel key. Opened, checked, probed and registered as the client key at start: kista refuses to start on a reference not allowed, a key its source does not have, the wrong purpose, a failed check, or a fingerprint registered to another key; a key source that fails (unreachable, a timeout, access denied) is a warning, the key opened at its first use once the source is back, with no restart. Without it no credential row is written. Not the same reference as a bootstrap channel's `key`. Read at start. |
 | `upstreams.token_max_size` | size | `16KiB` | A credential row's token endpoint: an `access_token` longer than this is no token; `64B..1MiB`. |
 | `upstreams.token_max_life` | duration | `1h` | A credential row's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
-| `upstreams.bundle_keys` | list | none | Bundle keys a site accepts ([Bundle mode](upstreams.md#bundle-mode)), at most 10: each `{fingerprint: "sha256:<hex>"}`. A bundle is imported into the server's bundle-mode upstreams only when its key is pinned here; an entry names no tenants (`tenants` is refused, an unknown key). Read at start. |
-| `upstreams.bundle_sources` | list | none | Which authenticated bundle sources' releases may be public ([Importing a bundle](upstreams.md#importing-a-bundle)), at most 100: each `{prefixes: [<https URL>…], allow_public: true}`, no `tenants` (refused, an unknown key). A prefix covers a source at or below its path, on the same host and port. Without an entry, a release from an authenticated cell stays private. Read at start (by the CLI, when it runs). |
+| `upstreams.bundle_keys` | list | none | Bundle keys a site accepts ([Bundle mode](upstreams.md#bundle-mode)), at most 10: each `{fingerprint: "sha256:<hex>"}`. A bundle is imported into the server's bundle-mode upstreams only when its key is pinned here. Read at start. |
+| `upstreams.bundle_sources` | list | none | Which authenticated bundle sources' releases may be public ([Importing a bundle](upstreams.md#importing-a-bundle)), at most 100: each `{prefixes: [<https URL>…], allow_public: true}`. A prefix covers a source at or below its path, on the same host and port. Without an entry, a release from an authenticated cell stays private. Read at start (by the CLI, when it runs). |
 
 Each of the server's credentials:
 
 | Setting | Type | Meaning |
 | --- | --- | --- |
-| `name` | string | `[a-z][a-z0-9-]{0,31}`, unique. An entry names no tenants: every upstream that names it is the server's (`tenants` is refused, an unknown key). |
+| `name` | string | `[a-z][a-z0-9-]{0,31}`, unique: the name an upstream's `credential` names. |
 | `prefixes` | list of URLs | https upstream prefixes it is sent to. Required. |
 | `allow_public` | boolean | Releases it brings may be made public. Default `false`. |
 | `kind` | `token_file`, `client_credentials` | |
@@ -645,13 +645,15 @@ A grace is at most [`limits.ceilings.retention_grace`](#limitsceilings) (`2160h`
 
 ## catalogue
 
-What one source (an upstream, or a tenant itself) holds in the catalogue (spec 0033).
+What one source (an upstream, or a tenant itself) holds in the catalogue (spec 0033), and how the
+placement pass places it.
 File-only. See [The catalogue](upstreams.md#the-catalogue-and-a-channels-rules).
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `catalogue.keep_landed` | integer | `3` | Upstream sources only (spec 0053 phase 5b-1): how many versions of a name an upstream keeps in the catalogue beyond what its cells hold and the channels' delays wait for, the newest of each platform and slot; the placement pass's hourly sweep leaves older ones no release holds to the [collector](storage.md#garbage-collection). A removed upstream keeps none; an entry or a platform removed from one keeps only what a channel that would place it still waits for (its delay). Lowering it is one-way: the next sweep unlands the older versions, and raising it again does not bring them back. A tenant's own builds stay until purged. `1..1000`. |
 | `catalogue.max_bytes` | size | `100GiB` | A source's backlog: the stored bodies of its builds that no release holds, landed or not, with its entries' icons (a released build, and a purged build's tombstone, count nothing); `1GiB..1PiB`. An arrival beyond it first evicts the upstream's trimmed builds (neither landed, released nor taken back), least recently used first, then is refused (`429` `catalogue-full` for a publication, without `Retry-After`; a mirror's cell `failed`). A tenant's own source makes room by purging builds no release holds; an upstream by a lower `keep_landed`, fewer entries or platforms, or a higher `max_bytes` ([a run at a full catalogue](upstreams.md#a-run-at-a-full-catalogue)). A dry run evicts nothing. An administrator's add is not bounded. |
+| `catalogue.placement_workers` | integer | `4` | How many channels the [placement pass](upstreams.md#the-catalogue-and-a-channels-rules) looks at at once on a replica, each under its own lease: an upstream's new version reaches the channels of every tenant that follows it, so more workers shorten the time until it is in all of them. Each takes a connection or two from [`store.max_open_conns`](#store)' pool; on SQLite the writes queue one at a time whatever the number. `0` is the default; `1..256`. |
 
 It bounds a source's backlog only: nothing bounds the bytes a tenant's releases hold.
 
@@ -734,7 +736,7 @@ of that kind at all. Leave the key out, or write `unlimited`, for no limit but t
 - A count above its ceiling, or a value that is none of these, refuses to start.
 - A tenant's publisher keys have a ceiling only: a tenant holds at most
   `limits.ceilings.publisher_keys` publisher keys. Upstreams are the server's: it holds at most
-  `limits.ceilings.upstreams`.
+  `limits.ceilings.upstreams`, adds made one at a time so concurrent ones never pass it.
 - **A backstop, not a plan.** A change here changes every tenant without values of its own, across
   every replica as it restarts, and writes no event. A hosted service puts explicit values on each
   tenant instead (`POST /api/v1/tenants` takes them).
@@ -958,11 +960,12 @@ bootstrap:
   - the limits.
 
   A section's upstream is sugar for an upstream of the server's and the section's channel's follow
-  of it. One the server holds by the name is reused when it is the same: its kind, prefix, mode,
-  fetch mode, visibility, credential and own DuckDB versions are, its keys and platforms include the
-  section's, and each of the section's names is on its allowlist with the same versions and `eager`.
-  More than the section lists is the administrator's. The new ones count against
-  `limits.ceilings.upstreams` with the server's (`the server would hold N upstreams`). A
+  of it. One the server holds by the name is reused only when its spec is the section's: its kind,
+  prefix, mode, fetch mode, visibility, credential and own DuckDB versions, and exactly the section's
+  keys, platforms and allowlist (each name with the same versions and `eager`); a key, platform or
+  name more or less is a difference, refused. Every upstream the section would make counts against
+  `limits.ceilings.upstreams` with the server's when the section is planned (`the server would hold
+  N upstreams`), one whose DuckDB versions the section itself registers too. A
   `credential` naming a file entry is checked when the configuration loads (its prefixes and
   `allow_public`); another name, a credential row, when the plan reads it. When the section's channel does not follow an upstream that is the
   same (a channel that exists, or one the section makes in the same run), the follow is planned

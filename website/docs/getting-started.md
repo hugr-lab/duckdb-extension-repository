@@ -223,8 +223,9 @@ Upstream runs are done by `kista serve`: `sync` only requests a run, which the s
 6 hours by default). Without `-public` the mirrored releases are private. It fetches for every
 DuckDB version registered on the server (`ka version add`) unless given its own list
 (`-duckdb-versions`); a `dev` version only for another kista, since DuckDB publishes binaries only for
-its releases. A build that lands is placed in `prod` by its follow; another channel takes it with a
-follow or a rule of its own.
+its releases. A build that lands is placed in `prod` by its follow, by the placement pass, which
+looks as soon as the run's builds land (and every minute); another channel takes it with a follow or
+a rule of its own.
 
 ```bash
 ka upstream cells core

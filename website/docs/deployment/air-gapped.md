@@ -250,10 +250,9 @@ site without a route to the issuer receives it in the bundle, beside the extensi
   and expiry. From a gateway's upstream, those are the entry's server rows: relayed from a
   credentialed upstream such as the issuer's (spec 0053); from a gateway's signed channel, those
   the channel's tenant serves, its own while they count, else the server rows.
-- **The import** takes each licence after the files are in and the site's channels have placed
-  them, a single time however many sources carry it, into the entry of **each** bundle-mode
-  upstream of a carrying source that supplies the name (a build of it released in a channel at the
-  site) and whose live keys verify it (spec 0035), as a [server row](../licensing.md#server-rows):
+- **The import** takes each licence after the files are in the catalogue, a single time however
+  many sources carry it, into the entry of **each** bundle-mode upstream of a carrying source that
+  supplies the name (a build of it in the catalogue, not taken back) and whose live keys verify it (spec 0035), as a [server row](../licensing.md#server-rows):
   every tenant whose channel serves the entry serves it. A licence an administrator imported at the
   site is that tenant's own row: a bundle never replaces it, and it wins in its tenant while it
   counts. A bundle removes no licence: one ends at its expiry plus grace. The import prints the

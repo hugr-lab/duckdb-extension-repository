@@ -237,11 +237,11 @@ its entry and level.
 (`kista admin bundle plan -licenses`, optionally with the holder it expects), the exporting kista
 carries the licences it holds for the names whose files the bundle carries
 (`bundle export -licenses`: for each name, the licence of the entry the files come from: an
-upstream source's the server's rows, never a tenant's own import (spec 0053 phase 5b-6); a signed
-channel's, the licence its tenant serves of the source the channel serves the name from), and the import reads
-each licence once, even when several of the bundle's sources carry it, once the files are in and
-placed. It goes into **each** bundle-mode upstream of a carrying source that supplies the name and
-whose live keys verify it, as a [server row](#server-rows),
+upstream source's the server's rows, never a tenant's own import; a signed channel's, the licence
+its tenant serves of the source the channel serves the name from), and the import reads each
+licence once, even when several of the bundle's sources carry it, once the files are in the
+catalogue. It goes into **each** bundle-mode upstream of a carrying source that supplies the name (a
+build of it in the catalogue, not taken back) and whose live keys verify it, as a [server row](#server-rows),
 checked as a relayed licence is (an [older](#older-licences-are-refused) one refused `older` per
 target); an administrator's import at the site is the tenant's own row, which a bundle never
 replaces and which wins in its tenant while it counts, and a bundle revokes nothing. The import's counts (stored, replaced, unchanged, refused), of server rows, are per target, and its
