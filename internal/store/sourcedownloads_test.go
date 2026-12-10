@@ -80,9 +80,10 @@ func TestSourceDownloads(t *testing.T) {
 		read := func(q store.SourceStatsQuery) []string {
 			t.Helper()
 			q.From, q.To = "2026-10-01", "2026-10-31"
-			if q.PackageType == "-" {
+			switch q.PackageType {
+			case "-": // every type
 				q.PackageType = ""
-			} else if q.PackageType == "" {
+			case "":
 				q.PackageType = pkgtype.DuckDBExtension
 			}
 			if q.Limit == 0 {
