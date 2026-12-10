@@ -125,9 +125,10 @@ func TestSourceDownloads(t *testing.T) {
 			"||||drv||| 1000/0/0")
 		check("a source with none", store.SourceStatsQuery{Sources: []string{"upstream:none"}, Group: []string{"day"}})
 		// past MaxNamesIn sources, read in chunks: a key two chunks bring is summed (the downloads and the
-		// installers of 2026-10-21: the tenant's source is in the first chunk, the upstream's in the last)
+		// installers of 2026-10-21: the tenant's source is in the first chunk, the upstream's in the
+		// last); more sources than SQL Server's 2,100 parameters, which one query could not name
 		many := []string{up, own}
-		for i := range store.MaxNamesIn + 100 {
+		for i := range 2100 {
 			many = append(many, fmt.Sprintf("upstream:a%04d", i))
 		}
 		check("sources in chunks", store.SourceStatsQuery{Sources: many, Group: []string{"day"}},
