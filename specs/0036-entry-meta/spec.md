@@ -11,6 +11,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): an upstream's entry's metadata is a server administrator's to write (`PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`, any source; told at the server, and in a tenant source's tenant); a tenant writes its own source's only.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-1): statistics grouped by `source` name a removed upstream `upstream-id:<id>` and a deleted tenant `tenant:<name>`; installers are keyed by the release's stored source, merging with its downloads.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-2): phase 2's read across tenants returns as a server administrator's `GET /api/v1/stats/downloads?source=…`: daily rows by any of a source's forms (no distributor, no weeks, no snapshots), `tenant` a dimension, no minimum of tenants and no public tenants: a reader that shows the figures applies its own anonymity floor (Enterest's); the tenant's `stats/downloads` no longer answers a count without its source as `unknown` (no store since 0053's phase 4a holds one: such a row has no label, and the read of every source leaves it out).
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-3): an entry's metadata and icon are read on a tenant's route by its channels' administrators too (of a channel of the entry's package type), as by its administrators; the writes stay theirs.
 - **Date**: 2026-10-29
 - **Author**: vgsml, Claude
 

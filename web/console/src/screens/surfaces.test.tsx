@@ -328,11 +328,24 @@ describe('an upstream connected by a follow (spec 0053 phase 4d)', () => {
     expect(choices()).not.toContain('upstream-id:0190')
   })
 
-  it("reads the tenant's lists for a tenant administrator only", async () => {
+  // spec 0053 phase 5c-3 (P34): the sources list is a channel's administrators' too, so its choices are
+  // offered as the catalogue's + Rule… is: to a signed channel's administrators
+  it("suggests a signed channel's administrator every live source, as a tenant administrator", async () => {
     const calls = sources('signed', new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }]))
     await screen.findByLabelText('Follow a source')
-    await waitFor(() => expect(choices()).toEqual(['upstream:old']))
-    expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
+    await waitFor(() => expect(choices()).toEqual(['tenant:acme', 'tenant:beta', 'upstream:comm', 'upstream:core', 'upstream:edge', 'upstream:lazy',
+      'upstream:old']))
+    expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(true)
+  })
+
+  it("reads no list for another channel's administrator, nor a passthrough channel's upstream for a channel's", async () => {
+    for (const [kind, grant] of [['signed', { channel: 'staging' }], ['signed', { channel: 'prod', extension: 'geo' }], ['passthrough', { channel: 'prod' }]] as const) {
+      const calls = sources(kind, new Perms(false, [{ principal: 'p', verbs: ['admin'], ...grant }]))
+      await screen.findByLabelText('Follow a source')
+      await waitFor(() => expect(choices()).toEqual(['upstream:old'])) // the rules' sources, read with the list
+      expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
+      cleanup()
+    }
   })
 })
 

@@ -68,7 +68,9 @@ export function tenantSections(perms: Perms, base: string, waiting = 0): NavItem
   const tabs: NavItem[] = []
   // spec 0015 phases 2a, 2b: a group's administrators read their groups; the rest is a tenant administrator's
   if (perms.tenantAdmin) {
-    tabs.push({ to: `${base}/catalogue`, label: 'Catalogue', icon: Library }) // spec 0033: the tenant's administrators read it
+    // spec 0033: the tenant's administrators' home; a channel's administrators read the catalogue too
+    // (spec 0053 phase 5c-3, P34: their channels' rules), their home staying Channels (spec 0041)
+    tabs.push({ to: `${base}/catalogue`, label: 'Catalogue', icon: Library })
     tabs.push({ to: `${base}/decisions`, label: 'Needs a decision', icon: Inbox, badge: waiting })
   }
   if (admin) tabs.push({ to: `${base}/channels`, label: 'Channels', icon: Package })

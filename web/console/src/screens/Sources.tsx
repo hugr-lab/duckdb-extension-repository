@@ -88,8 +88,9 @@ export function followBody(mode: string) {
   return mode ? { body: { mode } } : {}
 }
 
-/** The sources a tenant administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
- * channel, a channel follows it; phase 5b-5: the live sources it reads, GET …/catalogue/sources): the
+/** The sources a channel's administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
+ * channel, a channel follows it; phase 5b-5: the live sources it reads, GET …/catalogue/sources, which
+ * phase 5c-3 opens to a channel's administrators; a passthrough channel's, a tenant administrator's): the
  * tenants listed, as tenant:<name> (its own: its keys' publications and its administrators' builds;
  * another's own), and every live upstream, as upstream:<name> (phase 5b-6: the server's); a
  * passthrough channel's, the upstreams it may follow. A source not listed (another tenant's with no
@@ -301,8 +302,11 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const home = useHome()
   const path = `${api}/channels/${seg(channel)}/follows`
   const own = ownSource(tenant)
-  // every source suggested, read for a tenant administrator only (they read the catalogue)
-  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, perms.tenantAdmin])
+  // every source suggested, from the sources list, which the catalogue's readers read: gated as the
+  // catalogue's + Rule… is, a signed channel's administrators (spec 0053 phase 5c-3, P34); a passthrough
+  // channel's upstream is a tenant administrator's choice (the API refuses anyone else's)
+  const suggests = fixed ? perms.tenantAdmin : perms.channelAdmin(channel)
+  const offered = useLoad(() => (suggests ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, suggests])
   const choices = [...new Set([...known, ...(offered.data ?? [])])].sort()
   const [source, setSource] = useState('')
   const [mode, setMode] = useState('')

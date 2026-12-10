@@ -250,6 +250,23 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   - The API's routes, a token's canonical audience (`<public_url>/<tenant>`), the console's paths and
     the events keep the tenant's name.
 
+### The catalogue for a channel's administrators (spec 0053, phase 5c-3)
+
+No migration: the schema stays at 76. No route is added or removed.
+
+- **A channel's administrators read the catalogue** ([The catalogue](../catalogue.md)): `GET
+  /api/v1/tenants/{t}/catalogue`, `…/catalogue/sources`, `…/catalogue/{source}/extensions/{ext}`
+  and that entry's `GET …/meta` and `…/icon` answer a principal holding `admin` on one of the
+  tenant's channels (they were `404`): every entry, source and build, with the rules (`rules`) and
+  placements (`placed`) of the channels it administers only, and a package type's catalogue only
+  while it administers a channel of that type (the sources list has no type). A tenant
+  administrator's answers do not change. An extension's administrator and a holder of `install`
+  alone stay at `404`; writing an entry's metadata, a purge, a take-back and an upload by hand stay
+  the tenant's administrators'.
+- **The console**: a signed channel's **Follow a source** suggestions (the sources list) are offered
+  to the channel's administrators (they were a tenant administrator's); a channel's
+  administrator's home stays **Channels**.
+
 ### The server's reads: downloads by source, the channels taking an upstream (spec 0053, phase 5c-2)
 
 No migration: the schema stays at 76. Two routes are added, a server administrator's; the

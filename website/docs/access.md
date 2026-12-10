@@ -326,6 +326,12 @@ gets `404`. See [HTTP API](api.md).
   decisions
   (`GET …/channels/{c}/decisions`). The decision queue and writing decisions are the tenant's
   administrators'.
+- A channel's administrator reads the [catalogue](catalogue.md) as the tenant's administrators do:
+  every entry, source and build, an entry's metadata and icon and the
+  [sources list](catalogue.md#the-sources-a-tenant-reads), with the rules and placements of the
+  channels it administers only, and of a package type only while it administers a channel of that
+  type (the sources list has no type). It writes none of it. An extension's administrator, in a
+  channel or in every channel, and a holder of `install` alone get `404` on each of those reads.
 - `created_by`, and an event's `actor`, take these forms for a tenant's readers:
   `principal:<tenant>/<issuer id>|<sub>` (the token's bare `sub`; `client:<id>` for a token without
   a `sub`; `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:`; the issuer

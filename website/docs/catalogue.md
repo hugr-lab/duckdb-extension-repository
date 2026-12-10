@@ -15,6 +15,14 @@ and another tenant's are four entries side by side. A channel serves each name f
 **takes** that source's versions from the catalogue by its administrators' rules. The catalogue
 itself is never served to DuckDB.
 
+In a tenant the catalogue is read by its administrators and by its channels' administrators: every
+entry, source and build, an entry's metadata and icon, and the
+[sources list](#the-sources-a-tenant-reads), with the rules and placements of the channels the
+reader administers (a tenant administrator's: every channel's). A channel's administrator reads the
+catalogue of its channels' package type, and writes nothing of it: an entry's metadata, a purge, a
+take-back and an upload by hand are the tenant's administrators'. An extension's administrator and
+a holder of `install` alone read none of it (`404`).
+
 This page walks through what a tenant's administrators do with it. The reference is in
 [The catalogue and a channel's rules](upstreams.md#the-catalogue-and-a-channels-rules),
 [Holds](upstreams.md#holds), [Take-backs](upstreams.md#take-backs) and
@@ -165,20 +173,21 @@ are read again; the releases they took stay, and so do the licences of them
 
 ### The sources a tenant reads
 
-`GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators;
-`kista admin catalogue sources <tenant>`) lists, by kind and name, the sources with at least one
-build in the catalogue (removed ones too), the tenant's own source, marked `"own": true`, and every
-live upstream, the server's (none is a tenant's own). Each has its `source` by the form that reaches
-it, the label every answer and event gives it ([a source's forms](api.md#a-sources-forms)): a live
-upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's source `tenant:<name>`, a
-deleted tenant's too; then `kind`, `name`,
-`removed`, and a live upstream's `upstream`
-(`kind`, `mode`, a mirror's `fetch`, `visibility`: what a follow and a passthrough channel depend
-on), never its prefix, credential, keys, platforms, entries or cells. A source it does not list
-(another tenant with no build yet) is still followed or ruled by typing its name. The console's
-**Follow a source** suggestions (the live tenants and every live upstream) and a new passthrough
-channel's upstream choice (the upstreams that fit) read it, and the console shows a removed source
-as "`<name>` (removed)" (an entry of it has a page, as any entry has).
+`GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators
+and its channels' administrators, of any package type; `kista admin catalogue sources <tenant>`)
+lists, by kind and name, the sources with at least one build in the catalogue (removed ones too),
+the tenant's own source, marked `"own": true`, and every live upstream, the server's (none is a
+tenant's own). Each has its `source` by the form that reaches it, the label every answer and event
+gives it ([a source's forms](api.md#a-sources-forms)): a live upstream `upstream:<name>`, a removed
+one `upstream-id:<id>`, a tenant's source `tenant:<name>`, a deleted tenant's too; then `kind`,
+`name`, `removed`, and a live upstream's `upstream` (`kind`, `mode`, a mirror's `fetch`,
+`visibility`: what a follow and a passthrough channel depend on), never its prefix, credential,
+keys, platforms, entries or cells. A source it does not list (another tenant with no build yet) is
+still followed or ruled by typing its name. The console's **Follow a source** suggestions (the live
+tenants and every live upstream, to a signed channel's administrators; the upstreams that fit, to a
+passthrough channel's, a tenant administrator's choice) and a new passthrough channel's upstream
+choice read it, and the console shows a removed source as "`<name>` (removed)" (an entry of it has a
+page, as any entry has).
 
 ### Choose versions by hand
 
@@ -405,7 +414,8 @@ The lengths and the icon's bounds below are the defaults of the
 
 ## In the console
 
-- **Catalogue** (tenant administrators: their home, spec 0041) is a matrix: every name of the
+- **Catalogue** (tenant administrators: their home, spec 0041; a channel's administrator's home
+  stays **Channels**, and it reads the catalogue over the API) is a matrix: every name of the
   sources the tenant has to do with, its own source and those its channels rule or
   follow (spec 0053 phase 5b-5; the [queue](#know-what-waits)'s "In no channel" covers those only),
   with its icon, summary and versions (each taken back one marked), against the tenant's signed channels, each cell the channel's rule, what waits under it, a failed placement, another
@@ -431,7 +441,8 @@ The lengths and the icon's bounds below are the defaults of the
   removes the rule. Beside it are the channel's **hold** and its **Follows**, each with its mode,
   followed and unfollowed there (an upstream too: a channel follows an upstream from here); **Follow
   a source** suggests the live tenants and the live upstreams of the
-  [sources list](#the-sources-a-tenant-reads) (another tenant not listed yet is followed by typing
-  `tenant:<name>`).
+  [sources list](#the-sources-a-tenant-reads) to the channel's administrators, and a passthrough
+  channel's upstreams to the tenant's administrators (another tenant not listed yet is followed by
+  typing `tenant:<name>`).
 
 See [Administration console](console.md#screens).

@@ -15,7 +15,8 @@ export interface CatalogueSource {
   upstream?: { kind: string; mode: string; fetch?: 'eager' | 'lazy'; visibility: string }
 }
 
-/** The sources the tenant reads (the catalogue's readers: its administrators). */
+/** The sources the tenant reads (the catalogue's readers: its administrators, and its channels'
+ * administrators, spec 0053 phase 5c-3). */
 export async function catalogueSources(client: Client, api: string): Promise<CatalogueSource[]> {
   return client.get<{ sources: CatalogueSource[] }>(`${api}/catalogue/sources`).then((r) => r.data.sources)
 }
@@ -28,8 +29,8 @@ export function ownSources(srcs: CatalogueSource[]): string[] {
 
 /** The tenant's own sources as the console knows them (the home's reads carry them: lib/home):
  * their labels; undefined while they are read, or when their read failed (the home shows the
- * failure), the actions they gate (edit, purge) hidden; null for a caller who reads no list (no
- * tenant administrator: the API decides). */
+ * failure), the actions they gate (edit, purge) hidden; null for a caller whose pages read no list (no
+ * tenant administrator: the home's reads are theirs; the API decides). */
 export type Owns = string[] | null | undefined
 
 /** Whether a source, as answers name it, is a removed one (spec 0053 phase 5c-1: every answer names a
