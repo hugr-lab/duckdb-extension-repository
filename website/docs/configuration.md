@@ -369,6 +369,8 @@ bootstrap.
 | `serve.shutdown_timeout` | duration | `30s` | Then downloads still running are aborted. It also bounds the wait for the background runners after it; the event writer and the download counter then get 11 seconds of their own ([kista serve](administration/commands.md#kista-serve)). |
 | `serve.api_rate` | number | `20` | Requests per second per client on `/api/`. Set together with `api_burst`. |
 | `serve.api_burst` | integer | `40` | Burst for `api_rate`. |
+| `serve.multi_tenant` | boolean | `false` | A server of several tenants, addressed `<public_url>/<tenant>/<channel>` alone ([below](#the-servers-flavour)). |
+| `serve.default_tenant` | name | `main` | A single-tenant server's one tenant. Refused with `multi_tenant: true`. |
 
 Each listener:
 
@@ -402,6 +404,63 @@ serve:
     - { addr: ":8443", scheme: https, behind_proxy: true }
     - { addr: ":8081", scheme: health }
 ```
+
+### The server's flavour
+
+A server that is told nothing is **single-tenant**: it has one tenant, `main`
+(`serve.default_tenant` names another), and serves that tenant's channels at two addresses
+([spec 0051](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0051-single-tenant/spec.md)):
+
+```text
+https://<host>/<channel>             the short form: the tenant's channels
+https://<host>/<tenant>/<channel>    the long form, on every server
+```
+
+A **multi-tenant** server says so, and has the long form only:
+
+```yaml title="kista.yaml"
+serve:
+  multi_tenant: true
+```
+
+| `multi_tenant` | `default_tenant` | The server |
+| --- | --- | --- |
+| absent or `false` | absent | single-tenant; its tenant is `main` |
+| absent or `false` | a name | single-tenant; its tenant is that name |
+| `true` | absent | multi-tenant |
+| `true` | a name | refused |
+
+Both are file-only. On a single-tenant server:
+
+- **A first segment that is a tenant's name is the long form**; any other first segment is a
+  channel of the tenant. A tenant's name is any tenant row's, a deleted tenant's included: such a
+  path of a deleted tenant answers `404`. Both forms are one request to kista: the same answer, the
+  same bytes and `ETag`, the same access rules. The tenant stays in every other place: the API's
+  `/api/v1/tenants/<tenant>/…`, a token's canonical audience (`<public_url>/<tenant>`), the
+  console's paths and the events.
+- **A fresh store gets the tenant.** When the store holds no tenant at all and the
+  [bootstrap](#bootstrap) section is not the tenant's, `kista admin migrate` and the start of
+  `kista serve` make it, as `tenant create` would, with the event `tenant.create` by
+  `system:bootstrap`. When that fails, `serve` logs the command to run (`kista admin tenant create
+  <tenant>`) and starts; the tenant's channels answer `404` until it is there.
+- **One tenant.** `tenant create` (and `POST /api/v1/tenants`) refuses any other name, and `tenant
+  delete` refuses the tenant while it is the default (`409`). This lives in each process's
+  configuration: a `kista admin` run with a multi-tenant file can make another tenant, and the next
+  start of `serve` is refused.
+- **No channel is made with a tenant's name** (a deleted tenant's included): `/main/…` would be the
+  long form.
+- **`kista serve` refuses to start**, naming the tenants and the settings, when another tenant is
+  active or suspended (set `multi_tenant: true`, or `default_tenant` to the one tenant there is);
+  when the tenant is being deleted or was deleted; or when another tenant holds the host's short
+  prefixes. A tenant being deleted or deleted does not block: delete the others, and the server
+  starts once they are being deleted. `kista admin` always runs: it is the tool that fixes a store.
+- **The short prefixes are one tenant's for good.** At its first single-tenant start a server marks
+  the tenant's row; a later single-tenant start under another tenant is refused, as a deleted
+  tenant's name is never reused.
+
+`GET /api/v1/console` names a single-tenant server's tenant as `default_tenant`. Switching flavours
+later, and what it costs, is in
+[Tenants and channels](administration/tenants-and-channels.md#one-tenant-or-several).
 
 ## egress
 
@@ -886,16 +945,26 @@ What a first start creates, so an install made from a template (the Azure recipe
 application) starts with its tenant. File-only. It is applied **once**: afterwards the API and the
 console own what it made, and it never undoes an administrator's change.
 
+**Whose section it is** ([spec 0051](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0051-single-tenant/spec.md)):
+
+- On a single-tenant server ([the server's flavour](#the-servers-flavour)) a section that names
+  `channels`, an `issuer`, `grants` or the tenant's fields is the server's tenant's.
+  `tenant.name` may be left out; given, it must be that tenant, or the configuration is refused.
+  The section is the same, and has the same digest, either way.
+- A section without them (`versions` alone) is the server's, on either flavour: applied, recorded
+  without a tenant, and told at the server (the subject `server`).
+- On a multi-tenant server a section that names a tenant's parts needs `tenant.name`.
+
 ```yaml
 bootstrap:
   versions:                              # server-wide, as version add
     - version: v1.4.1
       kind: release
       c_apis: [v1.2.0]
-  tenant:
-    name: acme
-    display_name: Acme
-    audiences: [api://kista-acme]        # as tenant audience add
+  tenant:                                # the server's tenant on a single-tenant server: its name may be left out
+    name: main
+    display_name: Main
+    audiences: [api://kista-main]        # as tenant audience add
     limits: { channels: 20 }             # optional, its own limit (spec 0038)
   channels:
     - name: prod
@@ -909,7 +978,7 @@ bootstrap:
     roles_claim: roles
     client_claim: azp
     max_lifetime: 12h                    # also jwks_uri, algorithms, groups_claim
-    console: { client_id: <id>, audience: api://kista-acme }   # optional, as issuer console; also scopes, audience_parameter
+    console: { client_id: <id>, audience: api://kista-main }   # optional, as issuer console; also scopes, audience_parameter
   grants:                                # principals of that issuer, as grant add
     - { principal: "role:entra|kista-admin", verbs: [admin] }  # optional channel, extension, package_type
   upstreams:                             # optional, as upstream add (spec 0024): the server's
@@ -948,7 +1017,11 @@ bootstrap:
   - another C API for a major a version already has;
   - a suspended or deleted tenant;
   - an upstream of the name the server holds whose spec differs (`its <field> differs: an upstream
-    of the name exists on the server`).
+    of the name exists on the server`);
+  - a tenant or a channel to make whose name a later route at the server's root may take
+    (`livez`, `v2`, `auth`, `oauth`, `login`, `assets`), and on a single-tenant server a channel to
+    make that is named as a tenant (the section's own, or a deleted one's). A channel that exists
+    is not checked again.
 
   A version's C APIs the server does not have yet are added (`add`).
 
@@ -1005,7 +1078,7 @@ bootstrap:
   in by the defaults and is left out of a grant's identity when it is that default, so a section
   applied before keeps its digest.
 - **Validation at load:**
-  - a tenant is required;
+  - a tenant's name where the section is a tenant's (above);
   - names, kinds, verbs, versions, C APIs and signer references are checked;
   - nothing is listed twice: a version, an audience, a channel or its version, a grant, a signer
     reference, an upstream, or a name within an upstream (spec 0053 phase 4d: two upstreams of one

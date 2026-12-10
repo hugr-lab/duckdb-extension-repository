@@ -14,6 +14,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-2): documents are the catalogue's: the reaper keeps the documents of the deleted tenant's own source's builds (they go with the last build of their body) and deletes its rows of `tenant_documents` (its visibility of other sources' documents).
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): `tenant_credentials` and `client_keys` are dropped (migration 0073): the reaper deletes neither, the credential rows are the server's, and a deletion record lists the tenant's channel keys only.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5b-6): deleting a tenant marks its own source removed, nothing else: the upstreams, their relays, the bundles' uploads and imports and an upstream's entry's metadata are the server's, so the reaper's upstream, bundle and upstream-metadata steps go (`GlobalTables`); the deletion record's run leases are its channels' re-signers'.
+- **Changed by** [0051](../0051-single-tenant/spec.md) (2026-12-10, PR 2): a single-tenant server's tenant is not deleted while it is the default; a tombstone's name read as a first segment is the long form of a tenant that is gone (`404`); the short-prefix mark keeps a host's short prefixes with one tenant for the life of the store.
 - **Date**: 2026-10-12
 - **Author**: vgsml, Claude
 

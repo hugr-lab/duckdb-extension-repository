@@ -20,12 +20,18 @@ INSTALL tresor FROM corp;
 LOAD tresor FROM corp;
 ```
 
-The prefix is `<public_url>/<tenant>/<channel>`. Without `USING PUBLIC KEY`, DuckDB reads the keys
-from the channel's `.well-known` file, which needs httpfs (see [Keys](#keys)).
+The prefix is `<public_url>/<tenant>/<channel>`; on a single-tenant server (the default) its
+tenant's channels are also at `<public_url>/<channel>`, here `https://extensions.example.com/prod`
+([The server's flavour](configuration.md#the-servers-flavour)). Without `USING PUBLIC KEY`, DuckDB
+reads the keys from the channel's `.well-known` file, which needs httpfs (see [Keys](#keys)).
 
 ## URL layout
 
-Every channel answers these paths under its prefix:
+Every channel answers these paths under its prefix, `/<tenant>/<channel>` or, on a single-tenant
+server, also `/<channel>` for its tenant's channels. Both prefixes give the same answers, byte for
+byte. They are two strings wherever a client compares prefixes: a DuckDB secret's `SCOPE`
+`'https://host/main/'` does not match `https://host/prod/…`, so scope a secret to the prefix the
+client registered, or to `'https://host/'` on a single-tenant server.
 
 | Path | What |
 | --- | --- |

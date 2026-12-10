@@ -5,6 +5,7 @@
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `version add` takes a kind and C APIs only.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the attestation keys go (migration 0063 drops `attestation_keys`); their fingerprints stay registered in `key_fingerprints`, so such a key never becomes a channel or client key.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 4a): a migration may carry a Go check made in its transaction before its statements (`prechecks` in `internal/store/migrate.go`); migration 0064, the first that changes meaning, refuses a store holding any upstream, publisher or build ("start from a fresh store") and applies nothing.
+- **Changed by** [0051](../0051-single-tenant/spec.md) (2026-12-10, PR 2): `serve.multi_tenant` and `serve.default_tenant`; a server told nothing is single-tenant (one tenant, `main`): no other tenant is made and it is not deleted while it is the default, and no channel is made with a tenant row's name; `livez`, `v2`, `auth`, `oauth`, `login` and `assets` are refused for a new tenant or channel (a creation rule, `store.ValidNewName`; `ValidName` unchanged); migration 0076 adds `tenants.short_prefix_at` (additive).
 - **Date**: 2026-10-07
 - **Author**: vgsml, Claude
 

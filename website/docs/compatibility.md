@@ -115,17 +115,25 @@ half read: the command runs where its operator chose the release.
 | Config file | add a key whose default keeps behaviour | rename or remove a key; accept an unknown one |
 | Database schema | add migrations; raise `min_reader`, named in the [upgrade notes](administration/upgrading.md) | edit an applied migration |
 | Console mount contract | add optional options and exports | change `contract` |
+| Serving URL layout: `<host>/<tenant>/<channel>/…` on every server. On a single-tenant server a first segment that is a tenant's name is the long form, and any other first segment is a channel of the default tenant | add a route under a prefix, in both forms at once; add a top-level route under `/-/` or at a reserved word; admit more tenants on a single-tenant server; lift a reservation | change what an answered path means; give a short prefix to another tenant; stop answering the long form; reserve a name that was valid |
+| The flavour ([spec 0051](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0051-single-tenant/spec.md)) | give `multi_tenant: true` with `default_tenant` a meaning | change the default: a configuration that says nothing is single-tenant, and its tenant is `main` |
 
 - **A client of the API ignores unknown response members.** The server refuses unknown request
   members on its management routes, so a newer client fails loudly instead of dropping what was
   asked.
 - **The config file stays strict.** A misspelt security key must not start a server without it.
   There is no version field: there is nothing to switch on.
+- **The reserved first segments** are `api`, `ui`, `healthz`, `readyz` (routes), `admin`,
+  `metrics`, `static` (reserved, unused), and, for a tenant or a channel made from `v0.2.0` on,
+  `livez`, `v2`, `auth`, `oauth`, `login` and `assets`. `-` and `.well-known` are no names. A later
+  top-level route is at a reserved word, under `/-/…` or under `/.well-known/`, never at a name a
+  channel or a tenant may have.
 - **Rule 2 is a promise, not a check.** A producer that narrowed by an added member in major 1
   would be over-applied by an older reader, and no reader can detect it.
 - Each row is held by a test: the wire fixtures (`testdata/wire/1/`: what `v0.2.0`'s own producers
   wrote on the dash routes, the index and a bundle, which every later release reads and must still
   write every member of, but for a plan's and a manifest's `feeds`, removed by spec 0053), the strict config loader,
-  `min_reader`, the console's `contract` constant.
+  `min_reader`, the console's `contract` constant, the route table run through both forms of a
+  prefix, and the flavour's default (`internal/config`'s `TestServeFlavour`).
 
 The trial tags `v0.1.0` to `v0.1.4` are outside these rules.
