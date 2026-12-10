@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -33,7 +34,10 @@ func (a *adminCmd) documents(ctx context.Context, sub string, args []string) err
 		if err != nil {
 			return err
 		}
-		var prev store.TenantDocumentsAfter
+		// the keyset is the stored row's (type, source, name)
+		key := func(r attachment.Visibility) store.TenantDocumentsAfter {
+			return store.TenantDocumentsAfter{PackageType: r.PackageType, Source: r.Source, Name: r.Name}
+		}
 		a.table("SOURCE\tNAME\tTYPE\tSET BY\tSET AT", func(w io.Writer) {
 			for {
 				for _, r := range rows {
@@ -42,15 +46,13 @@ func (a *adminCmd) documents(ctx context.Context, sub string, args []string) err
 				if len(rows) < page {
 					return
 				}
-				// the keyset is the stored row's (type, source, name)
-				l := rows[len(rows)-1]
-				after := store.TenantDocumentsAfter{PackageType: l.PackageType, Source: l.Source, Name: l.Name}
-				if after == prev {
-					err = errNoProgress
+				after := key(rows[len(rows)-1])
+				if rows, err = att.TenantDocuments(ctx, a.actor, pos[0], after, page); err != nil {
 					return
 				}
-				prev = after
-				if rows, err = att.TenantDocuments(ctx, a.actor, pos[0], after, page); err != nil {
+				// a page that ends where the cursor stood does not advance: none of it is printed
+				if len(rows) > 0 && key(rows[len(rows)-1]) == after {
+					err = errNoProgress
 					return
 				}
 			}

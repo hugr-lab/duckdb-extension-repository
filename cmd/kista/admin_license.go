@@ -31,7 +31,10 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 	if err != nil {
 		return err
 	}
-	if *source != "" { // spec 0053 phase 5c-4: a malformed source is a usage error
+	if *source != "" { // spec 0053 phase 5c-4: a malformed source is a usage error, and verify takes none
+		if sub == "verify" {
+			return errUsage
+		}
 		if err := sourceArg(*source); err != nil {
 			return err
 		}

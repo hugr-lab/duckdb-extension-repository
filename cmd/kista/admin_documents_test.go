@@ -283,6 +283,15 @@ func TestSourceArguments(t *testing.T) {
 	if got := d.runErr(2, "attachment", "feedable", "acme", "geo"); strings.Contains(got, "is no source") {
 		t.Errorf("an unknown attachment command: %q", got)
 	}
+	// -source, well formed, where a subcommand takes none: a flag another subcommand takes
+	for _, args := range [][]string{{"catalogue", "add", "acme", d.sbom, "-name", "geo", "-source", "tenant:acme"},
+		{"catalogue", "show", "acme", "tenant:acme", "geo", "-source", "tenant:acme"},
+		{"catalogue", "meta", "tenant:acme", "geo", "-source", "tenant:acme"},
+		{"catalogue", "lift", "tenant:acme", "geo", "1.0", "-source", "tenant:acme"},
+		{"catalogue", "purge", "b", "-source", "tenant:acme"}, {"catalogue", "sources", "acme", "-source", "tenant:acme"},
+		{"license", "verify", d.sbom, "-key", d.sbom, "-source", "tenant:acme"}} {
+		d.run(2, args...)
+	}
 }
 
 // Spec 0053 phase 5c-4: a tenant's visibility rows (documents list, set and clear), as their routes:

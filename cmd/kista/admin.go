@@ -374,9 +374,10 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 
 var errUsage = errors.New("usage")
 
-// errNoProgress ends a paged list whose next page would start where the previous one did (spec 0053
-// phase 5c-4, the coordinator's review): the table printed so far stands, and the command exits 1.
-var errNoProgress = errors.New("the list does not advance: a page ended where the previous one did")
+// errNoProgress ends a paged list whose later page ends where its cursor stood (spec 0053 phase 5c-4,
+// the coordinator's reviews): that page is not printed, the table printed so far stands, and the
+// command exits 1.
+var errNoProgress = errors.New("the list does not advance: a page ended where its cursor stood")
 
 type adminCmd struct {
 	in    io.Reader
@@ -1875,26 +1876,24 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if err != nil {
 			return err
 		}
+		key := func(c store.UpstreamCell) [3]string { return [3]string{c.DuckDBVersion, c.Platform, c.Name} }
 		a.table("DUCKDB\tPLATFORM\tNAME\tOUTCOME\tFETCHED\tDETAIL", func(w io.Writer) {
-			for first := true; ; first = false {
-				if !first {
-					if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500); err != nil {
-						return
-					}
-				}
+			for {
 				for _, c := range cs {
 					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", c.DuckDBVersion, c.Platform, c.Name, c.Outcome, ts(c.FetchedAt), c.Detail)
 				}
 				if len(cs) < 500 {
 					return
 				}
-				l := cs[len(cs)-1]
-				next := [3]string{l.DuckDBVersion, l.Platform, l.Name}
-				if next == after {
+				after = key(cs[len(cs)-1])
+				if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500); err != nil {
+					return
+				}
+				// a page that ends where the cursor stood does not advance: none of it is printed
+				if len(cs) > 0 && key(cs[len(cs)-1]) == after {
 					err = errNoProgress
 					return
 				}
-				after = next
 			}
 		})
 		return err
@@ -1906,7 +1905,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 		if err != nil {
 			return err
 		}
-		prev := ""
 		a.table("TENANT\tCHANNEL\tFOLLOW\tRULES\tRELEASES", func(w io.Writer) {
 			for {
 				for _, ch := range chs {
@@ -1915,13 +1913,13 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				if len(chs) < page {
 					return
 				}
-				next := chs[len(chs)-1].ChannelID
-				if next == prev {
-					err = errNoProgress
+				cursor := chs[len(chs)-1].ChannelID
+				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], cursor, page); err != nil {
 					return
 				}
-				prev = next
-				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], next, page); err != nil {
+				// a page that ends where the cursor stood does not advance: none of it is printed
+				if len(chs) > 0 && chs[len(chs)-1].ChannelID == cursor {
+					err = errNoProgress
 					return
 				}
 			}
@@ -2611,6 +2609,7 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		return fmt.Errorf("%w: catalogue purge <build-id> takes no -type: the id names the build, whatever its type", errUsage)
 	}
 	if *reason != "" && sub != "take-back" || *dropReleases && sub != "purge" ||
+		*source != "" && sub != "list" && sub != "take-backs" || // -source is the lists' (spec 0053 phase 5c-4)
 		(sub == "take-back" || sub == "lift" || sub == "purge") && (*source != "" || *name != "" || *private) ||
 		sub == "take-backs" && *private ||
 		metaFlags && sub != "meta" || sub == "meta" && (*source != "" || *name != "" || *private || *reason != "") ||
