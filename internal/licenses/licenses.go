@@ -533,6 +533,23 @@ func recheck(ctx context.Context, tx *store.Tx, entry, label string) error {
 	return nil
 }
 
+// importable is recheck for an import: a deleted tenant's entry takes one where the importing tenant
+// still releases a build of it, as its keys count there (spec 0053 phase 5b-5, the coordinator's
+// review: its versions stay in the channels that took them, so a licence of one is renewed); a removed
+// entry otherwise is refused, "is removed".
+func importable(ctx context.Context, tx *store.Tx, tenantID, packageType, name, entry, label string) error {
+	ok, _, err := tx.LicenseEntrySource(ctx, entry)
+	if err != nil || ok {
+		return err
+	}
+	if strings.HasPrefix(entry, store.SourceTenantPrefix) {
+		if ok, err = tx.ReleasesEntry(ctx, tenantID, packageType, entry, name); err != nil || ok {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, label)
+}
+
 // older refuses (rule older) a licence l when its entry holds a later one, by iat, of the same
 // package from the same issuer for the same holder, that still counts (spec 0037; spec 0053: a
 // licence with an earlier issue time never replaces a later one in the same entry). It counts until
@@ -580,9 +597,13 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	if !s.Enabled {
 		return View{}, ErrOff
 	}
-	src, _, err := s.entry(ctx, source, false)
+	// a deleted tenant's entry too, where the tenant releases its build (checked under the lock below)
+	src, live, err := s.entry(ctx, source, true)
 	if err != nil {
 		return View{}, err
+	}
+	if !live && !strings.HasPrefix(src, store.SourceTenantPrefix) {
+		return View{}, fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, source)
 	}
 	// spec 0053 phase 5b-5 (the coordinator's review; the interim until 5b-6): no entry of another
 	// tenant's upstream, which no channel of the tenant takes
@@ -603,7 +624,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	l := record(tok, t.ID, packageType, token, a.String())
 	l.Entry = src
 	err = s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
-		if err := recheck(ctx, tx, src, source); err != nil {
+		if err := importable(ctx, tx, t.ID, l.PackageType, l.Name, src, source); err != nil {
 			return err
 		}
 		// the entry's live keys: those its source recorded on its own live builds anywhere in the

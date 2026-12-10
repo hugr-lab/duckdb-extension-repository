@@ -2402,9 +2402,10 @@ and works after it, in the interim written with it. No new test waits out a real
          (`dropFollows`, after its sources are marked, as an upstream's removal does); its licence
          keys keep counting wherever a reading tenant still releases its build (`sourceCounts`: a
          tenant's key rows count whatever its state, a removed upstream's for nothing; the snapshot's
-         `BuildKids` too), so a paid extension keeps working there; a licence imported before is served,
-         and a new import into the entry is `400` (its source is removed: a renewal stops with the
-         deletion) *(drafting: `entry` unchanged; for the owner if renewals must go on)*.
+         `BuildKids` too), so a paid extension keeps working there; a licence import into its entry is
+         taken where the importing tenant still releases a build of it (`ReleasesEntry`, the
+         condition its keys count under: a renewal), and is `400` "is removed" elsewhere
+         *(coordinator, review)*.
        - A take-back's and a lift's events told in the source's tenant count its own channels
          holding the version (`channels`); the server's copy keeps the total *(coordinator, review)*.
        - An entry's metadata or icon write marks the name in every signed channel of the type, of any
@@ -2451,6 +2452,8 @@ and works after it, in the interim written with it. No new test waits out a real
          URL: stripped to `placed` and `placed_by` for another tenant in the list, a release, a
          placement's answer and an index row, all of it for the own tenant, `placed_by` masked as
          `created_by`), `TestLicenseRoutes` (another tenant's upstream entry `400`),
+         `TestLicenseDeletedTenantEntry` (a deleted tenant's entry: imported where the tenant releases
+         its build, `400` "is removed" elsewhere),
          `TestPullThroughOffers` (another tenant's name `409` with the text, the tenant's own too, an
          id-shaped name `400`), `TestPurgeRoutes`; the bootstrap's `TestBootstrapUpstreamNameTaken`;
          the CLI's `catalogue sources`; the console's `home.test.tsx` (`homeSources` and the read),

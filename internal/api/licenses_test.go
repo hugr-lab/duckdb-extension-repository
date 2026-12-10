@@ -294,3 +294,63 @@ func TestLicenseRoutes(t *testing.T) {
 }
 
 func versionTag(v int64) string { return `"v` + strconv.FormatInt(v, 10) + `"` }
+
+// Spec 0053 phase 5b-5 (the coordinator's review): a deleted tenant's versions stay in the channels
+// that took them, and its keys count there, so a licence of its entry is imported where the importing
+// tenant still releases its build (a renewal); elsewhere the entry is removed (400).
+func TestLicenseDeletedTenantEntry(t *testing.T) {
+	m := newMgmt(t)
+	pemKey, err := extfile.MarshalPublicKeyPEM(&m.licKey.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := m.env.ten.CreateTenant(ctx, admin, "gone", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.env.ten.CreateChannel(ctx, admin, "other", "prod", store.ChannelSigned, ""); err != nil {
+		t.Fatal(err)
+	}
+	// gone's build of geo, its key recorded, released in other's prod under its rule
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		b := store.Build{Source: store.TenantSource(gone.ID), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64",
+			ABI: store.ABICPP, DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("8", 64), Origin: "admin", CreatedBy: "os:1:t", Checked: true}
+		if err := tx.FindOrInsertBuild(ctx, gone.ID, &b); err != nil {
+			return err
+		}
+		if _, err := tx.RecordLicenseKeys(ctx, b.ID, store.KeySourceTenant, gone.ID, []store.LicenseKey{{Kid: vectors.Kid(&m.licKey.PublicKey), PEM: pemKey}}); err != nil {
+			return err
+		}
+		prod, err := tx.GetChannel(ctx, "other", "prod")
+		if err != nil {
+			return err
+		}
+		r := store.Release{TenantID: prod.TenantID, ChannelID: prod.ID, BuildID: b.ID, Name: b.Name, Source: b.Source, PackageVersion: b.PackageVersion,
+			Platform: b.Platform, Slot: b.Slot(), State: store.ReleaseActive, Visibility: store.Public, Origin: store.OriginPlacement}
+		if err := tx.InsertRelease(ctx, &r, "os:1:t"); err != nil {
+			return err
+		}
+		if _, err := tx.SetChannelRule(ctx, prod.ID, b.Name, b.Source, store.RuleManual, "os:1:t"); err != nil {
+			return err
+		}
+		cur, err := tx.GetTenantForUpdate(ctx, "gone")
+		if err != nil {
+			return err
+		}
+		return tx.SetTenantState(ctx, &cur, store.TenantSuspended)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.env.ten.Delete(ctx, admin, "gone", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	// other releases it: its import (a renewal) is taken; acme releases nothing of it: removed
+	if r := m.call(t, "POST", "/api/v1/tenants/other/licenses?source=tenant:gone", m.toks["other admin"], m.licence("geo", "pro")); r.status != 201 ||
+		r.json(t)["entry"] != "tenant:gone" || r.json(t)["status"] != "valid" {
+		t.Fatalf("other's licence of the deleted tenant's entry: %d %s", r.status, r.body)
+	}
+	if r := m.call(t, "POST", "/api/v1/tenants/acme/licenses?source=tenant:gone", m.toks["tenant admin"], m.licence("geo", "pro")); r.status != 400 ||
+		!strings.Contains(string(r.body), "is removed") {
+		t.Fatalf("acme's licence of the deleted tenant's entry: %d %s", r.status, r.body)
+	}
+}

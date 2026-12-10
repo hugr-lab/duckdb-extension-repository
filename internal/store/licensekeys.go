@@ -49,6 +49,16 @@ WHERE r.build_id = b.id AND r.tenant_id = ` + tenant + ` AND r.state IN ('active
 AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.tenant_id = ` + tenant + ` AND x.body_hash = b.body_hash)`
 }
 
+// ReleasesEntry reports whether a tenant releases a build of an entry (a source's name), as its keys
+// count there (releasedBuild): a deleted tenant's entry takes a licence import where it does (spec
+// 0053 phase 5b-5, the coordinator's review).
+func (t *Tx) ReleasesEntry(ctx context.Context, tenantID, packageType, source, name string) (bool, error) {
+	var n int
+	err := t.queryRow(ctx, `SELECT COUNT(*) FROM builds b WHERE b.package_type = ? AND b.source = ? AND b.name = ? AND `+
+		releasedBuild("?"), packageType, source, name, tenantID, tenantID).Scan(&n)
+	return n > 0, err
+}
+
 // upstreamAvailable is the condition that upstream build b is in the catalogue for placements in the
 // tenant an expression names (spec 0053 phase 4d, post-PR review; phase 5a-4: the reading tenant's):
 // not taken back (spec 0053 phase 5b-1: its mark), its body not blocked in the tenant, and placed

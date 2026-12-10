@@ -78,8 +78,8 @@ build makes no key live, and a removed upstream has none.
 A tenant's versions stay in the channels of other tenants that took them (spec 0053 phase 5b-5),
 so a paid extension keeps working there: once the tenant's deletion starts, its keys keep counting
 wherever a reading tenant still releases its build, as before the deletion, and that tenant's
-licences of `tenant:<the deleted tenant>` imported before are still served there (a new import
-into the entry is `400`: its source is removed). Nothing new arrives
+licences of `tenant:<the deleted tenant>` are still served there; a new import into that entry (a
+renewal) is accepted where the tenant still releases a build of it, and is `400` "is removed" elsewhere. Nothing new arrives
 from the source: the other tenants' follows of it, and their decisions of it, go when the deletion
 starts, and a follow or a placement by hand naming it is `400` ("… was removed").
 Yanking or blocking every build that declares a key, once newer versions declare another, takes
