@@ -92,7 +92,7 @@ variable "client_key" {
 variable "multi_tenant" {
   type        = bool
   default     = false
-  description = "serve.multi_tenant: a server of several tenants, each channel at https://<domain>/<tenant>/<channel> alone; false: a single-tenant server, its one tenant main, its channels also at https://<domain>/<channel> (spec 0051)."
+  description = "serve.multi_tenant: a server of several tenants, each channel at https://<domain>/<tenant>/<channel> alone; false (not rendered): a single-tenant server, its one tenant main, its channels also at https://<domain>/<channel> (spec 0051)."
 }
 
 variable "replicas" {

@@ -84,8 +84,8 @@ run "own_vpc" {
     error_message = "the configuration: the static IP among the trusted proxies, the gcp login"
   }
   assert {
-    condition     = local.config.serve.multi_tenant == false
-    error_message = "a single-tenant server by default (spec 0051)"
+    condition     = !contains(keys(local.config.serve), "multi_tenant")
+    error_message = "a single-tenant server by default, serve.multi_tenant not rendered (spec 0051)"
   }
   assert {
     condition     = local.image_repo == "ghcr.io/hugr-lab/kista" && local.image_tag == "v0.1.0" && local.image_digest == ""

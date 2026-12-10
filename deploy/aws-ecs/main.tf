@@ -450,7 +450,9 @@ locals {
       login  = { kind = "aws" }
       ca_pem = local.rds_ca
     }
-    serve = {
+    # spec 0051: serve.multi_tenant only when set, so a deployment that leaves it out keeps its
+    # configuration (a single-tenant server, its one tenant main)
+    serve = merge({
       public_url = "https://${var.domain}"
       # the load balancer's nodes take addresses in its subnets
       trusted_proxies = data.aws_subnet.public[*].cidr_block
@@ -458,9 +460,7 @@ locals {
         { addr = ":8443", scheme = "https", behind_proxy = true },
         { addr = ":8081", scheme = "health" },
       ]
-      # spec 0051: false is a single-tenant server, its one tenant main
-      multi_tenant = var.multi_tenant
-    }
+    }, { for k, v in { multi_tenant = true } : k => v if var.multi_tenant })
     signers = {
       sources = [{
         name     = "aws"

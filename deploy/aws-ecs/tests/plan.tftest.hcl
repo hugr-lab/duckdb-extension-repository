@@ -52,8 +52,8 @@ run "own_vpc" {
     error_message = "the database: IAM authentication, private"
   }
   assert {
-    condition     = local.settings.serve.multi_tenant == false
-    error_message = "a single-tenant server by default (spec 0051)"
+    condition     = !contains(keys(local.settings.serve), "multi_tenant")
+    error_message = "a single-tenant server by default, serve.multi_tenant not rendered (spec 0051)"
   }
 }
 
