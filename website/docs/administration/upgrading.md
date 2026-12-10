@@ -272,11 +272,13 @@ statistics' and the lists' answers change as below.
 - **The channels taking an upstream** ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)):
   `GET /api/v1/upstreams/{name}/channels` and `kista admin upstream channels <name>` list the
   channels of any tenant that follow the upstream, rule its names or hold its releases, `rules`
-  counting the rules of their own (`auto` or `manual`); a removed upstream by `upstream-id:<id>`.
+  counting the channel's own rules (`auto` or `manual`, and a follow's once it no longer follows);
+  a removed upstream by `upstream-id:<id>`.
 - **A tenant's statistics** (`GET …/stats/downloads`, `GET …/stats/usage`): past the row bound the
   problem type is `too-many-rows` (it was `invalid`), the detail "more than 100,000 rows: narrow the
   range"; a dimension `group` names twice is read once (it was answered twice in `group`); a
-  `source` is never `unknown` (no store since spec 0053 phase 4a holds a count without its source).
+  `source` is no longer answered `unknown`: a count without its source, which no store made since
+  spec 0053 phase 4a holds, is left out of the read of every source and has no label.
 - **Cursors**: every paged list refuses a `cursor` that does not decode to UTF-8 text without a NUL
   byte (`400`, "the cursor is not one this server returned"). The cursors of an upstream's cells, a
   group's members, a channel's pins and its retention plan changed form: one an older replica

@@ -439,6 +439,11 @@ GET /api/v1/tenants/{t}/stats/releases?channel=&extension=
 The console's **Statistics** section shows these. Counts are not evidence: anyone may download a
 public release.
 
+Usage reports from licensed extensions' SDKs are counted the same way, with a budget of their own,
+and read at `GET /api/v1/tenants/{t}/stats/usage`: see [Licensing](licensing.md#usage-reports).
+`statistics.usage_accept: false` keeps none of them. Usage counts and users follow
+`statistics.retention`.
+
 ### Downloads by source
 
 A server administrator reads downloads across tenants by **source**, whose entry was downloaded,

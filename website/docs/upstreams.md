@@ -296,8 +296,9 @@ theirs; change them per release (see [Publishing](publishing.md#changing-a-relea
 `GET /api/v1/upstreams/{name}/channels` (`kista admin upstream channels <name>`) lists the channels
 of any tenant that take the upstream, by channel id, paged: each with its tenant, whether it
 follows the upstream and in which mode (`follow`: `auto` or `manual`; absent, and `-` in the table,
-without a follow), the number of its rules naming the upstream with a mode of their own (`rules`:
-`auto` or `manual`, not the rules a follow wrote for the names it takes) and of its releases of
+without a follow), the number of its rules naming the upstream that are its own (`rules`: `auto`
+or `manual`; the rules a follow wrote for the names it takes count once the channel no longer
+follows the upstream, as they then act as `manual`) and of its releases of
 it, of any state (`releases`). A channel is listed when it follows the upstream, has a rule naming
 it (a follow's too) or holds a release of it; a channel of a tenant whose deletion has started is
 not. These are the channels whose snapshots an upstream's
