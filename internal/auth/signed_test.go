@@ -355,10 +355,12 @@ func TestSSHSIGFields(t *testing.T) {
 	}
 }
 
-// Spec 0053 phase 5a-3: a publisher is no principal; naming one says what replaced it.
+// Spec 0053 phase 5a-3: a publisher is no principal; phase 5c-1 (P31): naming one is an unknown kind,
+// the answer naming the kinds there are.
 func TestPublisherPrincipalRefused(t *testing.T) {
 	for _, p := range []string{"publisher:acl-ci", "publisher:corp|ci"} {
-		if _, _, _, err := ParsePrincipalKey(p); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "tenant publisher-key add") {
+		if _, _, _, err := ParsePrincipalKey(p); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "subject:, role:, group: or client:") ||
+			strings.Contains(err.Error(), "removed") {
 			t.Errorf("%s: %v", p, err)
 		}
 	}

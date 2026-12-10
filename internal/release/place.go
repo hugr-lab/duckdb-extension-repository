@@ -171,7 +171,11 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 		}
 		return nil, false, fmt.Errorf("%w: no build of %s %s from %s that the channel serves", store.ErrNotFound, name, o.Version, o.Source)
 	}
-	return s.insert(ctx, a, ch.ID, items, placeEvent(ctx, name, o.Source, "hand"))
+	label, err := s.Store.SourceLabel(ctx, src) // the event names the source resolved, not as typed (spec 0053 phase 5c-1)
+	if err != nil {
+		return nil, false, err
+	}
+	return s.insert(ctx, a, ch.ID, items, placeEvent(ctx, name, label, "hand"))
 }
 
 // liveIn reports whether a build is live (an active or deprecated release) in a channel (spec 0053:
@@ -214,7 +218,7 @@ func (s *Service) placement(ctx context.Context, tenant string, b store.Build, s
 	return it
 }
 
-// placeEvent writes release.place.
+// placeEvent writes release.place, its source labelled (store.SourceLabel).
 func placeEvent(ctx context.Context, name, source, how string) eventFn {
 	return func(tx *store.Tx, c store.Channel, made []store.Release) error {
 		ids := make([]string, len(made))

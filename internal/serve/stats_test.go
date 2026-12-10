@@ -64,18 +64,15 @@ func TestDownloadsAndInstalls(t *testing.T) {
 	en, idp, adm := authEnv(t, "https")
 	evs, cnt := &fakeEvents{}, &fakeCounter{counts: map[store.DownloadKey]int64{}}
 	en.h.o.Events, en.h.o.Downloads = evs, cnt
-	pub := en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
+	en.add(t, ext(t, 2000, 1, cpp("1.0")), addOpts{Name: "tresor"})
 	priv := en.add(t, ext(t, 2000, 2, cpp("1.1")), addOpts{Name: "tresor", Private: true})
-	// spec 0036 phase 2: the releases are a publisher's (their source as a publication sets it)
-	const pubSource = "publisher:p1"
-	for _, q := range [][]any{{"UPDATE releases SET source = ? WHERE id IN (?, ?)", pubSource, pub.ID, priv.ID},
-		{"UPDATE builds SET source = ? WHERE id IN (?, ?)", pubSource, pub.BuildID, priv.BuildID},
-		{"UPDATE channel_sources SET source = ? WHERE name = 'tresor'", pubSource},
-		{"UPDATE channels SET release_version = release_version + 1"}} {
-		if err := store.ExecRaw(ctx, en.st, q[0].(string), q[1:]...); err != nil {
-			t.Fatal(err)
-		}
+	// spec 0036 phase 2: the releases are the tenant's own source's (stored tenant:<id>); spec 0053
+	// phase 5c-1: the install event names it as answers do, tenant:acme, the count by its stored form
+	acme, err := en.st.GetTenant(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
 	}
+	pubSource := store.TenantSource(acme.ID)
 	const (
 		pubPath  = "/acme/prod/tresor/1.0/v2.0.0/linux_amd64/tresor.duckdb_extension.gz"
 		privPath = "/acme/prod/tresor/1.1/v2.0.0/linux_amd64/tresor.duckdb_extension"
@@ -135,7 +132,6 @@ func TestDownloadsAndInstalls(t *testing.T) {
 			t.Fatalf("event %d: %q, want %q…", i, evs.events[i], w)
 		}
 	}
-	acme, _ := en.st.GetTenant(ctx, "acme")
 	for i, tn := range evs.tenants {
 		if tn != acme.ID {
 			t.Fatalf("event %d's tenant: %s", i, tn)
@@ -152,7 +148,7 @@ func TestDownloadsAndInstalls(t *testing.T) {
 	}
 	d := evs.data[1]
 	if d["release"] != priv.ID || d["version"] != "1.1" || d["duckdb_version"] != "v2.0.0" || d["user_agent"] == nil ||
-		d["source"] != pubSource {
+		d["source"] != "tenant:acme" {
 		t.Fatalf("the install's data: %v", d)
 	}
 	// spec 0036 phase 2: a download counts under its release's source

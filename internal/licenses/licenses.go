@@ -119,44 +119,21 @@ type View struct {
 
 func seconds(n int64) string { return time.Unix(n, 0).UTC().Format(time.RFC3339) }
 
-// labels names entries by their sources as the licence routes do (spec 0033 phase B; spec 0035): a
-// live source as spec 0031 does (upstream:<name>, tenant:<name>), a removed upstream's by its id
-// (upstream-id:<id>), a deleted tenant's by its name, never reused (spec 0053 phase 5b-5: an entry
-// may be any tenant's, and a licence of it outlives that tenant). Read for the entries an answer
-// names only.
-type labels map[string]string
+// labels names entries by their sources (store.SourceLabelsOf; spec 0053 phase 5c-1: the form that
+// reaches them, a live source's upstream:<name> or tenant:<name>, a removed upstream's
+// upstream-id:<id>, a deleted tenant's tenant:<name>: a licence of an entry outlives its source), read
+// for the entries an answer names only.
+type labels map[string]store.SourceName
 
 func (s *Service) labels(ctx context.Context, sources ...string) (labels, error) {
 	lb, err := s.Store.SourceLabelsOf(ctx, sources...)
-	if err != nil {
-		return nil, err
-	}
-	return deletedTenants(ctx, lb, sources, s.Store.SourceLabel)
+	return labels(lb), err
 }
 
 // txLabels is labels read in a transaction.
 func txLabels(ctx context.Context, tx *store.Tx, sources ...string) (labels, error) {
 	lb, err := tx.SourceLabelsOf(ctx, sources...)
-	if err != nil {
-		return nil, err
-	}
-	return deletedTenants(ctx, lb, sources, tx.SourceLabel)
-}
-
-// deletedTenants adds the labels of the tenant sources a live source's labels miss: a deleted
-// tenant's, by its name.
-func deletedTenants(ctx context.Context, lb map[string]string, sources []string, label func(context.Context, string) (string, error)) (labels, error) {
-	for _, src := range sources {
-		if _, ok := lb[src]; ok || !strings.HasPrefix(src, store.SourceTenantPrefix) {
-			continue
-		}
-		l, err := label(ctx, src)
-		if err != nil {
-			return nil, err
-		}
-		lb[src] = l
-	}
-	return labels(lb), nil
+	return labels(lb), err
 }
 
 // entriesOf are the entries licences name.
@@ -168,12 +145,7 @@ func entriesOf(ls []store.License) []string {
 	return out
 }
 
-func (lb labels) of(src string) string {
-	if l, ok := lb[src]; ok {
-		return l
-	}
-	return idLabel(src)
-}
+func (lb labels) of(src string) string { return store.Label(lb, src) }
 
 // idLabel is an upstream's source by its id: upstream-id:<id>.
 func idLabel(src string) string {
@@ -186,13 +158,13 @@ func idLabel(src string) string {
 // named reports whether a caller's name for a source (its label, or its id form) is src.
 func (lb labels) named(src, given string) bool { return given == lb.of(src) || given == idLabel(src) }
 
-// upstream is the name of the upstream a server row came through, as the tenant's labels name it
-// (none for a removed one, named by its id form).
+// upstream is the name of the live upstream a server row came through, as the labels name it (none
+// for a removed one, named by its id form: tenantViews reads its name).
 func (lb labels) upstream(l store.License) string {
-	if l.Upstream() == "" {
+	if l.Upstream() == "" || lb[l.Entry].Removed {
 		return ""
 	}
-	name, _ := strings.CutPrefix(lb[l.Entry], store.SourceUpstreamPrefix)
+	name, _ := strings.CutPrefix(lb[l.Entry].Label, store.SourceUpstreamPrefix)
 	return name
 }
 

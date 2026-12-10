@@ -107,12 +107,9 @@ func ParsePrincipalKey(p string) (kind, issuer, value string, err error) {
 	if kind == store.PrincipalIssuer {
 		return kind, rest, "", store.ValidIssuerName(rest)
 	}
-	if kind == "publisher" { // spec 0053 phase 5a-3
-		return "", "", "", fmt.Errorf("%w: principal %q: publishers were removed (spec 0053 phase 5a); a tenant's CI signs its requests "+
-			"with one of the tenant's publisher keys (kista admin tenant publisher-key add)", store.ErrInvalid, p)
-	}
 	if !slices.Contains([]string{store.PrincipalSubject, store.PrincipalRole, store.PrincipalGroup, store.PrincipalClient}, kind) {
-		return "", "", "", fmt.Errorf("%w: principal kind %q", store.ErrInvalid, kind)
+		return "", "", "", fmt.Errorf("%w: principal kind %q: a principal is subject:, role:, group: or client:<issuer>|<value>, "+
+			"or issuer:<name>", store.ErrInvalid, kind)
 	}
 	issuer, value, ok = strings.Cut(rest, "|")
 	if !ok || value == "" || !cleanValue(value) {

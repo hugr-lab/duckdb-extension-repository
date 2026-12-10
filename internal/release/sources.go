@@ -188,7 +188,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 			v.Available[store.Label(labels, src)] += k
 		}
 		if x, ok := sel[n]; ok {
-			if _, live := labels[x.Source]; live { // a removed source's leftovers wait for nothing
+			if !labels[x.Source].Removed { // a removed source's leftovers wait for nothing
 				if err := w.of(ctx, x, &v); err != nil {
 					return nil, err
 				}

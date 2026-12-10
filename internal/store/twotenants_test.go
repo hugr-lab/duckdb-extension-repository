@@ -66,8 +66,8 @@ func TestTwoTenantsOneBody(t *testing.T) {
 				t.Errorf("resolve %s: %q %v", label, got, err)
 			}
 		}
-		if labels, err := s.SourceLabelsOf(ctx, srcA, srcB, srcUA, srcUB); err != nil || len(labels) != 4 || labels[srcB] != "tenant:beta" ||
-			labels[srcUB] != "upstream:ub" {
+		if labels, err := s.SourceLabelsOf(ctx, srcA, srcB, srcUA, srcUB); err != nil || len(labels) != 4 || store.Label(labels, srcB) != "tenant:beta" ||
+			store.Label(labels, srcUB) != "upstream:ub" {
 			t.Errorf("labels: %v %v", labels, err)
 		}
 		inTx(t, s, func(tx *store.Tx) error {

@@ -12,7 +12,7 @@ import (
 // Spec 0053 phase 5b-1 (post-PR review): a build's body leaving the catalogue (the trim's unland, the
 // collector's deletion past its cutoff, an eviction, a purge) clears the ETags of its upstream's
 // cells that hold it (landed, unchanged, failed keeping it), so their next run fetches it again; a
-// refusal's record naming it (taken_back, conflict, blocked, rejected) keeps its ETag, so a refused
+// refusal's record naming it (taken_back, conflict, rejected) keeps its ETag, so a refused
 // body is not downloaded again while the source answers the same.
 func TestForgetCells(t *testing.T) {
 	each(t, func(t *testing.T, e storetest.Engine) {
@@ -22,7 +22,7 @@ func TestForgetCells(t *testing.T) {
 		tn, _ := fixture(t, s)
 		u := testUpstream(t, s, tn, "core")
 		outcomes := []string{store.CellLanded, store.CellUnchanged, store.CellFailed, store.CellTakenBack, store.CellConflict,
-			store.CellBlocked, store.CellRejected}
+			store.CellRejected}
 		holds := map[string]bool{store.CellLanded: true, store.CellUnchanged: true, store.CellFailed: true}
 		for i, c := range []struct {
 			what string

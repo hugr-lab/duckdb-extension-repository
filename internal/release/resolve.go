@@ -371,7 +371,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	if err != nil {
 		return nil, err
 	}
-	sources := make([]string, 0, len(selected)+len(replaced)) // the live ones are labelled (spec 0053 phase 5b-5: these only)
+	sources := make([]string, 0, len(selected)+len(replaced)) // labelled (spec 0053 phase 5b-5: these only), Removed telling the gone
 	for _, src := range selected {
 		sources = append(sources, src)
 	}
@@ -385,7 +385,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	gone := map[string]bool{}
 	serving := make(map[string]string, len(selected))
 	for n, src := range selected {
-		if _, live := labels[src]; !live {
+		if labels[src].Removed {
 			gone[src] = true
 		}
 		serving[n] = store.Served(src, replaced[n], labels)

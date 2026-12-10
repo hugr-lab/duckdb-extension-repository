@@ -230,12 +230,12 @@ func (s *Service) RemoveFollow(ctx context.Context, a authz.Actor, tenant, chann
 
 // followLook is what a follow's look reads once: the names its source has builds of, the channel's
 // follows in their order (spec 0053: the first set first), and the labels of the sources it names
-// (the follows', and those of the rules of the names looked at), a removed one missing.
+// (the follows', and those of the rules of the names looked at), a removed one marked Removed.
 type followLook struct {
 	tenant  store.Tenant
 	channel store.Channel
 	label   string
-	labels  map[string]string
+	labels  map[string]store.SourceName
 	names   []string       // the names the follow's source has builds of
 	order   map[string]int // a followed source → its follow's place in the order
 	follows []store.Follow
@@ -353,7 +353,7 @@ func (s *Service) followName(ctx context.Context, lk followLook, f store.DueFoll
 	// spec 0053 phase 4d (the owner's): a rule naming a removed source counts as none: the name goes
 	// to the first follow set that offers it, whose rule replaces it (takeName); the removed source's
 	// releases stay served until that source places its own (Snapshots.build)
-	if _, live := lk.labels[r.Source]; ruled && !live {
+	if ruled && lk.labels[r.Source].Removed {
 		ruled = false
 	}
 	loss, take := followWinner(lk, f, name, r, ruled)
@@ -446,10 +446,10 @@ func (s *Service) followLook(ctx context.Context, f store.DueFollow, sel map[str
 	if err != nil {
 		return lk, false, err
 	}
-	if _, ok := labels[f.Source]; !ok {
+	if l, ok := labels[f.Source]; !ok || l.Removed {
 		return lk, false, nil // a removed source's (its follows go with it: an upstream's removal, a tenant's deletion)
 	}
-	lk.label, lk.labels = labels[f.Source], labels
+	lk.label, lk.labels = labels[f.Source].Label, labels
 	if lk.tenant, err = s.Store.GetTenantAnyByID(ctx, f.TenantID); err != nil {
 		return lk, false, err
 	}

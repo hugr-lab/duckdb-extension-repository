@@ -83,8 +83,9 @@ func TestHoldRoutes(t *testing.T) {
 // Spec 0053 phase 5b-1: a key's removal with take_back_since takes back every version of the
 // tenant's own source with a build the key published at or after the time, wholly (the reason "its
 // publisher key was removed", naming no key: the fingerprint is the removal's event's), and answers
-// them; older versions and another key's are not taken back. purge_held is gone (400 naming
-// take_back_since); a time that is not RFC 3339 is 400, and so is one in the future (the key stays).
+// them; older versions and another key's are not taken back. Any other parameter is 400 (the
+// generic "the parameter is take_back_since, once": spec 0053 phase 5c-1, P31, purge_held among
+// them); a time that is not RFC 3339 is 400, and so is one in the future (the key stays).
 func TestKeyRemovalTakesBack(t *testing.T) {
 	m := newMgmt(t)
 	ta := m.toks["tenant admin"]
@@ -113,7 +114,7 @@ func TestKeyRemovalTakesBack(t *testing.T) {
 		t.Fatalf("place: %d %s", r.status, r.body)
 	}
 	key := m.signers[ci].id
-	for q, want := range map[string]string{"?purge_held=true": "take_back_since", "?take_back_since=yesterday": "RFC 3339",
+	for q, want := range map[string]string{"?purge_held=true": "the parameter is take_back_since, once", "?take_back_since=yesterday": "RFC 3339",
 		"?take_back_since=" + since.Format(time.RFC3339) + "&take_back_since=x": "once", "?x=1": "take_back_since",
 		"?take_back_since=" + time.Now().UTC().Add(time.Hour).Format(time.RFC3339): "in the future"} {
 		if r := m.call(t, "DELETE", T+"/publisher-keys/"+key+q, ta, ""); r.status != 400 || !strings.Contains(string(r.body), want) {

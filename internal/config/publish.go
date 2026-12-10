@@ -4,9 +4,6 @@ package config
 type Publish struct {
 	MaxPerPrincipal int `yaml:"max_per_principal"` // uploads at once per principal; default 2
 	MaxPerTenant    int `yaml:"max_per_tenant"`    // uploads at once per tenant; default 8
-	// Providers was trusted publishing's issuers (spec 0008), removed by spec 0023: a configuration
-	// that still sets it is refused, so nobody believes it still applies.
-	Providers any `yaml:"providers"`
 }
 
 // PublishLimits returns the upload limits, or their defaults.
@@ -32,10 +29,6 @@ func validatePublish(bad func(string, ...any), c Config) {
 	// compared as they apply, a value left out at its default
 	if perPrincipal, perTenant := c.PublishLimits(); perPrincipal > perTenant {
 		bad("publish.max_per_principal (%d) cannot exceed publish.max_per_tenant (%d)", perPrincipal, perTenant)
-	}
-	if p.Providers != nil {
-		bad("publish.providers: trusted publishing was removed (spec 0023); CI signs its requests with the tenant's publisher keys " +
-			"(kista admin tenant publisher-key add)")
 	}
 }
 

@@ -2,6 +2,9 @@ package store_test
 
 import (
 	"errors"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -18,12 +21,11 @@ func TestChannelSources(t *testing.T) {
 		tn, ch := fullTenant(t, s, "acme", "1")
 		up := "1" + "0000000-0000-0000-0000-00000000000u"
 		own := store.TenantSource(tn.ID)
-		labels, err := s.SourceLabelsOf(ctx, "upstream:"+up, "upstream:gone", own, "tenant:gone")
+		labels, err := s.SourceLabelsOf(ctx, "upstream:"+up, own)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(labels) != 2 || store.Label(labels, "upstream:"+up) != "upstream:core" || store.Label(labels, "upstream:gone") != "upstream:(removed)" ||
-			store.Label(labels, own) != "tenant:acme" || store.Label(labels, "tenant:gone") != "tenant:(removed)" {
+		if len(labels) != 2 || store.Label(labels, "upstream:"+up) != "upstream:core" || store.Label(labels, own) != "tenant:acme" {
 			t.Fatalf("labels %v", labels)
 		}
 		if l, err := s.SourceLabel(ctx, own); err != nil || l != "tenant:acme" {
@@ -68,5 +70,93 @@ func TestChannelSources(t *testing.T) {
 			}
 			return nil
 		})
+	})
+}
+
+// Spec 0053 phase 5c-1 (Q13, P30): one label for a source, the form that reaches it, in every answer
+// and event: a live upstream upstream:<name>, a removed one upstream-id:<id> (its name taken by a live
+// upstream since), a tenant's source tenant:<name>, a deleted tenant's too (a tenant's name is never
+// reused); SourceLabelsOf reads removed rows and marks them Removed, and SourceLabel names one source
+// so, in a transaction or not. Every label resolves back to its source (ResolveAnySource); a deleted
+// tenant resolves by ResolveSource never, and by ResolveListedSource while a build of it, not purged,
+// is in the catalogue (the sources list names it).
+func TestSourceLabels(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		acme, _ := fixture(t, s)
+		old := testUpstream(t, s, acme, "core")
+		removeUpstream(t, s, old)
+		live := testUpstream(t, s, acme, "core") // the removed one's name, taken again
+		gone := store.Tenant{Name: "gone", DisplayName: "Gone"}
+		inTx(t, s, func(tx *store.Tx) error { return tx.CreateTenant(ctx, &gone) })
+		b := store.Build{Source: store.TenantSource(gone.ID), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("a", 64), Origin: store.OriginPublication, CreatedBy: "os:1:t", Checked: true,
+			Visibility: store.Public}
+		inTx(t, s, func(tx *store.Tx) error { return tx.FindOrInsertBuild(ctx, gone.ID, &b) })
+		suspended(t, s, "gone")
+		if err := startDeletion(s, "gone", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		want := map[string]store.SourceName{
+			store.TenantSource(acme.ID):   {Label: "tenant:acme"},
+			store.TenantSource(gone.ID):   {Label: "tenant:gone", Removed: true},
+			store.UpstreamSource(old.ID):  {Label: "upstream-id:" + old.ID, Removed: true},
+			store.UpstreamSource(live.ID): {Label: "upstream:core"},
+		}
+		sources := append(slices.Collect(maps.Keys(want)), store.TenantSource(acme.ID)) // a source named twice is read once
+		labels, err := s.SourceLabelsOf(ctx, sources...)
+		if err != nil || !maps.Equal(labels, want) {
+			t.Fatalf("labels: %v %v, want %v", labels, err, want)
+		}
+		inTx(t, s, func(tx *store.Tx) error {
+			if in, err := tx.SourceLabelsOf(ctx, sources...); err != nil || !maps.Equal(in, want) {
+				t.Errorf("labels in a transaction: %v %v", in, err)
+			}
+			return nil
+		})
+		for src, n := range want {
+			if l, err := s.SourceLabel(ctx, src); err != nil || l != n.Label {
+				t.Errorf("%s labelled %q %v, want %q", src, l, err, n.Label)
+			}
+			inTx(t, s, func(tx *store.Tx) error {
+				if l, err := tx.SourceLabel(ctx, src); err != nil || l != n.Label {
+					t.Errorf("%s labelled in a transaction %q %v, want %q", src, l, err, n.Label)
+				}
+				return nil
+			})
+			if got, err := s.ResolveAnySource(ctx, n.Label); err != nil || got != src {
+				t.Errorf("%s resolves to %q %v, want %s", n.Label, got, err, src)
+			}
+		}
+		// a source with no row (none is stored without one): an upstream's by its id, any other as given
+		if l := store.Label(labels, "upstream:nope"); l != "upstream-id:nope" {
+			t.Errorf("an upstream without a row: %q", l)
+		}
+		if l := store.Label(labels, "tenant:nope"); l != "tenant:nope" {
+			t.Errorf("a tenant without a row: %q", l)
+		}
+		// a deleted tenant: never by ResolveSource; listed while its build is in the catalogue
+		if _, err := s.ResolveSource(ctx, "tenant:gone"); !errors.Is(err, store.ErrNoSource) {
+			t.Errorf("a deleted tenant by ResolveSource: %v", err)
+		}
+		if got, err := s.ResolveListedSource(ctx, "tenant:gone"); err != nil || got != store.TenantSource(gone.ID) {
+			t.Errorf("a deleted tenant listed: %q %v", got, err)
+		}
+		for _, l := range []string{"tenant:acme", "upstream:core", "upstream-id:" + old.ID} {
+			if got, err := s.ResolveListedSource(ctx, l); err != nil || got == "" {
+				t.Errorf("%s by ResolveListedSource: %q %v", l, got, err)
+			}
+		}
+		inTx(t, s, func(tx *store.Tx) error {
+			_, err := tx.PurgeBuild(ctx, "", b.ID)
+			return err
+		})
+		if _, err := s.ResolveListedSource(ctx, "tenant:gone"); !errors.Is(err, store.ErrNoSource) {
+			t.Errorf("a deleted tenant whose builds are purged: %v", err)
+		}
+		if got, err := s.ResolveAnySource(ctx, "tenant:gone"); err != nil || got != store.TenantSource(gone.ID) {
+			t.Errorf("a deleted tenant by ResolveAnySource: %q %v", got, err)
+		}
 	})
 }

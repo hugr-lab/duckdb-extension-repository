@@ -90,6 +90,7 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 	d.Source = src
 	var before store.Decision
 	var had bool
+	var label string
 	err = s.Store.InTx(ctx, store.DecisionLock(t.ID), func(tx *store.Tx) error {
 		if err := tx.WritableTenant(ctx, t.ID, false); err != nil { // spec 0019: a deleting tenant's refuses
 			return err
@@ -116,7 +117,11 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 		if before, had, err = tx.SetDecision(ctx, &d); err != nil {
 			return err
 		}
-		f := decisionFields(d, in.Source)
+		// the source resolved, as answers and events name it (spec 0053 phase 5c-1), not as typed
+		if label, err = tx.SourceLabel(ctx, src); err != nil {
+			return err
+		}
+		f := decisionFields(d, label)
 		if had {
 			f["before"] = decided(before)
 		}
@@ -125,7 +130,7 @@ func (s *Service) SetDecision(ctx context.Context, a authz.Actor, tenant string,
 	if err != nil {
 		return DecisionView{}, false, err
 	}
-	return DecisionView{Decision: d, SourceLabel: in.Source}, !had, nil
+	return DecisionView{Decision: d, SourceLabel: label}, !had, nil
 }
 
 // decided is what a decision is keyed to: a skip's version, or a dismissal's situation.

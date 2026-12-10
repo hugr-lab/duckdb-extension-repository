@@ -403,7 +403,7 @@ type releaseJSON struct {
 // selection, and the channel's tenant's own source (spec 0053 phase 5b-5: whose releases show their
 // provenance in full).
 type sourcesOf struct {
-	labels   map[string]string
+	labels   map[string]store.SourceName
 	selected map[string]store.ChannelSource
 	replaced map[string]string // spec 0053 phase 4d: the removed source a rule replaced
 	own      string

@@ -835,9 +835,10 @@ func (s *Service) Sync(ctx context.Context, a authz.Actor, name string, dryRun b
 	return out, err
 }
 
-// cellOutcomes are the outcomes a cell records (spec 0053 phase 4b: the catalogue's).
+// cellOutcomes are the outcomes a cell records (spec 0053 phase 4b: the catalogue's; phase 5c-1: no
+// intake consults a tenant's block, so none records blocked).
 var cellOutcomes = []string{store.CellLanded, store.CellUnchanged, store.CellConflict, store.CellMissing, store.CellRejected,
-	store.CellBlocked, store.CellFailed, store.CellTakenBack}
+	store.CellFailed, store.CellTakenBack}
 
 // CellOutcomes are the outcomes a cell records, which the cells filter takes besides NotAsked.
 func CellOutcomes() []string { return slices.Clone(cellOutcomes) }

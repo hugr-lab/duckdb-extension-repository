@@ -402,7 +402,7 @@ func TestDocumentVisibility(t *testing.T) {
 	if got := sees(); len(got) != 2 {
 		t.Fatalf("beta with a row, acme's notes shown to readers: %v", got)
 	}
-	if labels, err := e.svc.Labels(ctx, beta, sees()); err != nil || labels[r.Source] != "tenant:acme" {
+	if labels, err := e.svc.Labels(ctx, sees()); err != nil || store.Label(labels, r.Source) != "tenant:acme" {
 		t.Fatalf("its source as beta names it: %v %v", labels, err)
 	}
 	// beta reads, never changes it
@@ -430,13 +430,11 @@ func TestDocumentVisibility(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for tn, want := range map[string]string{"beta": "upstream:repo", "acme": "upstream:repo"} {
-		if labels, err := e.svc.Labels(ctx, attachment.Scope{Tenant: tn}, []store.Attachment{ur}); err != nil || labels[ur.Source] != want {
-			t.Errorf("%s names the upstream: %v %v, want %s", tn, labels, err, want)
-		}
+	if labels, err := e.svc.Labels(ctx, []store.Attachment{ur}); err != nil || store.Label(labels, ur.Source) != "upstream:repo" {
+		t.Errorf("the upstream's label: %v %v", labels, err)
 	}
-	// the rows: a server administrator reads them in the server's naming, the tenant's own in the
-	// tenant's: both by the upstream's name while it is live (spec 0053 phase 5b-5)
+	// the rows: a server administrator and the tenant's own read them by the upstream's name while it
+	// is live (spec 0053 phase 5b-5), by its id once removed (phase 5c-1: one form)
 	namedRows := func(a authz.Actor, tn, want string) {
 		t.Helper()
 		rows, err := e.svc.TenantDocuments(ctx, a, tn, store.TenantDocumentsAfter{}, 0)
@@ -494,7 +492,10 @@ func TestDocumentVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	namedRows(server, "acme", e.upID)
-	namedRows(admin, "acme", "upstream:(removed)")
+	namedRows(admin, "acme", e.upID)
+	if labels, err := e.svc.Labels(ctx, []store.Attachment{ur}); err != nil || store.Label(labels, ur.Source) != e.upID || !labels[ur.Source].Removed {
+		t.Errorf("a removed upstream's documents: %v %v, want %s", labels, err, e.upID)
+	}
 	if err := e.svc.ClearTenantDocuments(ctx, server, "acme", e.upID, tresor); err != nil {
 		t.Fatalf("a removed upstream's row cleared by its id: %v", err)
 	}

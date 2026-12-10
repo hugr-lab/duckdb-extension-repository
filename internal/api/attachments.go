@@ -49,14 +49,14 @@ type attachmentJSON struct {
 // docView is how an answer shows documents: their sources' labels, whether it is management, and
 // whose writes show who attached them.
 type docView struct {
-	labels map[string]string
+	labels map[string]store.SourceName
 	manage bool
 	sc     attachment.Scope
 	own    string // a tenant's own source (stored form); "" on the server's routes
 }
 
 func (h *Handler) attachmentOf(a store.Attachment, v docView, head bool, c caller) attachmentJSON {
-	o := attachmentJSON{ID: a.ID, Source: v.labels[a.Source], BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType,
+	o := attachmentJSON{ID: a.ID, Source: store.Label(v.labels, a.Source), BodyHash: a.BodyHash, Kind: a.Kind, MediaType: a.MediaType,
 		Title: a.Title, Size: a.Size, Summary: json.RawMessage(a.Summary), WrittenBy: a.WrittenBy, IssuedAt: timeOf(a.CreatedAt)}
 	if v.manage {
 		o.Supersedes, o.Visibility, o.ETag, o.BuildPurged = a.Supersedes, a.Visibility, versionTag(a.Version), a.BuildPurged
@@ -86,9 +86,9 @@ func (c caller) readsDocs(channelID, packageType, name string) bool {
 	return all || may(name)
 }
 
-// view reads the labels of docs' sources as the scope's caller names them.
+// view reads the labels of docs' sources (the form that reaches each).
 func (h *Handler) view(r *http.Request, c caller, sc attachment.Scope, manage bool, docs []store.Attachment) (docView, error) {
-	labels, err := h.o.Attachments.Labels(r.Context(), sc, docs)
+	labels, err := h.o.Attachments.Labels(r.Context(), docs)
 	v := docView{labels: labels, manage: manage, sc: sc}
 	if sc.Tenant != "" {
 		v.own = store.TenantSource(c.tenant.ID)
@@ -261,8 +261,8 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	// source's version (the row of a version that waits for a decision), ?head=true to the chain heads;
 	// spec 0053 phase 5b-2: ?written_by= to one writer's
 	head, by := q.Get("head"), q.Get("written_by")
-	if q.Has("origin") { // spec 0053 phase 5b-2: written_by in its place
-		problem(w, http.StatusBadRequest, typeInvalid, "origin is gone: written_by (source or server) names a document's writer")
+	if q.Has("origin") { // spec 0053 phase 5b-2: written_by in its place, so a filter is never ignored
+		problem(w, http.StatusBadRequest, typeInvalid, "written_by (source or server) names a document's writer")
 		return
 	}
 	if head != "" && head != "true" && head != "false" || by != "" && by != store.WriterSource && by != store.WriterServer ||
@@ -279,7 +279,7 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	}
 	all, err := h.o.Attachments.List(r.Context(), a, sc, extOf(r, p), q.Get("version"))
 	if errors.Is(err, store.ErrNoSource) {
-		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant:<the tenant> or upstream:<name>, of this tenant")
+		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant:<name>, upstream:<name> or upstream-id:<id>")
 		return
 	}
 	if err != nil {

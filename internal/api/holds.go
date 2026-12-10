@@ -60,17 +60,12 @@ func (h *Handler) setChannelHold(w http.ResponseWriter, r *http.Request, c calle
 	reply(w, r, http.StatusOK, map[string]any{"channel": p["c"], "hold": d.String()}, "", noStore)
 }
 
-// takeBackSinceParam reads a key removal's take_back_since (an RFC 3339 time, once; absent: zero).
-// purge_held is gone (spec 0053 phase 5b-1): its request is refused, naming take_back_since.
+// takeBackSinceParam reads a key removal's take_back_since (an RFC 3339 time, once; absent: zero);
+// any other parameter is refused.
 func takeBackSinceParam(w http.ResponseWriter, r *http.Request) (time.Time, bool) {
 	q := r.URL.Query()
 	for k, vs := range q {
-		switch {
-		case k == "purge_held":
-			problem(w, http.StatusBadRequest, typeInvalid, "purge_held is gone: take_back_since=<RFC 3339 time> takes back what the key "+
-				"published since then")
-			return time.Time{}, false
-		case k != "take_back_since" || len(vs) != 1:
+		if k != "take_back_since" || len(vs) != 1 {
 			problem(w, http.StatusBadRequest, typeInvalid, "the parameter is take_back_since, once")
 			return time.Time{}, false
 		}

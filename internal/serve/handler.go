@@ -593,9 +593,15 @@ func (h *Handler) downloaded(r *http.Request, sc store.ServeChannel, rt route, c
 		ua = ua[:200]
 	}
 	ua = strings.ToValidUTF8(ua, "")
-	h.o.Events.Event(r.Context(), sc.Tenant.ID, actor, "install", "channel:"+sc.Channel.Name+"/ext:"+c.Name+"/release:"+c.ID,
-		map[string]any{"release": c.ID, "source": c.Source, "name": c.Name, "version": c.PackageVersion, "platform": c.Platform,
-			"duckdb_version": rt.duckdbVersion, "body_hash": c.BodyHash, "user_agent": ua})
+	f := map[string]any{"release": c.ID, "name": c.Name, "version": c.PackageVersion, "platform": c.Platform,
+		"duckdb_version": rt.duckdbVersion, "body_hash": c.BodyHash, "user_agent": ua}
+	// the source as answers name it, when the event is written (spec 0053 phase 5c-1), never the stored form
+	if label, err := h.st.SourceLabel(r.Context(), c.Source); err != nil {
+		h.log.Warn("serve: an install's source", "release", c.ID, "err", err)
+	} else {
+		f["source"] = label
+	}
+	h.o.Events.Event(r.Context(), sc.Tenant.ID, actor, "install", "channel:"+sc.Channel.Name+"/ext:"+c.Name+"/release:"+c.ID, f)
 }
 
 // countWriter calls counted once when a download's headers are sent: 200, or 206 for a range

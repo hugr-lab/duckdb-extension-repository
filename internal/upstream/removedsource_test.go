@@ -122,8 +122,9 @@ func TestReplacedSourceServedOnce(t *testing.T) {
 		if len(rs) != 1 || !selectedIn(t, en, rs[0].ID) {
 			t.Fatalf("r's 1.0 not listed as selected: %+v", rs)
 		}
-		// the sources view tells the removed source served, and its current version
-		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Serving != "upstream:(removed)" || v.Current != "1.0" ||
+		// the sources view tells the removed source served, by its id (spec 0053 phase 5c-1), and its
+		// current version
+		if v, err := en.rel.Source(ctx, admin, "acme", "prod", "acl"); err != nil || v.Serving != "upstream-id:"+r.ID || v.Current != "1.0" ||
 			v.Source != "upstream:b-repo" {
 			t.Fatalf("the sources view while r's 1.0 is served: %+v %v", v, err)
 		}

@@ -92,7 +92,7 @@ func (sc takeBackScope) locks() []string {
 // set) admin on the tenant (a tenant administrator's, never an extension administrator's, whatever
 // the route names), the tenant's own source, named tenant:<its name>; on the server's a server
 // administrator, source named tenant:<name>, upstream:<name> or upstream-id:<id> (store.ServerSource;
-// spec 0053 phase 5b-5), its label the server's naming (store.ServerLabel).
+// spec 0053 phase 5b-5), its label the form that reaches it (store.SourceLabel).
 func (s *Service) scope(ctx context.Context, a authz.Actor, tenant, source string) (takeBackScope, error) {
 	if tenant == "" {
 		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
@@ -106,7 +106,7 @@ func (s *Service) scope(ctx context.Context, a authz.Actor, tenant, source strin
 		if err != nil {
 			return takeBackScope{}, err
 		}
-		label, err := s.Store.ServerLabel(ctx, src)
+		label, err := s.Store.SourceLabel(ctx, src)
 		if err != nil {
 			return takeBackScope{}, err
 		}
@@ -514,7 +514,8 @@ func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packa
 // TakeBacks lists take-backs (spec 0053 phase 5b-1): on a tenant's route (tenant set) its
 // administrators read its own source's rows; on the server's a server administrator reads every
 // row, f.Source a source named tenant:<name>, upstream:<name> or upstream-id:<id> ("": every source).
-// A row's source is named as the route names it (the server's naming: store.ServerLabel).
+// A row's source is named by the form that reaches it (store.SourceLabelsOf: a removed upstream's
+// upstream-id:<id>, a deleted tenant's tenant:<name>).
 func (s *Service) TakeBacks(ctx context.Context, a authz.Actor, tenant string, f store.TakeBackFilter) ([]TakenBackRow, error) {
 	if f.PackageType != "" && !pkgtype.Known(f.PackageType) {
 		return nil, fmt.Errorf("%w: package type %q", store.ErrInvalid, f.PackageType)
@@ -537,21 +538,17 @@ func (s *Service) TakeBacks(ctx context.Context, a authz.Actor, tenant string, f
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{}
-	out := make([]TakenBackRow, 0, len(rows))
-	for _, r := range rows {
-		l, ok := labels[r.Source]
-		switch {
-		case ok:
-		case sc.source == r.Source && sc.label != "":
-			l = sc.label
-		default:
-			if l, err = s.Store.ServerLabel(ctx, r.Source); err != nil {
-				return nil, err
-			}
-		}
-		labels[r.Source] = l
-		out = append(out, TakenBackRow{TakenBack: r, Label: l})
+	sources := make([]string, len(rows))
+	for i, r := range rows {
+		sources[i] = r.Source
+	}
+	labels, err := s.Store.SourceLabelsOf(ctx, sources...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TakenBackRow, len(rows))
+	for i, r := range rows {
+		out[i] = TakenBackRow{TakenBack: r, Label: store.Label(labels, r.Source)}
 	}
 	return out, nil
 }
