@@ -1,9 +1,10 @@
 # Spec 0051: A single-tenant server and registration by host
 
-- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied)
+- **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; three reviews applied); PRs 0 (#200) and 1 (#207) implemented
 - **Changed by** [0052](../0052-remove-reserved-names/spec.md) (2026-12-07): reserved names and tenant shadows are removed: `reserved …` leaves the `kista admin` table; `make reserved` and the core names lines leave "Moving the pin" and "Before the tag".
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: the feed names and statements this spec names went with the feed.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): `client-key` leaves the commands (the server has one client key, the setting `upstreams.client_key`; the command exits `2` naming it); `upstream credentials` lists the server's credentials, the file's entries and the credential rows.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, the plan of phase 5c, the owner's decisions): one pass with 0053's phase 5c: PR 2 lands before its bootstrap pull requests, PR 3 carries its scripts and PR 6 its templates and the docs' history (Delivery); a bootstrap section without a tenant is `T`'s or the server's ("The two settings"); the grammar table names 0053's commands (`credential`, `documents`, `catalogue meta <source>`; upstreams and bundles the server's since 0053's phase 5b-6) and drops the removed ones.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -95,12 +96,16 @@ serve:
 (the behaviour of this release, not the meaning of the keys):
 
 - **A fresh store gets `T`.** When the store holds no tenant at all and the configuration has
-  no `bootstrap` section, `kista admin migrate` and the start of `kista serve` create `T` with
-  the defaults of `tenant create`, as the event `tenant.create` by the bootstrap's actor. If
-  that cannot be done (the default storage domain is not configured) the server starts, logs
-  the one command to run, and answers `404`.
+  no `bootstrap` section that is `T`'s (below), `kista admin migrate` and the start of `kista
+  serve` create `T` with the defaults of `tenant create`, as the event `tenant.create` by the
+  bootstrap's actor. If that cannot be done (the default storage domain is not configured) the
+  server starts, logs the one command to run, and answers `404`.
 - **A bootstrap's tenant is `T`.** `bootstrap.tenant.name` may be left out; given, it must be
-  `T`, or the configuration is refused.
+  `T`, or the configuration is refused. *(Spec 0053, the plan of phase 5c; the owner, 2026-12-10)*:
+  a section without a tenant is `T`'s when it names `channels`, `issuer`, `grants` or
+  `publisher_keys`, and otherwise the server's (`versions`, `upstreams`, `credentials` alone); on a
+  multi-tenant server a section without a tenant is the server's, and one naming any of those is
+  refused.
 - **One tenant.** `POST /api/v1/tenants` and `tenant create` refuse any other name and name the
   setting. `tenant delete T` is refused while `T` is the default.
 - **`kista serve` refuses to start**, naming the row and the settings, when:
@@ -300,9 +305,9 @@ admin -tenant <name>`".
 
 | Commands | Arguments | The tenant |
 | --- | --- | --- |
-| `migrate`, `check`, `backup`, `bootstrap`, `version …`, `reserved …`, `key check`, `license verify`, `upstream credentials`, `blob …` | as today | none |
+| `migrate`, `check`, `backup`, `bootstrap`, `version …`, `key check`, `license verify`, `credential …`, `upstream …`, `bundle plan/import/export/list/show/reset`, `attachment … <source> …`, `catalogue meta/take-back/take-backs/lift/purge`, `license … -server`, `blob …` | as today (spec 0053: the server's) | none |
 | `tenant …`, `tenant audience …` | as today: the tenant's name is the command's object | its argument; `-tenant` is refused |
-| `issuer`, `grant`, `attachment`, `attestation-key`, `client-key`, `feed`, `extension-group`, `catalogue`, `publisher`, `upstream` (but `credentials`), `license` (but `verify`), `shadow`, `bundle plan/import/export/list/show/reset`, `block` | today's without the leading `<tenant>`: `issuer remove <name>`, `upstream sync <name>`, `license keys [<name>]`, `bundle import <file>` | in effect |
+| `issuer`, `grant`, `extension-group`, `catalogue list/sources/show/add`, `license` (but `verify` and `-server`), `block`, `documents` | today's without the leading `<tenant>`: `issuer remove <name>`, `license keys [<name>]`, `documents set <source> <extension>` | in effect |
 | `channel list`, `channel order [<channel>… \| -clear]` | no tenant argument | in effect |
 | `channel create/versions/source/follow/unfollow/hold/retention/retention-plan/pin/unpin/retire-line`, `key add/list/activate/retire/events/resign`, `release …`, `wellknown` | `<channel>` | in effect |
 | `retention run [<channel>] [-apply]` | a channel, or none | in effect: that tenant's channels. None in effect and no channel: every tenant, as today. None in effect and a channel: refused |
@@ -492,6 +497,16 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
 - **PR 1 next**, before the feature: the release waits on what it spikes.
 - PR 4 after spec 0047's code if both are open (`Shell.tsx`, `ScopeRoot.tsx`).
 - PR 5 needs 1 and 2. PR 6 needs 3 and 5.
+- *(Spec 0053, the plan of phase 5c; the owner, 2026-12-10)*: one pass with 0053's phase 5c. PR 2
+  lands before 0053's bootstrap pull requests (5c-5, 5c-6), and declares `serve.multi_tenant:
+  true` in the CI configurations that use several tenants or the long form: the kind job,
+  `web/console/e2e/run.sh`, the air-gapped page and Terraform's `examples/trial.tfvars`; the Bicep
+  template (and so `deploy/azure/managed-app-live.sh` and a Marketplace install) sets
+  `serve.default_tenant` to its section's tenant instead, so the single-tenant rule takes the name
+  the section gives until PR 6 drops the form's tenant-name field *(drafting)*. PR 3 carries 0053's
+  scripts (the chart's notes and a bootstrap case, the kind job through a bootstrap, the live
+  recipes following the tenant's own source); PR 6 its templates (Bicep's and Terraform's bootstrap) and the removal of spec 0053's
+  history from every docs page but `upgrading.md`.
 - **Enterest**: `serve.multi_tenant: true` in its kista's configuration, before the upgrade.
   Nothing else: it manages through the API and builds long prefixes itself. Two things to check
   there, not changes: any bench script that calls `kista admin` with a positional tenant, and
