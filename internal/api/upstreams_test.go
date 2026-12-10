@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -356,14 +358,20 @@ func TestPullThroughOffers(t *testing.T) {
 // settings; an upstream takes one by name.
 func TestUpstreamCredentials(t *testing.T) {
 	m := newMgmt(t)
+	const secret = "T-sub-secret" // the credential's token: answered nowhere, nor its file
+	tokenFile := filepath.Join(t.TempDir(), "run-secrets-token")
+	if err := os.WriteFile(tokenFile, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	creds, err := credential.New([]config.Credential{{Name: "sub", Prefixes: []string{"https://repo.example/acme/"},
-		Kind: "token_file", TokenFile: "/run/secrets/token"}}, credential.Deps{})
+		Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m.ups.Credentials = credential.Configured(creds)
 	r := m.call(t, "GET", "/api/v1/credentials", m.toks["server admin"], "")
-	if r.status != 200 || !strings.Contains(string(r.body), `"name":"sub"`) || strings.Contains(string(r.body), "/run/secrets") {
+	if r.status != 200 || !strings.Contains(string(r.body), `"name":"sub"`) || strings.Contains(string(r.body), "run-secrets") ||
+		strings.Contains(string(r.body), secret) {
 		t.Fatalf("credentials: %d %s", r.status, r.body)
 	}
 	if r := m.call(t, "GET", "/api/v1/credentials", m.toks["tenant admin"], ""); r.status != 404 {
@@ -380,6 +388,23 @@ func TestUpstreamCredentials(t *testing.T) {
 	for body, want := range map[string]int{`{"credential":"sub"}`: 400, `{}`: 400, `{"credential":""}`: 200} {
 		if r := m.call(t, "POST", U+"/core/credential", ta, body, "If-Match", "*"); r.status != want {
 			t.Errorf("%s: %d %s", body, r.status, r.body)
+		}
+	}
+	// an upstream naming the credential answers its name, never its token or where it is kept (the
+	// coordinator's review of 5b-6: the server's upstream routes)
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		u := store.Upstream{Name: "repo", Kind: store.UpstreamRepo, Prefix: "https://repo.example/acme/x", Mode: store.ModeMirror,
+			Visibility: store.Private, State: store.UpstreamActive, CreatedBy: "os:1:t", Credential: "sub",
+			Platforms: []string{"linux_amd64"}, Keys: []string{"sha256:" + strings.Repeat("a", 64)}}
+		return tx.InsertUpstream(ctx, &u)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{U + "/repo", U} {
+		r := m.call(t, "GET", path, ta, "")
+		if r.status != 200 || !strings.Contains(string(r.body), `"credential":"sub"`) || strings.Contains(string(r.body), "run-secrets") ||
+			strings.Contains(string(r.body), secret) {
+			t.Fatalf("%s: %d %s", path, r.status, r.body)
 		}
 	}
 }

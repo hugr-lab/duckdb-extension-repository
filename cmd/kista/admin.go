@@ -179,12 +179,14 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   lift a version's take-back (the server's alone): its builds are served
                                                   again and placed by the rules that never placed them, and an
                                                   upstream's version is fetched again
-  catalogue meta <tenant> <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
+  catalogue meta [<tenant>] <source> <name> [-summary <text>] [-icon <file.png>] [-docs <url>] [-homepage <url>]
                  [-repository <url>] [-license <text>] [-clear-summary] [-clear-icon] [-clear-docs] [-clear-homepage]
                  [-clear-repository] [-clear-license] [-type t]
                                                   an entry's metadata: its icon and summary (spec 0036), its links
                                                   and its licence text (spec 0050): without a flag, printed; a
-                                                  member not named keeps its value. It reads, then
+                                                  member not named keeps its value; without a tenant, the
+                                                  server's, of any source (an upstream's, a deleted
+                                                  tenant's: spec 0053 phase 5b-6). It reads, then
                                                   writes the whole metadata: a text member someone
                                                   else changed between the two is overwritten (only
                                                   the icon is guarded, by its hash)
@@ -2702,6 +2704,8 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 		})
 	case sub == "meta" && len(pos) == 3:
 		return a.catalogueMeta(ctx, pos, typ, metaFlags, edit)
+	case sub == "meta" && len(pos) == 2: // spec 0053 phase 5b-6: the server's, any source (an upstream's, a deleted tenant's)
+		return a.catalogueMeta(ctx, append([]string{""}, pos...), typ, metaFlags, edit)
 	case sub == "take-back" && len(pos) == 3 && *reason != "": // spec 0053 phase 5b-1: the server's, any source
 		tb, err := a.svc.Releases.TakeBack(ctx, a.actor, "", pos[0], typ, pos[1], pos[2], *reason)
 		if err != nil {
@@ -2912,7 +2916,7 @@ func (a *adminCmd) catalogueMeta(ctx context.Context, pos []string, typ string, 
 	if err != nil {
 		return err
 	}
-	a.logf("catalogue meta %s %s %s", pos[0], pos[1], pos[2])
+	a.logf("catalogue meta %s", strings.Join(slices.DeleteFunc(slices.Clone(pos), func(s string) bool { return s == "" }), " "))
 	a.printMeta(v, true)
 	return nil
 }

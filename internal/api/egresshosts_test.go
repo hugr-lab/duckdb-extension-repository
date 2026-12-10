@@ -119,7 +119,7 @@ func TestEgressHostsAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 			if d.Reason == "egress-host" {
-				n += max(d.Count, 1)
+				n += d.Count
 				hosts = append(hosts, d.Host)
 			}
 		}

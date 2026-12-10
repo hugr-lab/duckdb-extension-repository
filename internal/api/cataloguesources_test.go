@@ -256,8 +256,42 @@ func TestCatalogueSources(t *testing.T) {
 		}
 	}
 	call(404, "PUT", "/api/v1/catalogue/upstream:nosuch/extensions/json/meta", sa, `{"summary":"x"}`)
+	// the server's route reads too (the coordinator's review of 5b-6), who wrote it shown; a tenant's
+	// token is not found there
+	if r := call(200, "GET", "/api/v1"+umeta, sa, "").json(t); r["summary"] != "JSON" || r["set_by"] == nil {
+		t.Fatalf("the server reads the upstream's: %v", r)
+	}
+	for _, tok := range []string{ta, oa} {
+		call(404, "GET", "/api/v1"+umeta, tok, "")
+	}
+	// and names a deleted tenant's source, which a tenant's route answers as no source
+	gt, err := m.env.ten.CreateTenant(ctx, admin, "gone", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.st.InTx(ctx, "", func(tx *store.Tx) error {
+		b := store.Build{Source: store.TenantSource(gt.ID), Name: "geo", PackageVersion: "1.0", Platform: "linux_amd64", ABI: store.ABICPP,
+			DuckDBVersion: "v2.0.0", BodyHash: strings.Repeat("6", 64), Origin: "admin", Visibility: store.Public, Checked: true, CreatedBy: "os:1:t"}
+		return tx.FindOrInsertBuild(ctx, gt.ID, &b)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.env.ten.SetTenantState(ctx, admin, "gone", store.TenantSuspended, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.env.ten.Delete(ctx, admin, "gone", 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	const gmeta = "/catalogue/tenant:gone/extensions/geo/meta"
+	if r := call(200, "PUT", "/api/v1"+gmeta, sa, `{"summary":"Kept"}`).json(t); r["summary"] != "Kept" {
+		t.Fatalf("the server writes a deleted tenant's: %v", r)
+	}
+	if r := call(200, "GET", "/api/v1"+gmeta, sa, "").json(t); r["summary"] != "Kept" {
+		t.Fatalf("the server reads a deleted tenant's: %v", r)
+	}
+	call(404, "GET", "/api/v1/tenants/acme"+gmeta, ta, "")
 	evs, err := m.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "catalogue.meta", Limit: 10})
-	if err != nil || len(evs) == 0 || !strings.Contains(evs[0].Data, `"source":"upstream:repo"`) {
+	if err != nil || !slices.ContainsFunc(evs, func(e store.Event) bool { return strings.Contains(e.Data, `"source":"upstream:repo"`) }) {
 		t.Fatalf("the server's catalogue.meta: %+v %v", evs, err)
 	}
 }

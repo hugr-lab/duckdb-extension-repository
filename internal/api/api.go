@@ -690,9 +690,11 @@ func init() {
 			http.MethodPut: {access: tenantCaller, manage: true, body: true, publishers: true, handle: (*Handler).setEntryMeta}}},
 		{"tenants/{t}/catalogue/{source}/extensions/{ext}/icon", map[string]rule{
 			http.MethodGet: {access: tenantCaller, manage: true, publishers: true, handle: (*Handler).entryIcon}}},
-		// spec 0053 phase 5b-6: a server administrator writes any source's entry's metadata, an
-		// upstream's above all ({source}: tenant:<name>, upstream:<name> or upstream-id:<id>)
-		{"catalogue/{source}/extensions/{ext}/meta", map[string]rule{http.MethodPut: mb(serverAdmin, (*Handler).setEntryMeta)}},
+		// spec 0053 phase 5b-6: a server administrator reads and writes any source's entry's metadata, an
+		// upstream's above all, a deleted tenant's too ({source}: tenant:<name>, upstream:<name> or
+		// upstream-id:<id>)
+		{"catalogue/{source}/extensions/{ext}/meta", map[string]rule{http.MethodGet: m(serverAdmin, (*Handler).entryMeta),
+			http.MethodPut: mb(serverAdmin, (*Handler).setEntryMeta)}},
 		// spec 0053 phase 5b-1: a server administrator takes back a version of any source (tenant:<name>,
 		// upstream:<name> or upstream-id:<id>: phase 5b-5), reads every take-back and lifts any
 		{"catalogue/{source}/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(serverAdmin, (*Handler).serverTakeBack)}},

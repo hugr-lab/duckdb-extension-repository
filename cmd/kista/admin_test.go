@@ -336,6 +336,15 @@ func TestAdminCLI(t *testing.T) {
 	if got := run(0, "catalogue", "show", "acme", "tenant:acme", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
 		t.Fatalf("catalogue show with the links: %q", got)
 	}
+	// without a tenant: the server's route, any source (spec 0053 phase 5b-6, the coordinator's review)
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor"); !strings.Contains(got, "homepage: https://tresor.example\n") {
+		t.Fatalf("catalogue meta without a tenant reads: %q", got)
+	}
+	if got := run(0, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "Secrets kept"); !strings.Contains(got, "summary: Secrets kept\n") {
+		t.Fatalf("catalogue meta without a tenant writes: %q", got)
+	}
+	run(0, "catalogue", "meta", "tenant:acme", "tresor", "-summary", "Secrets")
+	run(2, "catalogue", "meta", "tresor")                                                        // a source and a name, at least
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-docs", "http://docs.example") // not https
 	run(1, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-license", "two\nlines")
 	run(2, "catalogue", "meta", "acme", "tenant:acme", "tresor", "-homepage", "https://x.example", "-clear-homepage") // contradicting flags
