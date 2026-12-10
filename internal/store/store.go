@@ -183,6 +183,26 @@ func ValidName(name string) error {
 	return nil
 }
 
+// reservedFirstSegments are first path segments reserved for routes a later release may add at the
+// root (spec 0051, reviewed once for the major): a probe's, a container registry's, an identity
+// flow's and a web bundle's. A creation rule only: ValidName takes them, so a row made before keeps
+// being served, and an upstream's or a bundle's tenant of the name stays valid.
+var reservedFirstSegments = map[string]bool{
+	"livez": true, "v2": true, "auth": true, "oauth": true, "login": true, "assets": true,
+}
+
+// ValidNewName is ValidName for a tenant or a channel being made (spec 0051): a name a later route
+// at the root may take is refused too.
+func ValidNewName(name string) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	if reservedFirstSegments[name] {
+		return fmt.Errorf("%w: name %q is reserved for a route at the server's root", ErrInvalid, name)
+	}
+	return nil
+}
+
 var versionRule = regexp.MustCompile(`^(v\d+\.\d+\.\d+(-[a-z0-9.]+)?|[0-9a-f]{10})$`)
 
 // ValidDuckDBVersion checks a DuckDB version name: a release tag (v2.0.0) or a 10-character source id.

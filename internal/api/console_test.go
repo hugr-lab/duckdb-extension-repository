@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/api"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
@@ -106,5 +107,24 @@ func TestConsoleRoutes(t *testing.T) {
 	}
 	if r := m.call(t, "GET", T+"/console", "", ""); r.status != 404 {
 		t.Errorf("a suspended tenant's console: %d", r.status)
+	}
+}
+
+// Spec 0051: a single-tenant server's console answer names its tenant (the landing reads it); a
+// multi-tenant server's has no such member.
+func TestConsoleDefaultTenant(t *testing.T) {
+	multi := newMgmt(t)
+	if r := multi.call(t, "GET", "/api/v1/console", "", ""); r.status != 200 {
+		t.Fatalf("a multi-tenant server's console: %d %s", r.status, r.body)
+	} else if _, ok := r.json(t)["default_tenant"]; ok {
+		t.Errorf("a multi-tenant server names a default tenant: %s", r.body)
+	}
+	single := newMgmt(t, func(o *api.Options) {
+		c := *o.Console
+		c.DefaultTenant = "main"
+		o.Console = &c
+	})
+	if r := single.call(t, "GET", "/api/v1/console", "", ""); r.status != 200 || r.json(t)["default_tenant"] != "main" {
+		t.Errorf("a single-tenant server's console: %d %s", r.status, r.body)
 	}
 }

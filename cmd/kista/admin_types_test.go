@@ -19,7 +19,7 @@ func TestAdminPackageTypes(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "kista.yaml")
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
-		"signers: { file_dir: "+dir+" }\n"), 0o600)
+		"signers: { file_dir: "+dir+" }\nserve: { multi_tenant: true }\n"), 0o600)
 	run := func(want int, args ...string) string {
 		t.Helper()
 		var out, errw bytes.Buffer

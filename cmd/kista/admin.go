@@ -311,7 +311,18 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "kista admin:", err)
 			return 1
 		}
-		s.Close()
+		defer s.Close()
+		// spec 0051: a single-tenant server's tenant, made on a fresh store
+		if rest[0] == "migrate" {
+			made, err := app.FreshTenant(ctx, cfg, s)
+			if err != nil {
+				fmt.Fprintln(stderr, "kista admin:", err)
+				return 1
+			}
+			if made {
+				fmt.Fprintf(stderr, "admin tenant create %s (a fresh store: the single-tenant server's tenant) by %s\n", cfg.DefaultTenant(), authz.Bootstrap)
+			}
+		}
 		fmt.Fprintln(stdout, "schema ok")
 		return 0
 	}
@@ -2407,6 +2418,9 @@ func (a *adminCmd) bundleExport(ctx context.Context, planFile, keyFile, out stri
 	host, _ := os.Hostname()
 	o.Holder = fmt.Sprintf("admin/%s/%d", host, os.Getpid())
 	o.PublicURL, o.Version = a.cfg.Serve.PublicURL, "kista "+app.Version
+	if o.Layout, err = app.Layout(ctx, a.cfg, a.svc.Store); err != nil { // spec 0051: both forms of an own channel
+		return err
+	}
 	res, err := a.svc.Upstreams.Export(ctx, a.actor, tmp, o)
 	if err != nil {
 		return err

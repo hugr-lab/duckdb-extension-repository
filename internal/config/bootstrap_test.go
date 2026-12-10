@@ -12,7 +12,7 @@ func TestBootstrapConfig(t *testing.T) {
 	const ok = `
 bootstrap:
   versions: [ { version: v1.4.1, kind: release, c_apis: [v1.2.0] } ]
-  tenant: { name: acme, display_name: Acme, audiences: [api://kista-acme] }
+  tenant: { name: main, display_name: Acme, audiences: [api://kista-acme] }
   channels: [ { name: prod, kind: signed, versions: [v1.4.1], key: "azure:kista-channel/abc" } ]
   issuer:
     name: entra
@@ -31,50 +31,50 @@ bootstrap:
 	}
 	const server = "auth: { server_issuers: [ { name: ops, url: 'https://login.example/tid/v2.0', required_claims: { tid: t1 } } ], server_audiences: [api://kista] }\n"
 	for name, c := range map[string]struct{ file, want string }{
-		"no tenant":                        {base + "bootstrap: { channels: [ { name: prod, kind: signed, key: 'file:a.pem' } ] }\n", "needs a tenant"},
+		"no tenant, multi-tenant":          {base + "serve: { multi_tenant: true }\nbootstrap: { channels: [ { name: prod, kind: signed, key: 'file:a.pem' } ] }\n", "bootstrap.tenant.name is required"},
 		"a reserved tenant name":           {base + "bootstrap: { tenant: { name: api } }\n", "reserved"},
-		"a domain (spec 0053: one)":        {base + "bootstrap: { tenant: { name: acme, domain: default } }\n", "field domain not found"},
-		"a signed channel without a key":   {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: prod, kind: signed } ] }\n", "signer reference"},
-		"a passthrough channel with a key": {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: core, kind: passthrough, key: 'file:a.pem' } ] }\n", "holds no key"},
-		"a bad DuckDB version":             {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: prod, kind: signed, key: 'file:a.pem', versions: [latest] } ] }\n", "DuckDB version"},
-		"a principal of another issuer": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"a domain (spec 0053: one)":        {base + "bootstrap: { tenant: { name: main, domain: default } }\n", "field domain not found"},
+		"a signed channel without a key":   {base + "bootstrap: { tenant: { name: main }, channels: [ { name: prod, kind: signed } ] }\n", "signer reference"},
+		"a passthrough channel with a key": {base + "bootstrap: { tenant: { name: main }, channels: [ { name: core, kind: passthrough, key: 'file:a.pem' } ] }\n", "holds no key"},
+		"a bad DuckDB version":             {base + "bootstrap: { tenant: { name: main }, channels: [ { name: prod, kind: signed, key: 'file:a.pem', versions: [latest] } ] }\n", "DuckDB version"},
+		"a principal of another issuer": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "role:other|x", verbs: [admin] } ] }
 `, "principal of bootstrap.issuer"},
-		"an unknown verb": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"an unknown verb": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "role:entra|x", verbs: [own] } ] }
 `, "verbs"},
 		// spec 0053 phase 5b-1: publish is no grant's verb
-		"publish": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"publish": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "client:entra|ci", verbs: [publish] } ] }
 `, "publish is no grant verb"},
-		"admin to a client": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"admin to a client": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "client:entra|app", verbs: [admin] } ] }
 `, "never an administrator"},
-		"a console audience not the tenant's": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x', console: { client_id: c, audience: api://other } } }
+		"a console audience not the tenant's": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x', console: { client_id: c, audience: api://other } } }
 `, "one of bootstrap.tenant.audiences"},
-		"an issuer-wide principal": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"an issuer-wide principal": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "issuer:entra", verbs: [install] } ] }
 `, "issuer-wide"},
-		"an extension group grant": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"an extension group grant": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "role:entra|x", verbs: [admin], extension_group: core } ] }
 `, "makes no extension groups"},
-		"a grant twice": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"a grant twice": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "role:entra|x", verbs: [admin, install] }, { principal: "role:entra|x", verbs: [install, admin] } ] }
 `, "listed twice"},
-		"audit of one type": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"audit of one type": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   grants: [ { principal: "role:entra|x", verbs: [audit], package_type: duckdb_extension } ] }
 `, "audit is granted on the tenant of every package type"},
-		"a channel's grant twice, by its type": {base + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/x' },
+		"a channel's grant twice, by its type": {base + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/x' },
   channels: [ { name: prod, kind: signed, key: 'file:a.pem' } ],
   grants: [ { principal: "role:entra|x", verbs: [install], channel: prod }, { principal: "role:entra|x", verbs: [install], channel: prod, package_type: duckdb_extension } ] }
 `, "listed twice"},
-		"a key on two channels":        {base + "bootstrap: { tenant: { name: acme }, channels: [ { name: a, kind: signed, key: 'file:k.pem' }, { name: b, kind: signed, key: 'file:k.pem' } ] }\n", "listed twice"},
-		"an audience under public_url": {base + "serve: { public_url: 'https://kista.example' }\nbootstrap: { tenant: { name: acme, audiences: ['https://kista.example/acme'] } }\n", "under serve.public_url"},
-		"an http issuer":               {base + "bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'http://login.example/x' } }\n", "bootstrap.issuer"},
-		"a console at a server issuer": {base + server + `bootstrap: { tenant: { name: acme }, issuer: { name: entra, url: 'https://login.example/tid/v2.0', console: { client_id: c } } }
+		"a key on two channels":        {base + "bootstrap: { tenant: { name: main }, channels: [ { name: a, kind: signed, key: 'file:k.pem' }, { name: b, kind: signed, key: 'file:k.pem' } ] }\n", "listed twice"},
+		"an audience under public_url": {base + "serve: { public_url: 'https://kista.example' }\nbootstrap: { tenant: { name: main, audiences: ['https://kista.example/main'] } }\n", "under serve.public_url"},
+		"an http issuer":               {base + "bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'http://login.example/x' } }\n", "bootstrap.issuer"},
+		"a console at a server issuer": {base + server + `bootstrap: { tenant: { name: main }, issuer: { name: entra, url: 'https://login.example/tid/v2.0', console: { client_id: c } } }
 `, "server issuer ops's URL"},
 		// spec 0053 phase 5b-4: the client key is the server's setting, upstreams.client_key
-		"a client key": {base + "bootstrap: { tenant: { name: acme }, client_key: 'file:c.pem' }\n", "field client_key not found"},
+		"a client key": {base + "bootstrap: { tenant: { name: main }, client_key: 'file:c.pem' }\n", "field client_key not found"},
 	} {
 		if _, err := Load(write(t, c.file), nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
@@ -96,7 +96,7 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 `
 	sec := func(ups string) string {
 		return base + creds + `bootstrap:
-  tenant: { name: acme }
+  tenant: { name: main }
   channels:
     - { name: prod, kind: signed, versions: [v1.4.1], key: "file:a.pem" }
     - { name: core, kind: passthrough, versions: [v1.4.1] }
@@ -131,7 +131,7 @@ func TestBootstrapUpstreamsConfig(t *testing.T) {
 		t.Fatalf("a name on two upstreams: %v", err)
 	}
 	for name, c := range map[string]struct{ file, want string }{
-		"no tenant":             {base + "bootstrap: { upstreams: [ { name: c, kind: duckdb-core } ] }\n", "needs a tenant"},
+		"no channel":            {base + "bootstrap: { upstreams: [ { name: c, kind: duckdb-core } ] }\n", `channel "" is none of bootstrap.channels`},
 		"a name twice":          {sec(core + core), `upstream "core" is listed twice`},
 		"an unknown channel":    {sec("    - { name: c, kind: duckdb-core, channel: nope, platforms: [linux_amd64], extensions: [{ name: httpfs }] }\n"), "none of bootstrap.channels"},
 		"bundle mode":           {sec(repo(", mode: bundle")), "bundle mode is an operator's"},
@@ -211,7 +211,7 @@ func TestBootstrapUpstreamsLimits(t *testing.T) {
 	const fp = "sha256:" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	sec := func(versions, ups string) string {
 		return base + `bootstrap:
-  tenant: { name: acme }
+  tenant: { name: main }
   channels:
     - { name: prod, kind: signed, versions: [` + versions + `], key: "file:a.pem" }
     - { name: core, kind: passthrough, versions: [v1.4.1] }
@@ -269,5 +269,60 @@ func TestBootstrapUpstreamsLimits(t *testing.T) {
 	j2, _ := json.Marshal(b.Defaulted())
 	if string(j1) != string(j2) || strings.Contains(string(j1), "upstreams") {
 		t.Fatalf("the section's JSON changed: %s / %s", j1, j2)
+	}
+}
+
+// Spec 0051: the bootstrap's tenant on each flavour. On a single-tenant server a section that names
+// a tenant's parts is the server's tenant's, its name written or left out (one section, read the
+// same); a section without them is the server's. On a multi-tenant server a section without a
+// tenant is the server's, and one naming a tenant's parts needs the tenant's name.
+func TestBootstrapTenantRule(t *testing.T) {
+	const parts = "channels: [ { name: prod, kind: signed, key: 'file:a.pem' } ], issuer: { name: entra, url: 'https://login.example/x' }, " +
+		"grants: [ { principal: 'role:entra|x', verbs: [admin] } ]"
+	load := func(t *testing.T, file string) (Config, error) {
+		t.Helper()
+		return Load(write(t, base+file), nil)
+	}
+	for name, c := range map[string]struct{ file, tenant string }{
+		"single, no name":             {"bootstrap: { " + parts + " }\n", "main"},
+		"single, its name":            {"bootstrap: { tenant: { name: main }, " + parts + " }\n", "main"},
+		"single, a display name":      {"bootstrap: { tenant: { display_name: Main } }\n", "main"},
+		"single, the tenant's limits": {"bootstrap: { tenant: { limits: { channels: 5 } } }\n", "main"},
+		"single, versions alone":      {"bootstrap: { versions: [ { version: v2.0.1, kind: release } ] }\n", ""},
+		"single acme, no name":        {"serve: { default_tenant: acme }\nbootstrap: { " + parts + " }\n", "acme"},
+		"single acme, its name":       {"serve: { default_tenant: acme }\nbootstrap: { tenant: { name: acme } }\n", "acme"},
+		"multi, a tenant":             {"serve: { multi_tenant: true }\nbootstrap: { tenant: { name: acme }, " + parts + " }\n", "acme"},
+		"multi, versions alone":       {"serve: { multi_tenant: true }\nbootstrap: { versions: [ { version: v2.0.1, kind: release } ] }\n", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load(t, c.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Bootstrap.Tenant.Name != c.tenant || !cfg.Bootstrap.Set() {
+				t.Fatalf("the section's tenant: %q (set %v), want %q", cfg.Bootstrap.Tenant.Name, cfg.Bootstrap.Set(), c.tenant)
+			}
+		})
+	}
+	// one section, its name written or left out
+	a, errA := load(t, "bootstrap: { "+parts+" }\n")
+	b, errB := load(t, "bootstrap: { tenant: { name: main }, "+parts+" }\n")
+	if errA != nil || errB != nil {
+		t.Fatal(errA, errB)
+	}
+	ja, _ := json.Marshal(a.Bootstrap)
+	jb, _ := json.Marshal(b.Bootstrap)
+	if string(ja) != string(jb) {
+		t.Fatalf("the name left out: %s; written: %s", ja, jb)
+	}
+	for name, c := range map[string]struct{ file, want string }{
+		"single, another tenant":     {"bootstrap: { tenant: { name: acme } }\n", "acme is not this single-tenant server's tenant main"},
+		"single acme, main":          {"serve: { default_tenant: acme }\nbootstrap: { tenant: { name: main } }\n", "main is not this single-tenant server's tenant acme"},
+		"multi, parts without name":  {"serve: { multi_tenant: true }\nbootstrap: { " + parts + " }\n", "bootstrap.tenant.name is required"},
+		"multi, a display name only": {"serve: { multi_tenant: true }\nbootstrap: { tenant: { display_name: Acme } }\n", "bootstrap.tenant.name is required"},
+	} {
+		if _, err := load(t, c.file); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
 	}
 }

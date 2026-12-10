@@ -24,7 +24,8 @@ func ConsoleInfo(cfg config.Config) *api.Console {
 	for _, s := range cfg.Auth.ServerIssuers {
 		urls[s.Name] = s.URL
 	}
-	c := &api.Console{Environment: cfg.UI.Environment, AdminTokenMaxAge: int64(cfg.AdminTokenMaxAge().Seconds())}
+	c := &api.Console{Environment: cfg.UI.Environment, AdminTokenMaxAge: int64(cfg.AdminTokenMaxAge().Seconds()),
+		DefaultTenant: cfg.DefaultTenant()}
 	if auds := cfg.ServerAudiences(); len(auds) > 0 {
 		c.Audience = auds[0]
 	}

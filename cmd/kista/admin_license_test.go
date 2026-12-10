@@ -40,7 +40,8 @@ func TestAdminLicense(t *testing.T) {
 	}
 	db := filepath.Join(dir, "k.db")
 	cfg := filepath.Join(dir, "kista.yaml")
-	if err := os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+db+" } }\nsigners: { file_dir: "+keys+" }\n"),
+	if err := os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+db+" } }\nsigners: { file_dir: "+keys+" }\n"+
+		"serve: { multi_tenant: true }\n"),
 		0o600); err != nil {
 		t.Fatal(err)
 	}

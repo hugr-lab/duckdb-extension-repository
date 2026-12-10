@@ -1,7 +1,8 @@
 // Package bootstrap applies the configuration's bootstrap section once (spec 0020 phase 4a): the
 // DuckDB versions and one tenant with its audiences, channels, keys, issuer, console client and
-// grants, made through the services the admin commands call. It checks everything before any
-// write, never changes what exists, and records that it was applied.
+// grants, made through the services the admin commands call. A section without a tenant is the
+// server's: its versions alone (spec 0051). It checks everything before any write, never changes
+// what exists, and records that it was applied.
 package bootstrap
 
 import (
@@ -366,7 +367,7 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 	}
 	if rec, err := d.Store.GetBootstrap(ctx); err == nil && rec.State == store.BootstrapPending {
 		if rec.Tenant != b.Tenant.Name {
-			item("bootstrap", rec.Tenant, Refused, "a bootstrap of tenant %s did not finish: kista admin bootstrap -rearm", rec.Tenant)
+			item("bootstrap", rec.Tenant, Refused, "a bootstrap of %s did not finish: kista admin bootstrap -rearm", sectionOf(rec.Tenant))
 			return p, nil
 		}
 		p.Resumed = true
@@ -411,13 +412,21 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("version", v.Version, Same, "")
 		}
 	}
-	// the tenant
+	// the tenant; a section without one is the server's, its versions alone (spec 0051: the
+	// configuration refuses one naming a tenant's parts)
 	b = b.Defaulted()
 	tb := b.Tenant
+	if tb.Name == "" {
+		return p, nil
+	}
 	t, err := d.Store.GetTenantAny(ctx, tb.Name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		item("tenant", tb.Name, Create, "")
+		if err := store.ValidNewName(tb.Name); err != nil { // spec 0051: a creation rule
+			item("tenant", tb.Name, Refused, "%v", err)
+		} else {
+			item("tenant", tb.Name, Create, "")
+		}
 	case err != nil:
 		return p, err
 	default:
@@ -480,7 +489,15 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 		}
 		switch {
 		case !exists:
-			item("channel", cb.Name, Create, "")
+			// spec 0051: the rules a channel is made by, checked before anything is applied (never at
+			// a start that finds it made)
+			if why, err := d.newChannelRefusal(ctx, tb.Name, cb.Name); err != nil {
+				return p, err
+			} else if why != "" {
+				item("channel", cb.Name, Refused, "%s", why)
+			} else {
+				item("channel", cb.Name, Create, "")
+			}
 		case ch.Kind != cb.Kind:
 			item("channel", cb.Name, Refused, "it is %s, not %s", ch.Kind, cb.Kind)
 		default:
@@ -626,6 +643,50 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 		item("tenant", tb.Name, Refused, "it exists and the bootstrap would change it: kista admin bootstrap -adopt")
 	}
 	return p, nil
+}
+
+// newChannelRefusal is why a section's channel may not be made in tenant (spec 0051), "" when it may:
+// a name a later route at the root may take; on a single-tenant server, a tenant's name (a deleted
+// tenant's too, and the section's own tenant's, made in the same run), whose short address would be
+// that tenant's long one.
+func (d Deps) newChannelRefusal(ctx context.Context, tenant, channel string) (string, error) {
+	if err := store.ValidNewName(channel); err != nil {
+		return err.Error(), nil
+	}
+	if d.Tenants == nil || d.Tenants.DefaultTenant == "" {
+		return "", nil
+	}
+	held := channel == tenant
+	if !held {
+		_, err := d.Store.GetTenantAny(ctx, channel)
+		switch {
+		case err == nil:
+			held = true
+		case !errors.Is(err, store.ErrNotFound):
+			return "", err
+		}
+	}
+	if held {
+		return "the name is a tenant's: on a single-tenant server https://<host>/" + channel + "/… is that tenant's address", nil
+	}
+	return "", nil
+}
+
+// sectionOf names a section by its tenant: the server's when it has none (spec 0051).
+func sectionOf(tenant string) string {
+	if tenant == "" {
+		return "the server's section"
+	}
+	return "tenant " + tenant
+}
+
+// subjectOf is a bootstrap event's subject: its tenant, or the server for a section without one
+// (spec 0051).
+func subjectOf(tenant string) string {
+	if tenant == "" {
+		return "server"
+	}
+	return "tenant:" + tenant
 }
 
 // issuerDiff names the first field the existing issuer has otherwise than the section's (checked,
@@ -839,9 +900,11 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("follow", followKey(ub))
 		}
 	}
-	t, err := d.Store.GetTenant(ctx, tb.Name)
-	if err != nil {
-		return res, err
+	var t store.Tenant // none for the server's section (spec 0051): its events are the server's
+	if tb.Name != "" {
+		if t, err = d.Store.GetTenant(ctx, tb.Name); err != nil {
+			return res, err
+		}
 	}
 	rec := store.Bootstrap{Tenant: tb.Name, Digest: digest, SeenDigest: digest, Section: section, Actor: a.String()}
 	err = d.Store.InTx(ctx, "", func(tx *store.Tx) error {
@@ -854,7 +917,7 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 		if err := tx.ApplyBootstrap(ctx, &rec); err != nil {
 			return err
 		}
-		return tx.Event(ctx, t.ID, a.String(), "bootstrap.apply", "tenant:"+t.Name, map[string]any{"tenant": t.Name,
+		return tx.Event(ctx, t.ID, a.String(), "bootstrap.apply", subjectOf(tb.Name), map[string]any{"tenant": tb.Name,
 			"digest": digest, "source": o.Source, "version": o.Version, "host": o.Host, "created": created})
 	})
 	if errors.Is(err, store.ErrExists) {
@@ -886,7 +949,7 @@ func Accept(ctx context.Context, d Deps, b config.Bootstrap, a authz.Actor) erro
 		if err := tx.AcceptBootstrap(ctx, digest, section); err != nil {
 			return err
 		}
-		return tx.Event(ctx, tenantID(ctx, d, rec.Tenant), a.String(), "bootstrap.accept", "tenant:"+rec.Tenant,
+		return tx.Event(ctx, tenantID(ctx, d, rec.Tenant), a.String(), "bootstrap.accept", subjectOf(rec.Tenant),
 			map[string]any{"tenant": rec.Tenant, "digest": digest, "previous": rec.Digest})
 	})
 }
@@ -902,13 +965,16 @@ func Rearm(ctx context.Context, d Deps, a authz.Actor) error {
 		if _, err := tx.DeleteBootstrap(ctx); err != nil {
 			return err
 		}
-		return tx.Event(ctx, tenantID(ctx, d, rec.Tenant), a.String(), "bootstrap.rearm", "tenant:"+rec.Tenant,
+		return tx.Event(ctx, tenantID(ctx, d, rec.Tenant), a.String(), "bootstrap.rearm", subjectOf(rec.Tenant),
 			map[string]any{"tenant": rec.Tenant, "digest": rec.Digest})
 	})
 }
 
-// tenantID is a tenant's id for an event; "" (the server's) when it is gone.
+// tenantID is a tenant's id for an event; "" (the server's) when it is gone or there is none.
 func tenantID(ctx context.Context, d Deps, name string) string {
+	if name == "" {
+		return ""
+	}
 	t, err := d.Store.GetTenant(ctx, name)
 	if err != nil {
 		return ""

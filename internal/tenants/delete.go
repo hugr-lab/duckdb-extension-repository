@@ -36,6 +36,10 @@ func (s *Service) Delete(ctx context.Context, a authz.Actor, name string, expect
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return store.Tenant{}, store.Deletion{}, err
 	}
+	if s.DefaultTenant != "" && name == s.DefaultTenant { // spec 0051: the host's short prefixes are its
+		return store.Tenant{}, store.Deletion{}, &Refusal{fmt.Sprintf("tenant %s is this single-tenant server's tenant "+
+			"(serve.default_tenant): it is not deleted while it is the default", name)}
+	}
 	var t store.Tenant
 	var d store.Deletion
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {

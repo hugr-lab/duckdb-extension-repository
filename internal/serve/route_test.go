@@ -11,13 +11,15 @@ import (
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/info"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // oldParseRoute is the parser as it was before spec 0051's PR 0 made it a prefix step and a route
-// table, kept verbatim as the oracle: that pull request changes no answer for any path. It is
-// retired when the short form lands and the two parsers part on purpose.
+// table, kept verbatim as the oracle of a multi-tenant server's layout, the long form alone: that
+// pull request changed no answer for any path, and a multi-tenant server's answers are still its.
+// A single-tenant server's short form is held against the long form (TestRouteShortSameAsLong).
 func oldParseRoute(r *http.Request) route {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" || !strings.HasPrefix(r.RequestURI, "/") {
 		return route{}
@@ -193,7 +195,7 @@ func sameAsOld(t testing.TB, target string) (route, bool) {
 	var got route
 	rs := requestsOf(target)
 	for _, r := range rs {
-		got = parseRoute(r)
+		got = parseRoute(r, layout.Server{})
 		want, added := oldParseRoute(r), indexRoute(r)
 		if added.kind != routeNone {
 			if want.kind != routeNone {
@@ -214,8 +216,8 @@ const (
 	long512 = long64 + long64 + long64 + long64 + long64 + long64 + long64 + long64
 )
 
-// TestRouteGolden is the route grammar written out: every kind of route in both layouts, and the
-// refusals. Each answer is also the old parser's.
+// TestRouteGolden is the route grammar written out on a multi-tenant server: every kind of route in
+// both layouts, and the refusals. Each answer is also the old parser's.
 func TestRouteGolden(t *testing.T) {
 	at := func(kind routeKind) route { return route{kind: kind, tenant: "main", channel: "prod"} }
 	flat := func(name string, gz bool) route {
@@ -324,7 +326,7 @@ func TestRouteGolden(t *testing.T) {
 		"/static/prod/-/licenses":                       {},
 		"/.well-known/prod/-/licenses":                  {},
 		"/.well-known/duckdb-extension-repo.json":       {},
-		"/prod/.well-known/duckdb-extension-repo.json":  {}, // the short form is not answered yet
+		"/prod/.well-known/duckdb-extension-repo.json":  {}, // a multi-tenant server has no short form
 		"/prod/-/licenses":                              {},
 		"/prod/v2.0.0/linux_amd64/acl.duckdb_extension": {},
 		// under "-"
@@ -379,7 +381,7 @@ func TestRouteGolden(t *testing.T) {
 		"/main/prod/acl/1~4/v2.0.0/linux_amd64/acl.info.json":          {},
 		"/main/prod/-/1.4.2/v2.0.0/linux_amd64/-.info.json":            {},
 		"/main/prod/-/v2.0.0/acl.info.json":                            {},
-		"/prod/-/index.info.json":                                      {}, // the short form is not answered yet
+		"/prod/-/index.info.json":                                      {}, // a multi-tenant server has no short form
 		// .well-known
 		"/main/prod/.well-known/duckdb-extension-repo.json/":      {},
 		"/main/prod/.well-known/duckdb-extension-repo.json/x":     {},
@@ -709,4 +711,114 @@ func FuzzParseRoute(f *testing.F) {
 	f.Fuzz(func(t *testing.T, target string) {
 		sameAsOld(t, target)
 	})
+}
+
+// singleLayout is a single-tenant server's layout (spec 0051): its tenant main, and acme, a deleted
+// tenant whose tombstone the store keeps.
+var singleLayout = layout.New("https://kista.example").SingleTenant("main", []string{"acme"})
+
+// TestRouteShortForm is the short form written out on a single-tenant server (spec 0051): a first
+// segment that is a tenant's name is the long form, any other a channel of the default tenant; the
+// top-level routes and words are what they are on any server.
+func TestRouteShortForm(t *testing.T) {
+	at := func(kind routeKind, tenant, channel string) route {
+		return route{kind: kind, tenant: tenant, channel: channel}
+	}
+	lic := func(tenant, channel string) route { return at(routeLicenses, tenant, channel) }
+	flat := route{kind: routeFlat, tenant: "main", channel: "prod", duckdbVersion: "v2.0.0", platform: "linux_amd64", name: "acl"}
+	for target, want := range map[string]route{
+		"/healthz": {kind: routeHealthz},
+		"/readyz":  {kind: routeReadyz},
+		// the short form and the long one: one route
+		"/prod/-/licenses":                                   at(routeLicenses, "main", "prod"),
+		"/main/prod/-/licenses":                              at(routeLicenses, "main", "prod"),
+		"/prod/.well-known/duckdb-extension-repo.json":       at(routeWellKnown, "main", "prod"),
+		"/prod/v2.0.0/linux_amd64/acl.duckdb_extension":      flat,
+		"/main/prod/v2.0.0/linux_amd64/acl.duckdb_extension": flat,
+		"/prod/-/index.info.json":                            at(routeIndexRoot, "main", "prod"),
+		// a tombstone's name is the long form of a tenant that is gone: its channels answer 404
+		"/acme/prod/-/licenses": lic("acme", "prod"),
+		"/acme/-/licenses":      {},
+		// an unknown first segment is a channel of main: no route under it
+		"/other/prod/-/licenses": {},
+		"/other/-/licenses":      lic("main", "other"),
+		// the words a later release may take at the root are no names a channel is made with, but a
+		// channel made before is served (spec 0051: creation rules only)
+		"/livez/-/licenses":  lic("main", "livez"),
+		"/v2/-/licenses":     lic("main", "v2"),
+		"/auth/-/licenses":   lic("main", "auth"),
+		"/oauth/-/licenses":  lic("main", "oauth"),
+		"/login/-/licenses":  lic("main", "login"),
+		"/assets/-/licenses": lic("main", "assets"),
+		// the reserved words and the root's other segments are never a channel
+		"/api/-/licenses":                         {},
+		"/ui/-/licenses":                          {},
+		"/admin/-/licenses":                       {},
+		"/healthz/-/licenses":                     {},
+		"/readyz/-/licenses":                      {},
+		"/metrics/-/licenses":                     {},
+		"/static/-/licenses":                      {},
+		"/-/licenses":                             {},
+		"/-/prod/-/licenses":                      {},
+		"/.well-known/duckdb-extension-repo.json": {}, // the host's file: spec 0051's PR 5
+		"/Prod/-/licenses":                        {},
+		"/prod":                                   {},
+		"/prod/":                                  {},
+		"/":                                       {},
+		"/main":                                   {},
+		"/main/prod":                              {},
+		"/main/-/licenses":                        {}, // main is a tenant's name: the long form, channel "-"
+	} {
+		rs := requestsOf(target)
+		if len(rs) == 0 {
+			t.Fatalf("%q: no request can carry it", target)
+		}
+		for _, r := range rs {
+			if got := parseRoute(r, singleLayout); got != want {
+				t.Errorf("%q: %+v, want %+v", target, got, want)
+			}
+		}
+	}
+	// a multi-tenant server has no short form, and its layout's zero value reads the long one alone
+	if got := parseRoute(requestsOf("/prod/-/licenses")[0], layout.New("https://kista.example").SingleTenant("", []string{"acme"})); got != (route{}) {
+		t.Errorf("a multi-tenant server reads a short path: %+v", got)
+	}
+}
+
+// TestRouteShortSameAsLong holds the short form to the long one over the corpus (spec 0051: both
+// become one parsed route before any decision): on a single-tenant server a request whose path's
+// first segment is no tenant's name is read as the same request with the default tenant inserted
+// before its path on a multi-tenant server, and any other request as a multi-tenant server reads
+// it, which the old parser is the oracle of.
+func TestRouteShortSameAsLong(t *testing.T) {
+	names := map[string]bool{"main": true, "acme": true}
+	kinds := map[routeKind]int{}
+	for _, target := range routeCorpus() {
+		for _, r := range requestsOf(target) {
+			long := r
+			p := r.URL.EscapedPath()
+			first, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+			if strings.HasPrefix(p, "/") && p != "/healthz" && p != "/readyz" && !names[first] {
+				u := *r.URL
+				u.Path, u.RawPath = "/main"+u.Path, ""
+				if r.URL.RawPath != "" {
+					u.RawPath = "/main" + r.URL.RawPath
+				}
+				long = &http.Request{Method: r.Method, URL: &u, RequestURI: "/main" + r.RequestURI, Host: r.Host}
+			}
+			got, want := parseRoute(r, singleLayout), parseRoute(long, layout.Server{})
+			if got != want {
+				t.Fatalf("%q on a single-tenant server: %+v; %q on a multi-tenant one: %+v", target, got, long.URL.EscapedPath(), want)
+			}
+			if long != r {
+				kinds[got.kind]++
+			}
+		}
+	}
+	// the short paths reach every kind of route under a prefix
+	for k := routeWellKnown; k <= routeInfoVersioned; k++ {
+		if kinds[k] < 2 {
+			t.Errorf("the corpus's short paths reach route %s %d times", k, kinds[k])
+		}
+	}
 }
