@@ -78,19 +78,13 @@ func (s *Service) Place(ctx context.Context, a authz.Actor, tenant, channel, nam
 	case err != nil:
 		return nil, false, err
 	}
-	if err := s.takesSource(ctx, nil, ch.TenantID, src, o.Source); err != nil {
-		if !admin {
-			return nil, false, missing
-		}
-		return nil, false, err
-	}
-	// spec 0053 phase 5b-5: a removed source brings no new release (but the tenant's own removed
-	// upstream's leftovers); checked again under the channel's lock
+	// spec 0053 phase 5b-5: a removed source brings no new release; checked again under the channel's
+	// lock
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		if live, err := tx.LiveSource(ctx, src); err != nil || live {
 			return err
 		}
-		return leftover(ctx, tx, ch.TenantID, src, o.Source)
+		return leftover(o.Source)
 	}); err != nil {
 		if !admin && errors.Is(err, store.ErrInvalid) {
 			return nil, false, missing
@@ -202,7 +196,7 @@ func liveIn(placed []store.Placed, channel string) (live, private bool) {
 func (s *Service) placement(ctx context.Context, tenant string, b store.Build, source, base string, a authz.Actor, how string, private bool) item {
 	vis := base
 	cr := CredentialOf(store.Release{Origin: store.OriginPlacement, Provenance: b.Provenance})
-	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, tenant, cr, b.CreatedAt)) {
+	if private || cr != "" && (s.MayPublish == nil || !s.MayPublish(ctx, nil, cr, b.CreatedAt)) {
 		vis = store.Private
 	}
 	pm := map[string]any{}

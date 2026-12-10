@@ -48,32 +48,31 @@ func (r *Resolver) IsConfigured(name string) bool {
 }
 
 // NotConfigured reports an error of For that means "not a credential this upstream may use":
-// unknown, a file entry of other tenants, another prefix's. Any other error of For is a failed read,
+// unknown, or another prefix's. Any other error of For is a failed read,
 // and is reported as itself.
 func NotConfigured(err error) bool {
 	return errors.Is(err, ErrUnknown) || errors.Is(err, ErrNotAllowed)
 }
 
-// For returns the credential an upstream of the tenant named tenant, at prefix, may use: a file
-// entry that lists the tenant (until spec 0053's phase 5b-6) and covers the prefix, or a row that
-// covers it (who may name a row is the upstream service's: spec 0053 phase 5b-4).
-func (r *Resolver) For(ctx context.Context, name, tenant, prefix string) (*Credential, error) {
-	return r.resolve(name, tenant, prefix, func() (store.Credential, error) { return r.Rows.Store.GetCredential(ctx, name) })
+// For returns the credential an upstream at prefix may use: a file entry or a row that covers the
+// prefix (spec 0053 phase 5b-6: an upstream is the server's, so neither names tenants).
+func (r *Resolver) For(ctx context.Context, name, prefix string) (*Credential, error) {
+	return r.resolve(name, prefix, func() (store.Credential, error) { return r.Rows.Store.GetCredential(ctx, name) })
 }
 
 // ForTx is For reading through a transaction: for a caller inside one (an upstream's add or
 // change, under the credential rows' lock), so the row it reads is the one its write is checked
 // against, and no second connection is taken.
-func (r *Resolver) ForTx(ctx context.Context, tx *store.Tx, name, tenant, prefix string) (*Credential, error) {
-	return r.resolve(name, tenant, prefix, func() (store.Credential, error) { return tx.GetCredential(ctx, name) })
+func (r *Resolver) ForTx(ctx context.Context, tx *store.Tx, name, prefix string) (*Credential, error) {
+	return r.resolve(name, prefix, func() (store.Credential, error) { return tx.GetCredential(ctx, name) })
 }
 
-func (r *Resolver) resolve(name, tenant, prefix string, read func() (store.Credential, error)) (*Credential, error) {
+func (r *Resolver) resolve(name, prefix string, read func() (store.Credential, error)) (*Credential, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknown, name)
 	}
 	if r.IsConfigured(name) {
-		return r.Configured.For(name, tenant, prefix)
+		return r.Configured.For(name, prefix)
 	}
 	if r.Rows == nil || !credentialName.MatchString(name) {
 		return nil, fmt.Errorf("%w: %s", ErrUnknown, name)
@@ -97,7 +96,7 @@ func (r *Resolver) resolve(name, tenant, prefix string, read func() (store.Crede
 	return &Credential{Name: name, AllowPublic: row.AllowPublic, src: rt}, nil
 }
 
-// MayPublish reports whether what the credential named name brought into the tenant may be public:
+// MayPublish reports whether what the credential named name brought may be public:
 // the one rule its askers share (a release made public, a placement, an upstream's write, a run's
 // intake). An authenticated bundle source's by upstreams.bundle_sources, a file entry by its
 // allow_public, a row by its own (spec 0053 phase 5b-4), read through tx when the caller is inside
@@ -105,12 +104,12 @@ func (r *Resolver) resolve(name, tenant, prefix string, read func() (store.Crede
 // made after it is another credential of the name, which brought nothing of it (coordinator's review:
 // no adoption of a former credential's builds). A name that is none of these, a row removed since,
 // a later row and a failed read are false: private.
-func (r *Resolver) MayPublish(ctx context.Context, tx *store.Tx, tenant, name string, arrived time.Time) bool {
+func (r *Resolver) MayPublish(ctx context.Context, tx *store.Tx, name string, arrived time.Time) bool {
 	if r == nil {
 		return false
 	}
 	if prefix, ok := BundlePrefix(name); ok {
-		return r.Bundles.AllowPublic(tenant, prefix)
+		return r.Bundles.AllowPublic(prefix)
 	}
 	if c, ok := r.Configured[name]; ok {
 		return c.AllowPublic

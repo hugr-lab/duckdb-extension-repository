@@ -24,8 +24,7 @@ const (
 )
 
 type credentialUseJSON struct {
-	Tenant   string `json:"tenant"` // until spec 0053's phase 5b-6 an upstream is a tenant's
-	Upstream string `json:"upstream"`
+	Upstream string `json:"upstream"` // spec 0053 phase 5b-6: the server's
 }
 
 type credentialJSON struct {
@@ -50,7 +49,7 @@ type credentialJSON struct {
 func credentialOf(v credential.View, c caller) credentialJSON {
 	uses := []credentialUseJSON{}
 	for _, u := range v.UsedBy {
-		uses = append(uses, credentialUseJSON{Tenant: u.Tenant, Upstream: u.Upstream})
+		uses = append(uses, credentialUseJSON{Upstream: u.Upstream})
 	}
 	return credentialJSON{Name: v.Name, Origin: originRow, Kind: "client_credentials", TokenURL: v.TokenURL, ClientID: v.ClientID,
 		Scope: v.Scope, Audience: v.Audience, Prefix: v.Prefix, AllowPublic: v.AllowPublic, UsedBy: uses,
@@ -58,11 +57,10 @@ func credentialOf(v credential.View, c caller) credentialJSON {
 		ChangedBy: createdBy(v.ChangedBy, c), ETag: versionTag(v.Version)}
 }
 
-// fileEntryOf is a file entry as the API shows it: its name, kind, tenants, prefixes and whether it
-// allows public releases, never its settings.
+// fileEntryOf is a file entry as the API shows it: its name, kind, prefixes and whether it allows
+// public releases, never its settings.
 func fileEntryOf(i credential.Info) map[string]any {
-	return map[string]any{"name": i.Name, "origin": originFile, "kind": i.Kind, "tenants": nonNil(i.Tenants),
-		"prefixes": nonNil(i.Prefixes), "allow_public": i.AllowPublic}
+	return map[string]any{"name": i.Name, "origin": originFile, "kind": i.Kind, "prefixes": nonNil(i.Prefixes), "allow_public": i.AllowPublic}
 }
 
 // fileEntry is the file's entry of a name, when there is one.

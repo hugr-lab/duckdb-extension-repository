@@ -13,7 +13,8 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
-// Spec 0009: upstreams (tenant administrators).
+// Spec 0009: upstreams (spec 0053 phase 5b-6: the server's, a server administrator's, at
+// /api/v1/upstreams…).
 
 type entryJSON struct {
 	Name     string   `json:"name"`
@@ -125,7 +126,7 @@ func (h *Handler) replyUpstream(w http.ResponseWriter, r *http.Request, c caller
 		o.Run = "running"
 	}
 	if status == http.StatusCreated {
-		created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/upstreams/"+esc(u.Name), o, o.ETag)
+		created(w, r, "/api/v1/upstreams/"+esc(u.Name), o, o.ETag)
 		return
 	}
 	reply(w, r, status, o, o.ETag, noStore)
@@ -137,7 +138,7 @@ func (h *Handler) listUpstreams(w http.ResponseWriter, r *http.Request, c caller
 		return
 	}
 	a, _ := c.actor()
-	us, err := h.o.Upstreams.ReadAll(r.Context(), a, p["t"])
+	us, err := h.o.Upstreams.List(r.Context(), a)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -179,7 +180,7 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 		sp.Entries = append(sp.Entries, store.UpstreamEntry{Name: e.Name, Versions: e.Versions, Eager: e.Eager})
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.Add(r.Context(), a, p["t"], sp)
+	u, err := h.o.Upstreams.Add(r.Context(), a, sp)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -189,7 +190,7 @@ func (h *Handler) addUpstream(w http.ResponseWriter, r *http.Request, c caller, 
 
 func (h *Handler) getUpstream(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.Read(r.Context(), a, p["t"], p["name"])
+	u, err := h.o.Upstreams.Get(r.Context(), a, p["name"])
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -203,7 +204,7 @@ func (h *Handler) removeUpstream(w http.ResponseWriter, r *http.Request, c calle
 		return
 	}
 	a, _ := c.actor()
-	if err := h.o.Upstreams.Remove(r.Context(), a, p["t"], p["name"], expected); err != nil {
+	if err := h.o.Upstreams.Remove(r.Context(), a, p["name"], expected); err != nil {
 		h.upstreamErr(w, err)
 		return
 	}
@@ -219,14 +220,14 @@ func upstreamAction(visibility, state string) handler {
 		}
 		a, _ := c.actor()
 		if expected == 0 { // If-Match: * is any version
-			u, err := h.o.Upstreams.Get(r.Context(), a, p["t"], p["name"])
+			u, err := h.o.Upstreams.Get(r.Context(), a, p["name"])
 			if err != nil {
 				h.upstreamErr(w, err)
 				return
 			}
 			expected = u.Version
 		}
-		u, err := h.o.Upstreams.Set(r.Context(), a, p["t"], p["name"], visibility, state, expected)
+		u, err := h.o.Upstreams.Set(r.Context(), a, p["name"], visibility, state, expected)
 		if err != nil {
 			h.upstreamErr(w, err)
 			return
@@ -250,7 +251,7 @@ func (h *Handler) listEntries(w http.ResponseWriter, r *http.Request, c caller, 
 		return
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.Get(r.Context(), a, p["t"], p["name"])
+	u, err := h.o.Upstreams.Get(r.Context(), a, p["name"])
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -275,7 +276,7 @@ func (h *Handler) upstreamNames(w http.ResponseWriter, r *http.Request, c caller
 		return
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.Get(r.Context(), a, p["t"], p["name"])
+	u, err := h.o.Upstreams.Get(r.Context(), a, p["name"])
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -293,7 +294,7 @@ func (h *Handler) putEntry(w http.ResponseWriter, r *http.Request, c caller, p p
 		return
 	}
 	a, _ := c.actor()
-	isNew, err := h.o.Upstreams.PutEntry(r.Context(), a, p["t"], p["name"],
+	isNew, err := h.o.Upstreams.PutEntry(r.Context(), a, p["name"],
 		store.UpstreamEntry{Name: in.Name, Versions: in.Versions, Eager: in.Eager})
 	if err != nil {
 		h.upstreamErr(w, err)
@@ -310,7 +311,7 @@ func (h *Handler) putEntry(w http.ResponseWriter, r *http.Request, c caller, p p
 
 func (h *Handler) removeEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	if err := h.o.Upstreams.RemoveEntry(r.Context(), a, p["t"], p["name"], p["entry"]); err != nil {
+	if err := h.o.Upstreams.RemoveEntry(r.Context(), a, p["name"], p["entry"]); err != nil {
 		h.upstreamErr(w, err)
 		return
 	}
@@ -321,7 +322,7 @@ func (h *Handler) removeEntry(w http.ResponseWriter, r *http.Request, c caller, 
 func listUpstreamItems(key string) handler {
 	return func(h *Handler, w http.ResponseWriter, r *http.Request, c caller, p params) {
 		a, _ := c.actor()
-		u, err := h.o.Upstreams.Get(r.Context(), a, p["t"], p["name"])
+		u, err := h.o.Upstreams.Get(r.Context(), a, p["name"])
 		if err != nil {
 			h.upstreamErr(w, err)
 			return
@@ -346,9 +347,9 @@ func addUpstreamItem(key string) handler {
 		a, _ := c.actor()
 		var err error
 		if key == "keys" {
-			err = h.o.Upstreams.AddKey(r.Context(), a, p["t"], p["name"], in.Fingerprint)
+			err = h.o.Upstreams.AddKey(r.Context(), a, p["name"], in.Fingerprint)
 		} else {
-			err = h.o.Upstreams.AddPlatform(r.Context(), a, p["t"], p["name"], in.Platform)
+			err = h.o.Upstreams.AddPlatform(r.Context(), a, p["name"], in.Platform)
 		}
 		if err != nil {
 			h.upstreamErr(w, err)
@@ -363,9 +364,9 @@ func removeUpstreamItem(key string) handler {
 		a, _ := c.actor()
 		var err error
 		if key == "keys" {
-			err = h.o.Upstreams.RemoveKey(r.Context(), a, p["t"], p["name"], p["item"])
+			err = h.o.Upstreams.RemoveKey(r.Context(), a, p["name"], p["item"])
 		} else {
-			err = h.o.Upstreams.RemovePlatform(r.Context(), a, p["t"], p["name"], p["item"])
+			err = h.o.Upstreams.RemovePlatform(r.Context(), a, p["name"], p["item"])
 		}
 		if err != nil {
 			h.upstreamErr(w, err)
@@ -387,7 +388,7 @@ func (h *Handler) syncUpstream(w http.ResponseWriter, r *http.Request, c caller,
 		return
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.Sync(r.Context(), a, p["t"], p["name"], dry)
+	u, err := h.o.Upstreams.Sync(r.Context(), a, p["name"], dry)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -410,7 +411,7 @@ func (h *Handler) listCells(w http.ResponseWriter, r *http.Request, c caller, p 
 		key = [3]string{parts[0], parts[1], parts[2]}
 	}
 	a, _ := c.actor()
-	cells, err := h.o.Upstreams.Cells(r.Context(), a, p["t"], p["name"], r.URL.Query().Get("outcome"), key, limit+1)
+	cells, err := h.o.Upstreams.Cells(r.Context(), a, p["name"], r.URL.Query().Get("outcome"), key, limit+1)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -447,7 +448,7 @@ func (h *Handler) setCredential(w http.ResponseWriter, r *http.Request, c caller
 	}
 	a, _ := c.actor()
 	// If-Match: * (0) is the version the transaction reads
-	u, err := h.o.Upstreams.SetCredential(r.Context(), a, p["t"], p["name"], *in.Credential, expected)
+	u, err := h.o.Upstreams.SetCredential(r.Context(), a, p["name"], *in.Credential, expected)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -473,7 +474,7 @@ func (h *Handler) setFetch(w http.ResponseWriter, r *http.Request, c caller, p p
 		return
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.SetFetchMode(r.Context(), a, p["t"], p["name"], in.Fetch, expected)
+	u, err := h.o.Upstreams.SetFetchMode(r.Context(), a, p["name"], in.Fetch, expected)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return
@@ -500,7 +501,7 @@ func (h *Handler) setDuckDBVersions(w http.ResponseWriter, r *http.Request, c ca
 		return
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.SetDuckDBVersions(r.Context(), a, p["t"], p["name"], *in.DuckDBVersions, expected)
+	u, err := h.o.Upstreams.SetDuckDBVersions(r.Context(), a, p["name"], *in.DuckDBVersions, expected)
 	if err != nil {
 		h.upstreamErr(w, err)
 		return

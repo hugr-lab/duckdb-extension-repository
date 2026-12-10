@@ -62,35 +62,10 @@ func (s *Service) sourceOfType(ctx context.Context, ch store.Channel, src, label
 	return fmt.Errorf("%w: %s brings %s, the channel %s serves %s", ErrPackageType, label, t, ch.Name, ch.PackageType)
 }
 
-// takesSource refuses another tenant's upstream as a channel's source (spec 0053 phase 5b-5, the
-// interim until 5b-6; 400): a rule, a follow or a placement by hand takes any source, another tenant's
-// own source too, but an upstream's credential, privacy, licence relay, passthrough guards and the
-// delays it is held by stay its tenant's until upstreams are the server's. tx nil reads outside a
-// transaction.
-func (s *Service) takesSource(ctx context.Context, tx *store.Tx, tenantID, src, label string) error {
-	var foreign bool
-	var err error
-	if tx != nil {
-		foreign, err = tx.ForeignUpstream(ctx, tenantID, src)
-	} else {
-		foreign, err = s.Store.ForeignUpstream(ctx, tenantID, src)
-	}
-	if err != nil || !foreign {
-		return err
-	}
-	return fmt.Errorf("%w: %s is another tenant's upstream: a channel takes another tenant's own source, not its upstreams, "+
-		"until upstreams are the server's", store.ErrInvalid, label)
-}
-
 // leftover refuses a placement by hand from a removed source (spec 0053 phase 5b-5, the owner's: a
-// removed source's releases stay in their channels, no new ones), but for the channel's tenant's own
-// removed upstream, whose leftovers its administrators still place (phase 4d); 400.
-func leftover(ctx context.Context, tx *store.Tx, tenantID, src, label string) error {
-	if strings.HasPrefix(src, store.SourceUpstreamPrefix) {
-		if owner, _, err := tx.SourceTenantOf(ctx, src); err != nil || owner == tenantID {
-			return err
-		}
-	}
+// removed source's releases stay in their channels, no new ones; phase 5b-6: a removed upstream is
+// no tenant's, so none places its leftovers); 400.
+func leftover(label string) error {
 	return fmt.Errorf("%w: %s was removed: it brings no new release", store.ErrInvalid, label)
 }
 
@@ -318,7 +293,7 @@ func (s *Service) Source(ctx context.Context, a authz.Actor, tenant, channel, na
 }
 
 // SetSource selects the source a channel serves a name from (tenant:<a tenant's name>, upstream:<an
-// upstream of the tenant's name>: spec 0053 phase 5b-5, never another tenant's upstream until 5b-6),
+// upstream's name>: spec 0053 phase 5b-5; phase 5b-6: any upstream, the server's),
 // whether it has releases there yet or not: its stored releases are served at once, the others' stay
 // stored and unserved. mode is the rule's (spec 0033: auto or
 // manual; "" keeps it, manual for a new rule: spec 0053 phase 4d, a rule always has a mode); the
@@ -344,9 +319,6 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 		return SourceView{}, fmt.Errorf("%w: %q is no source (tenant:<a tenant>, upstream:<an upstream>)", store.ErrInvalid, label)
 	}
 	if err != nil {
-		return SourceView{}, err
-	}
-	if err := s.takesSource(ctx, nil, ch.TenantID, src, label); err != nil {
 		return SourceView{}, err
 	}
 	if err := s.sourceOfType(ctx, ch, src, label); err != nil {

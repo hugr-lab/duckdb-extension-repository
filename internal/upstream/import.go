@@ -28,8 +28,7 @@ import (
 type ImportOptions struct {
 	Upstreams  []string // the targets by name; none: every active bundle-mode upstream
 	DryRun     bool
-	AnyTenant  bool     // import a bundle whose plan names another tenant
-	BundleKeys []string // the fingerprints pinned for the tenant (upstreams.bundle_keys)
+	BundleKeys []string // the pinned fingerprints (upstreams.bundle_keys)
 	Holder     string   // the leases' holder
 	// Idle and Floor end a stalled input: nothing for Idle (default 5m), or less than MinRate once
 	// Floor (default 30s) of waiting has passed. Tests shorten them.
@@ -78,8 +77,6 @@ type ImportResult struct {
 
 // Errors of an import.
 var (
-	// ErrBundleTenant is a bundle planned for another tenant (-any-tenant imports it).
-	ErrBundleTenant = errors.New("upstream: the bundle was planned for another tenant")
 	// errStall is an input that delivered nothing, or too little, for too long.
 	errStall = errors.New("upstream: the bundle's input stalled")
 )
@@ -108,23 +105,19 @@ type target struct {
 
 func (tg *target) active() bool { return tg.status == TargetImported && !tg.stopped }
 
-// Import takes a bundle into a tenant's bundle-mode upstreams (spec 0014): the head checked
+// Import takes a bundle into the server's bundle-mode upstreams (spec 0014; spec 0053 phase 5b-6: an
+// import is the server's, the plan's tenant informing only): the head checked
 // against the pinned bundle keys, the targets leased and checked for freshness, then every file
 // once, front to back, into each target cell it fills, as a run takes in a fetched file. Releases
 // become current as they are inserted, in the bundle's canonical order, as in a run. The returned
-// error is a refusal before anything was taken in (the bundle, the tenant, the targets);
-// afterwards problems are in the result and the record. Importing is a server administrator's act.
-func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in io.Reader, o ImportOptions) (ImportResult, error) {
+// error is a refusal before anything was taken in (the bundle, the targets); afterwards problems
+// are in the result and the record. Importing is a server administrator's act.
+func (s *Service) Import(ctx context.Context, a authz.Actor, in io.Reader, o ImportOptions) (ImportResult, error) {
 	var out ImportResult
-	var t store.Tenant
-	var err error
-	if o.Trusted {
-		t, err = s.Store.GetTenant(ctx, tenant)
-	} else {
-		t, err = s.serverTenant(ctx, a, tenant)
-	}
-	if err != nil {
-		return out, err
+	if !o.Trusted {
+		if err := s.server(ctx, a); err != nil {
+			return out, err
+		}
 	}
 	if o.Idle <= 0 {
 		o.Idle = 5 * time.Minute
@@ -148,10 +141,7 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 		return out, err
 	}
 	m := b.Manifest
-	if m.Plan.Tenant != t.Name && !o.AnyTenant {
-		return out, fmt.Errorf("%w: %s, not %s (-any-tenant imports it)", ErrBundleTenant, m.Plan.Tenant, t.Name)
-	}
-	targets, err := s.importTargets(ctx, t, m, o.Upstreams)
+	targets, err := s.importTargets(ctx, m, o.Upstreams)
 	if err != nil {
 		return out, err
 	}
@@ -160,24 +150,24 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 		if len(m.LeftOut) > 0 {
 			why = fmt.Sprintf(" (%d of its sources are of a package type this kista does not know: upgrade this kista)", len(m.LeftOut))
 		}
-		return out, fmt.Errorf("%w: no active bundle-mode upstream of tenant %s has a source in the bundle%s", store.ErrInvalid, t.Name, why)
+		return out, fmt.Errorf("%w: no active bundle-mode upstream has a source in the bundle%s", store.ErrInvalid, why)
 	}
 	out.LeftOut = m.LeftOut
-	if err := s.failInterrupted(ctx, t.ID); err != nil {
+	if err := s.failInterrupted(ctx); err != nil {
 		return out, err
 	}
 	// the record's lease before the record: another import never takes it for an interrupted one
-	rec := store.BundleImport{ID: cmp.Or(o.ID, store.NewID()), TenantID: t.ID, ManifestID: m.ID, ManifestCreatedAt: m.CreatedAt,
+	rec := store.BundleImport{ID: cmp.Or(o.ID, store.NewID()), ManifestID: m.ID, ManifestCreatedAt: m.CreatedAt,
 		ManifestSHA256: b.ManifestSHA, Exporter: exporterText(m.Exporter), BundleKey: b.Fingerprint, DryRun: o.DryRun, Actor: a.String()}
 	leases := []string{store.ImportLease(rec.ID)}
 	if ok, err := s.Store.AcquireLease(ctx, leases[0], o.Holder, leaseTTL); err != nil || !ok {
 		return out, cmp.Or(err, errors.New("upstream: the import's lease is taken"))
 	}
 	defer func() { _ = s.Store.DeleteLease(context.WithoutCancel(ctx), leases[0], o.Holder) }()
-	if err := s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error { return tx.InsertBundleImport(ctx, &rec) }); err != nil {
+	if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error { return tx.InsertBundleImport(ctx, &rec) }); err != nil {
 		return out, err
 	}
-	// leases first, then the tenant writable, then each target's freshness and mark
+	// leases first, then each target's freshness and mark
 	started := time.Now().UTC()
 	var leaseErr error
 	for _, tg := range targets {
@@ -224,11 +214,8 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 		renewal.Wait()
 		s.releaseLeases(ctx, targets, o.Holder)
 	}()
-	if leaseErr == nil {
-		leaseErr = s.Store.InTx(ctx, "", func(tx *store.Tx) error { return tx.WritableTenant(ctx, t.ID, false) })
-	}
 	if leaseErr != nil {
-		s.finishImport(ctx, a, t, &rec, b, &out, targets, leaseErr)
+		s.finishImport(ctx, a, &rec, b, &out, targets, leaseErr)
 		return out, leaseErr
 	}
 	for _, tg := range targets {
@@ -237,33 +224,34 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant string, in i
 		}
 	}
 	out.Unplanned = unplanned(m, targets)
-	streamErr := s.stream(ictx, a, t, b, targets, o.DryRun)
+	streamErr := s.stream(ictx, a, b, targets, o.DryRun)
 	if cause := context.Cause(ictx); cause != nil && !errors.Is(cause, context.Canceled) {
 		streamErr = cause // the watchdog, a lost lease
 	} else if streamErr == nil && ctx.Err() != nil {
 		streamErr = ctx.Err()
 	}
 	// a stopped import records nothing more on its cells: a lost lease means another holder may be
-	// running the upstream, and a deleting tenant takes no writes
+	// running the upstream
 	if stopClass(streamErr) == "bundle" || streamErr == nil {
-		s.leftovers(ictx, t, targets, o.DryRun, b.Ended())
+		s.leftovers(ictx, targets, o.DryRun, b.Ended())
 	}
 	// spec 0053 phase 5b-1 (the owner's): a manifest's revocations are never applied
-	// spec 0053 phase 4b: what the import brought is placed by the channels' rules and follows of each
-	// target now (a stopped import's too, unless the import's context ended: the placement pass catches up)
+	// spec 0053 phase 4b: what the import brought is placed now in the passthrough channels that follow
+	// each target (phase 5b-6, P22; a stopped import's too, unless the import's context ended); every
+	// other channel, of any tenant, by the placement pass
 	for _, tg := range targets {
 		if len(tg.arrived) > 0 && !o.DryRun {
-			if err := s.Releases.PlaceArrivals(ctx, t.ID, store.UpstreamSource(tg.u.ID), slices.Collect(maps.Keys(tg.arrived)), ""); err != nil {
-				s.Log.Warn("upstream: placing what a bundle import brought", "tenant", t.Name, "upstream", tg.u.Name, "error", err)
+			if err := s.Releases.PlaceArrivals(ctx, store.UpstreamSource(tg.u.ID), slices.Collect(maps.Keys(tg.arrived)), ""); err != nil {
+				s.Log.Warn("upstream: placing what a bundle import brought", "upstream", tg.u.Name, "error", err)
 			}
 		}
 	}
 	// after the files, whose keys they need, and their placements (spec 0053 phase 4d: an upstream
 	// supplies a name it has a build of released in a channel); a bundle read whole only
 	if streamErr == nil {
-		out.Licenses = s.importLicenses(ictx, a, t, m, targets, o.DryRun)
+		out.Licenses = s.importLicenses(ictx, a, m, targets, o.DryRun)
 	}
-	s.finishImport(ctx, a, t, &rec, b, &out, targets, streamErr)
+	s.finishImport(ctx, a, &rec, b, &out, targets, streamErr)
 	return out, nil
 }
 
@@ -287,14 +275,12 @@ func (c *capped) Read(p []byte) (int, error) {
 // errLeaseLost stops an import whose lease another holder took.
 var errLeaseLost = errors.New("upstream: an import's lease was lost")
 
-// stopClass names why an import stopped early: "deleting" (the tenant's deletion started),
-// "interrupted" (a lost lease, a signal), "bundle" (the bundle was truncated, malformed or stalled).
+// stopClass names why an import stopped early: "interrupted" (a lost lease, a signal), "bundle" (the
+// bundle was truncated, malformed or stalled).
 func stopClass(err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, store.ErrDeleting):
-		return "deleting"
 	case errors.Is(err, errLeaseLost), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "interrupted"
 	}
@@ -315,22 +301,14 @@ func exporterText(e bundle.Exporter) string {
 	return "{}"
 }
 
-// serverTenant authorizes a server administrator's act on a tenant.
-func (s *Service) serverTenant(ctx context.Context, a authz.Actor, name string) (store.Tenant, error) {
-	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
-		return store.Tenant{}, err
-	}
-	return s.Store.GetTenant(ctx, name)
-}
-
-// importTargets selects the tenant's bundle-mode upstreams the import fills: the named ones (each
+// importTargets selects the server's bundle-mode upstreams the import fills: the named ones (each
 // must be in bundle mode, active, and have a source in the bundle), or every active one with a
 // source in the bundle. None is a refusal.
-func (s *Service) importTargets(ctx context.Context, t store.Tenant, m *bundle.Manifest, names []string) ([]*target, error) {
+func (s *Service) importTargets(ctx context.Context, m *bundle.Manifest, names []string) ([]*target, error) {
 	var all []store.Upstream
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
-		all, err = tx.ListUpstreams(ctx, t.ID)
+		all, err = tx.ListUpstreams(ctx)
 		return err
 	}); err != nil {
 		return nil, err
@@ -408,21 +386,13 @@ func (s *Service) prepare(ctx context.Context, tg *target, m *bundle.Manifest, m
 		fail(TargetFailed, fmt.Errorf("%w: the matrix is over %d cells", errFailed, store.MaxUpstreamCells))
 		return
 	}
-	var tenantCells int
 	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
-		if tenantCells, err = tx.TenantCells(ctx, tg.u.TenantID, ""); err != nil {
-			return err
-		}
 		tg.last, err = tx.Cells(ctx, tg.u.ID)
 		return err
 	})
-	switch {
-	case err != nil:
+	if err != nil {
 		fail(TargetFailed, err)
-		return
-	case tenantCells > store.MaxTenantCells:
-		fail(TargetFailed, fmt.Errorf("%w: the tenant's upstreams would fetch %d cells (at most %d)", errFailed, tenantCells, store.MaxTenantCells))
 		return
 	}
 	if tg.u.Kind != store.UpstreamRepo {
@@ -435,7 +405,7 @@ func (s *Service) prepare(ctx context.Context, tg *target, m *bundle.Manifest, m
 	// the store keeps microseconds: bundles are ordered at that precision
 	created := m.CreatedAt.Truncate(time.Microsecond)
 	stale := ""
-	err = s.Store.InTenantTx(ctx, tg.u.TenantID, nil, func(tx *store.Tx) error {
+	err = s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
 		u, err := tx.GetUpstreamByID(ctx, tg.u.ID)
 		if err != nil {
 			return err
@@ -503,7 +473,7 @@ func wellKnown(targets []*target, src *bundle.Source, data []byte) {
 
 // stream reads the bundle's items in order and takes each file into the target cells it fills. It
 // returns the bundle's own failure (truncated, malformed, stalled), or a stop.
-func (s *Service) stream(ctx context.Context, a authz.Actor, t store.Tenant, b *bundle.Bundle, targets []*target, dryRun bool) error {
+func (s *Service) stream(ctx context.Context, a authz.Actor, b *bundle.Bundle, targets []*target, dryRun bool) error {
 	byFile := b.Manifest.CellsByFile()
 	for {
 		it, err := b.Next()
@@ -525,7 +495,7 @@ func (s *Service) stream(ctx context.Context, a authz.Actor, t store.Tenant, b *
 				tg.runErr = fmt.Errorf("%w: %w", errFailed, ErrNoKeys)
 			}
 		}
-		if err := s.file(ctx, a, t, it, byFile[it.File], targets, dryRun); err != nil {
+		if err := s.file(ctx, a, it, byFile[it.File], targets, dryRun); err != nil {
 			return err
 		}
 	}
@@ -555,7 +525,7 @@ type work struct {
 
 // file takes one file into every target cell it fills: inflated into the spool once, its hash
 // checked, then each cell as a run takes in a fetched file.
-func (s *Service) file(ctx context.Context, a authz.Actor, t store.Tenant, it bundle.Item, refs []bundle.Ref, targets []*target, dryRun bool) error {
+func (s *Service) file(ctx context.Context, a authz.Actor, it bundle.Item, refs []bundle.Ref, targets []*target, dryRun bool) error {
 	var todo []work
 	for _, r := range refs {
 		k := [3]string{r.Cell.DuckDBVersion, r.Cell.Platform, r.Cell.Name}
@@ -572,7 +542,7 @@ func (s *Service) file(ctx context.Context, a authz.Actor, t store.Tenant, it bu
 	// refuse records the file's cells; only a deleting tenant comes back, and it stops the import
 	refuse := func(outcome string, err error) error {
 		for _, w := range todo {
-			if rerr := s.record(ctx, t, w.tg, w.ref.Cell, store.UpstreamCell{Outcome: outcome, Detail: err.Error()}, "", dryRun); rerr != nil {
+			if rerr := s.record(ctx, w.tg, w.ref.Cell, store.UpstreamCell{Outcome: outcome, Detail: err.Error()}, "", dryRun); rerr != nil {
 				return rerr
 			}
 		}
@@ -625,7 +595,7 @@ func (s *Service) file(ctx context.Context, a authz.Actor, t store.Tenant, it bu
 		if ctx.Err() != nil {
 			return context.Cause(ctx)
 		}
-		if err := s.importCell(ctx, a, t, w.tg, w.ref, sp, dryRun); err != nil {
+		if err := s.importCell(ctx, a, w.tg, w.ref, sp, dryRun); err != nil {
 			return err
 		}
 	}
@@ -633,7 +603,7 @@ func (s *Service) file(ctx context.Context, a authz.Actor, t store.Tenant, it bu
 }
 
 // importCell takes the spooled file into one target cell.
-func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant, tg *target, r bundle.Ref, sp *blob.Spool, dryRun bool) error {
+func (s *Service) importCell(ctx context.Context, a authz.Actor, tg *target, r bundle.Ref, sp *blob.Spool, dryRun bool) error {
 	if !tg.active() {
 		return nil
 	}
@@ -643,8 +613,8 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	// unpinned key, applies to this cell
 	cur, err := tg.fresh(ctx)
 	switch {
-	case errors.Is(err, store.ErrDeleting) || err != nil && ctx.Err() != nil:
-		return cmp.Or(context.Cause(ctx), err) // the tenant's deletion started (spec 0019), or the import stops
+	case err != nil && ctx.Err() != nil:
+		return cmp.Or(context.Cause(ctx), err) // the import stops
 	case err != nil:
 		tg.stopped, tg.runErr = true, err // the store: the target stops, not as a pause
 		return nil
@@ -674,7 +644,7 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		return nil
 	}
 	if f := sp.File(); f.Hash.String() != c.BodyHash {
-		return s.record(ctx, t, tg, c, store.UpstreamCell{Outcome: store.CellRejected, Detail: "bundle: the body hash differs from the manifest's"}, "", dryRun)
+		return s.record(ctx, tg, c, store.UpstreamCell{Outcome: store.CellRejected, Detail: "bundle: the body hash differs from the manifest's"}, "", dryRun)
 	}
 	u := tg.u
 	base := s.prefix(u)
@@ -682,7 +652,7 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	vis, cred := u.Visibility, ""
 	if c.Authenticated {
 		cred = credential.BundleCredential + base
-		if s.Releases.MayPublish == nil || !s.Releases.MayPublish(ctx, nil, t.Name, cred, time.Time{}) {
+		if s.Releases.MayPublish == nil || !s.Releases.MayPublish(ctx, nil, cred, time.Time{}) {
 			vis = store.Private // a subscription's extensions are not the tenant's to publish (spec 0014)
 		}
 	}
@@ -701,13 +671,9 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 	if u.Kind == store.UpstreamRepo {
 		in.KeySource = u.ID // spec 0021: a repository upstream is a trusted source of licence keys
 	}
-	got, err := s.Releases.Ingest(ctx, a, t, sp, in)
+	got, err := s.Releases.Ingest(ctx, a, sp, in)
 	rec := store.UpstreamCell{BodyHash: got.Hash}
 	switch {
-	case errors.Is(err, store.ErrDeleting):
-		return err
-	case errors.Is(err, release.ErrBlocked):
-		rec.Outcome, rec.Detail = store.CellBlocked, err.Error()
 	case errors.Is(err, release.ErrConflict):
 		rec.Outcome, rec.Detail = store.CellConflict, err.Error()
 	case errors.Is(err, store.ErrWithdrawn): // spec 0053 phase 5b-1: the bundle's unchanged answer is enough next time
@@ -726,14 +692,14 @@ func (s *Service) importCell(ctx context.Context, a authz.Actor, t store.Tenant,
 		rec.Outcome = store.CellLanded
 	}
 	if !taken[rec.Outcome] {
-		s.Log.Info("upstream: a bundle cell was not taken", "tenant", t.Name, "upstream", u.Name, "duckdb_version", c.DuckDBVersion,
+		s.Log.Info("upstream: a bundle cell was not taken", "upstream", u.Name, "duckdb_version", c.DuckDBVersion,
 			"platform", c.Platform, "name", c.Name, "outcome", rec.Outcome, "reason", rec.Detail)
 	}
 	refusedVersion := ""
 	if rec.Outcome == store.CellTakenBack {
 		refusedVersion = got.Version
 	}
-	return s.record(ctx, t, tg, c, rec, refusedVersion, dryRun)
+	return s.record(ctx, tg, c, rec, refusedVersion, dryRun)
 }
 
 // note counts a cell's outcome in its target's run.
@@ -749,8 +715,8 @@ func (tg *target) note(c bundle.Cell, outcome, detail string) {
 
 // record counts a cell's outcome and, unless dry, records it as a run does (recordCell: over the
 // record the import read, refusedVersion a body refused as taken back), with the manifest's etag and
-// fetched_at. Only a deleting tenant is returned: it stops the import.
-func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bundle.Cell, rec store.UpstreamCell, refusedVersion string,
+// fetched_at. A store's failure is logged; nothing is returned but nil.
+func (s *Service) record(ctx context.Context, tg *target, c bundle.Cell, rec store.UpstreamCell, refusedVersion string,
 	dryRun bool) error {
 	k := [3]string{c.DuckDBVersion, c.Platform, c.Name}
 	tg.done[k] = true
@@ -780,17 +746,14 @@ func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bund
 		rec.BodyHash, rec.FetchedAt = prev.BodyHash, cmp.Or(prev.FetchedAt, rec.FetchedAt)
 	}
 	wctx := context.WithoutCancel(ctx)
-	wrote, err := s.recordCell(wctx, t.ID, rec, prev, refusedVersion, func(tx *store.Tx) error {
+	wrote, err := s.recordCell(wctx, rec, prev, refusedVersion, func(tx *store.Tx) error {
 		if refusal[rec.Outcome] && rec.Outcome != prev.Outcome {
-			return tx.Event(wctx, t.ID, tg.res.actor, "upstream.rejected", "upstream:"+tg.u.Name,
+			return tx.Event(wctx, "", tg.res.actor, "upstream.rejected", "upstream:"+tg.u.Name,
 				map[string]any{"upstream": tg.u.Name, "duckdb_version": c.DuckDBVersion, "platform": c.Platform, "name": c.Name,
 					"outcome": rec.Outcome})
 		}
 		return nil
 	})
-	if errors.Is(err, store.ErrDeleting) {
-		return err
-	}
 	if err != nil {
 		s.Log.Warn("upstream: recording a bundle cell", "upstream", tg.u.Name, "error", err)
 	}
@@ -802,7 +765,7 @@ func (s *Service) record(ctx context.Context, t store.Tenant, tg *target, c bund
 
 // leftovers records the target cells no file filled: missing, unchanged, rejected, and fetched
 // cells whose file never came.
-func (s *Service) leftovers(ctx context.Context, t store.Tenant, targets []*target, dryRun, ended bool) {
+func (s *Service) leftovers(ctx context.Context, targets []*target, dryRun, ended bool) {
 	for _, tg := range targets {
 		if !tg.active() {
 			continue
@@ -836,11 +799,9 @@ func (s *Service) leftovers(ctx context.Context, t store.Tenant, targets []*targ
 						confirmed := prev
 						confirmed.FetchedAt = c.FetchedAt
 						// over the record read: one cleared meanwhile stays cleared (recordCell)
-						if wrote, err := s.recordCell(context.WithoutCancel(ctx), t.ID, confirmed, prev, "", func(*store.Tx) error {
+						if wrote, err := s.recordCell(context.WithoutCancel(ctx), confirmed, prev, "", func(*store.Tx) error {
 							return nil
-						}); errors.Is(err, store.ErrDeleting) {
-							return
-						} else if err != nil {
+						}); err != nil {
 							s.Log.Warn("upstream: recording a bundle cell", "upstream", tg.u.Name, "error", err)
 						} else if wrote {
 							tg.last[k] = confirmed
@@ -861,7 +822,7 @@ func (s *Service) leftovers(ctx context.Context, t store.Tenant, targets []*targ
 				rec = store.UpstreamCell{Outcome: store.CellFailed,
 					Detail: "bundle: the exporting kista's outcome " + bundle.Text(c.Outcome, 64) + " is not known here: upgrade this kista"}
 			}
-			if err := s.record(ctx, t, tg, c, rec, "", dryRun); err != nil {
+			if err := s.record(ctx, tg, c, rec, "", dryRun); err != nil {
 				return
 			}
 		}
@@ -870,7 +831,7 @@ func (s *Service) leftovers(ctx context.Context, t store.Tenant, targets []*targ
 
 // importLicenses takes the licences the bundle carries (spec 0021), each for the targets its
 // source fills that are still taking the bundle, in their order; nil when it carries none.
-func (s *Service) importLicenses(ctx context.Context, a authz.Actor, t store.Tenant, m *bundle.Manifest, targets []*target, dryRun bool) *licenses.Result {
+func (s *Service) importLicenses(ctx context.Context, a authz.Actor, m *bundle.Manifest, targets []*target, dryRun bool) *licenses.Result {
 	var ls []licenses.BundleLicense
 	seen := map[[2]string]int{} // a licence carried by several sources is taken once, by any of their targets
 	for i := range m.Sources {
@@ -905,7 +866,7 @@ func (s *Service) importLicenses(ctx context.Context, a authz.Actor, t store.Ten
 	if lic == nil {
 		lic = &licenses.Service{Store: s.Store} // licensing off: each is refused
 	}
-	res := lic.ApplyBundle(context.WithoutCancel(ctx), t, a.String(), m.Plan.LicenseHolder, ls, dryRun)
+	res := lic.ApplyBundle(context.WithoutCancel(ctx), a.String(), m.Plan.LicenseHolder, ls, dryRun)
 	return &res
 }
 
@@ -932,7 +893,7 @@ func unplanned(m *bundle.Manifest, targets []*target) int {
 }
 
 // finishImport records each leased target's run and the import's end.
-func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenant, rec *store.BundleImport, b *bundle.Bundle,
+func (s *Service) finishImport(ctx context.Context, a authz.Actor, rec *store.BundleImport, b *bundle.Bundle,
 	out *ImportResult, targets []*target, problem error) {
 	fctx := context.WithoutCancel(ctx)
 	ended := time.Now().UTC()
@@ -969,11 +930,11 @@ func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenan
 			} else if class == "" && problem != nil {
 				class = stop
 			}
-			err := s.Store.InTenantTx(fctx, t.ID, nil, func(tx *store.Tx) error {
+			err := s.Store.InTxLocks(fctx, nil, func(tx *store.Tx) error {
 				if err := tx.FinishUpstreamRun(fctx, tg.u.ID, string(data), false, tg.res.Started, time.Time{}); err != nil {
 					return err
 				}
-				return tx.Event(fctx, t.ID, a.String(), "upstream.run", "upstream:"+tg.u.Name,
+				return tx.Event(fctx, "", a.String(), "upstream.run", "upstream:"+tg.u.Name,
 					map[string]any{"upstream": tg.u.Name, "dry_run": tg.res.DryRun, "counts": tg.res.Counts, "error": class,
 						"bundle": tg.res.Bundle})
 			})
@@ -1005,7 +966,7 @@ func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenan
 	all, _ := json.Marshal(record)
 	rec.Counts = string(all)
 	// the record first and on its own: an event that fails never leaves it running
-	if err := s.Store.InTenantTx(fctx, t.ID, nil, func(tx *store.Tx) error { return tx.FinishBundleImport(fctx, rec) }); err != nil {
+	if err := s.Store.InTxLocks(fctx, nil, func(tx *store.Tx) error { return tx.FinishBundleImport(fctx, rec) }); err != nil {
 		s.Log.Warn("upstream: recording a bundle import", "import", rec.ID, "error", err)
 	}
 	fields := map[string]any{"import": rec.ID, "manifest": rec.ManifestID, "created_at": rec.ManifestCreatedAt, "exporter": rec.Exporter,
@@ -1013,8 +974,8 @@ func (s *Service) finishImport(ctx context.Context, a authz.Actor, t store.Tenan
 	if out.Licenses != nil {
 		fields["licenses"] = out.Licenses
 	}
-	err := s.Store.InTenantTx(fctx, t.ID, nil, func(tx *store.Tx) error {
-		return tx.Event(fctx, t.ID, a.String(), "bundle.import", "tenant:"+t.Name, fields)
+	err := s.Store.InTxLocks(fctx, nil, func(tx *store.Tx) error {
+		return tx.Event(fctx, "", a.String(), "bundle.import", "import:"+rec.ID, fields)
 	})
 	if err != nil {
 		s.Log.Warn("upstream: recording a bundle import", "import", rec.ID, "error", err)
@@ -1031,12 +992,12 @@ func (s *Service) releaseLeases(ctx context.Context, targets []*target, holder s
 	}
 }
 
-// failInterrupted rewrites a tenant's running imports whose leases expired to failed.
-func (s *Service) failInterrupted(ctx context.Context, tenantID string) error {
+// failInterrupted rewrites the running imports whose leases expired to failed.
+func (s *Service) failInterrupted(ctx context.Context) error {
 	var ids []string
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
 		var err error
-		ids, err = tx.RunningBundleImports(ctx, tenantID)
+		ids, err = tx.RunningBundleImports(ctx)
 		return err
 	}); err != nil {
 		return err
@@ -1047,7 +1008,7 @@ func (s *Service) failInterrupted(ctx context.Context, tenantID string) error {
 			return err
 		}
 		if len(held) == 0 {
-			if err := s.Store.InTenantTx(ctx, tenantID, nil, func(tx *store.Tx) error { return tx.FailBundleImport(ctx, id) }); err != nil {
+			if err := s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error { return tx.FailBundleImport(ctx, id) }); err != nil {
 				return err
 			}
 		}
@@ -1055,14 +1016,13 @@ func (s *Service) failInterrupted(ctx context.Context, tenantID string) error {
 	return nil
 }
 
-// Imports lists a tenant's bundle imports, the newest first; a running one whose lease expired is
-// shown failed (interrupted).
-func (s *Service) Imports(ctx context.Context, a authz.Actor, tenant string, limit int) ([]store.BundleImport, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
+// Imports lists the server's bundle imports, the newest first; a running one whose lease expired is
+// shown failed (interrupted). A server administrator's.
+func (s *Service) Imports(ctx context.Context, a authz.Actor, limit int) ([]store.BundleImport, error) {
+	if err := s.server(ctx, a); err != nil {
 		return nil, err
 	}
-	out, err := s.Store.ListBundleImports(ctx, t.ID, limit)
+	out, err := s.Store.ListBundleImports(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,13 +1034,12 @@ func (s *Service) Imports(ctx context.Context, a authz.Actor, tenant string, lim
 	return out, nil
 }
 
-// GetImport reads one of a tenant's bundle imports.
-func (s *Service) GetImport(ctx context.Context, a authz.Actor, tenant, id string) (store.BundleImport, error) {
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
+// GetImport reads one of the server's bundle imports (a server administrator's).
+func (s *Service) GetImport(ctx context.Context, a authz.Actor, id string) (store.BundleImport, error) {
+	if err := s.server(ctx, a); err != nil {
 		return store.BundleImport{}, err
 	}
-	b, err := s.Store.GetBundleImport(ctx, t.ID, id)
+	b, err := s.Store.GetBundleImport(ctx, id)
 	if err != nil {
 		return b, err
 	}
@@ -1101,16 +1060,13 @@ func (s *Service) interrupted(ctx context.Context, b *store.BundleImport) error 
 // ResetBundle clears a bundle-mode upstream's freshness mark (spec 0014), so that it takes bundles
 // older than the last one it imported: the recovery from a bundle whose created_at was wrong. It is
 // a server administrator's act.
-func (s *Service) ResetBundle(ctx context.Context, a authz.Actor, tenant, name string) (store.Upstream, error) {
-	t, err := s.serverTenant(ctx, a, tenant)
-	if err != nil {
+func (s *Service) ResetBundle(ctx context.Context, a authz.Actor, name string) (store.Upstream, error) {
+	if err := s.server(ctx, a); err != nil {
 		return store.Upstream{}, err
 	}
-	var u store.Upstream
-	err = s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error {
-		if u, err = tx.GetUpstream(ctx, t.ID, name); err != nil {
-			return err
-		}
+	var out store.Upstream
+	err := s.inUpstreamTx(ctx, name, nil, func(tx *store.Tx, u store.Upstream) error {
+		out = u
 		if u.Mode != store.ModeBundle {
 			return fmt.Errorf("%w: upstream %s is not in bundle mode", store.ErrInvalid, name)
 		}
@@ -1121,9 +1077,9 @@ func (s *Service) ResetBundle(ctx context.Context, a authz.Actor, tenant, name s
 		if !u.BundleCreatedAt.IsZero() {
 			data["created_at"] = u.BundleCreatedAt
 		}
-		return tx.Event(ctx, t.ID, a.String(), "bundle.reset", "upstream:"+u.Name, data)
+		return tx.Event(ctx, "", a.String(), "bundle.reset", "upstream:"+u.Name, data)
 	})
-	return u, err
+	return out, err
 }
 
 // watched is an import's input, read through a pump so that a stall ends the import even when

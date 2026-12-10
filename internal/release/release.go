@@ -96,11 +96,11 @@ type Service struct {
 	Signers SignerOpener
 	Authz   authz.Authorizer
 	// MayPublish reports whether a private upstream's credential (spec 0009 phase 3), or a bundle
-	// import's "bundle:<prefix>" pseudo-credential (spec 0014), allows the releases it brought into
-	// the tenant to be public; nil allows none. A credential row is read (spec 0053 phase 5b-4):
-	// through tx when the caller is inside one, else nil; arrived is the build's arrival (zero: now),
-	// so a row made after it allows nothing of it.
-	MayPublish func(ctx context.Context, tx *store.Tx, tenant, credential string, arrived time.Time) bool
+	// import's "bundle:<prefix>" pseudo-credential (spec 0014), allows the releases it brought to be
+	// public, in any tenant (spec 0053 phase 5b-6: the server's credentials); nil allows none. A
+	// credential row is read (spec 0053 phase 5b-4): through tx when the caller is inside one, else nil;
+	// arrived is the build's arrival (zero: now), so a row made after it allows nothing of it.
+	MayPublish func(ctx context.Context, tx *store.Tx, credential string, arrived time.Time) bool
 
 	// MaxBytes bounds a source's backlog in the catalogue, its stored bodies (spec 0033:
 	// catalogue.max_bytes; spec 0053 phase 5b-1); 0: no bound.
@@ -161,6 +161,18 @@ func (s *Service) log() *slog.Logger {
 }
 
 func lockKey(channelID string) string { return "kista/channel/" + channelID }
+
+// upstreamLocks are the locks of the upstreams whose builds items holds, sorted (spec 0053 phase
+// 5b-6: an upstream's own lock, which its changes and its intake take, before any channel lock).
+func upstreamLocks(items []item) []string {
+	var out []string
+	for _, it := range items {
+		if id, ok := strings.CutPrefix(it.b.Source, store.SourceUpstreamPrefix); ok {
+			out = append(out, store.UpstreamLock(id))
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
 
 // ChannelLock is a channel's lock, which every release into it takes.
 func ChannelLock(channelID string) string { return lockKey(channelID) }
@@ -417,12 +429,10 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 		var out, made []store.Release
 		existing := 0
 		need = nil
-		// a signed channel's inserts take the tenant's upstream lock first (spec 0009): spec 0039's
-		// check of a discovered name is made under it
-		locks := []string{lockKey(channelID)}
-		if !passthrough {
-			locks = []string{store.TenantUpstreamLock(ch.TenantID), lockKey(channelID)}
-		}
+		// an upstream's builds' inserts take its lock first (spec 0009; spec 0053 phase 5b-6: the
+		// upstream's own lock, sorted, before the channel's): spec 0039's check of a discovered name is
+		// made under it
+		locks := append(upstreamLocks(items), lockKey(channelID))
 		err := s.Store.InTxLocks(ctx, locks, func(tx *store.Tx) error {
 			out, made, existing, need = nil, nil, 0, nil
 			bump := false // a cleared source set again by its release (spec 0031)
@@ -468,11 +478,7 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 			for i, it := range items {
 				b := it.b
 				// spec 0053 phase 5b-5: a channel takes a build of any source, whatever placed it (a rule, a
-				// follow, by hand), but not of another tenant's upstream until 5b-6 (the store refuses it
-				// too)
-				if err := s.takesSource(ctx, tx, c.TenantID, b.Source, b.Source); err != nil {
-					return err
-				}
+				// follow, by hand); phase 5b-6: any upstream's, the server's
 				// spec 0008: a body blocked after the caller's first check is never released
 				if blocked, err := tx.Blocked(ctx, c.TenantID, b.BodyHash); err != nil || blocked {
 					if err == nil {
@@ -490,17 +496,14 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					return fmt.Errorf("%w: the channel has no rule of %s any more", ErrState, b.Name)
 				}
 				// spec 0053 phase 4d (post-PR review): a rule's placement of a removed source's build is
-				// never made; by hand, an administrator may still place a leftover of the tenant's own
-				// removed upstream, and nothing else of a removed source (phase 5b-5, the owner's: its
-				// releases stay, no new ones)
+				// never made, nor one by hand (phase 5b-5, the owner's: its releases stay, no new ones;
+				// phase 5b-6: a removed upstream's leftovers are no tenant's)
 				if live, err := tx.LiveSource(ctx, it.source); err != nil {
 					return err
 				} else if !live && !it.hand {
 					return fmt.Errorf("%w: %s %s %s", store.ErrSourceGone, b.Name, b.PackageVersion, b.Platform)
 				} else if !live {
-					if err := leftover(ctx, tx, c.TenantID, it.source, it.source); err != nil {
-						return err
-					}
+					return leftover(it.source)
 				}
 				if it.b.Source != it.source {
 					return fmt.Errorf("release: a build of %s released as %s's", it.b.Source, it.source)
@@ -550,8 +553,8 @@ func (s *Service) insert(ctx context.Context, a authz.Actor, channelID string, i
 					}
 				}
 				// spec 0053: a mirror's release is public only while its upstream is, read again under the
-				// tenant's upstream lock its visibility change takes (a passthrough channel's upstream is
-				// public by nature)
+				// upstream's lock its visibility change takes (a passthrough channel's upstream is public
+				// by nature, or the channel serves nothing: phase 5b-6, P25)
 				if it.visibility == store.Public && it.source != store.TenantSource(c.TenantID) {
 					vis, read := upVis[it.source]
 					if !read {
@@ -857,8 +860,8 @@ func (s *Service) Apply(ctx context.Context, a authz.Actor, tenant, channel, nam
 				if err != nil {
 					return err
 				}
-				if s.MayPublish == nil || !s.MayPublish(ctx, tx, tenant, cr, b.CreatedAt) {
-					if s.MayPublish != nil && s.MayPublish(ctx, tx, tenant, cr, time.Time{}) { // allows it now, but not for this build
+				if s.MayPublish == nil || !s.MayPublish(ctx, tx, cr, b.CreatedAt) {
+					if s.MayPublish != nil && s.MayPublish(ctx, tx, cr, time.Time{}) { // allows it now, but not for this build
 						return fmt.Errorf("%w: the release came through credential %s before its row was made: a row made after the build "+
 							"arrived allows nothing of it", ErrState, cr)
 					}

@@ -42,7 +42,6 @@ type Ceilings struct {
 	EntryVersions        *int           `yaml:"entry_versions"`
 	UpstreamKeys         *int           `yaml:"upstream_keys"`
 	UpstreamCells        *int           `yaml:"upstream_cells"`
-	TenantCells          *int           `yaml:"tenant_cells"`
 	DiscoveredNames      *int           `yaml:"discovered_names"`
 	Credentials          *int           `yaml:"credentials"` // spec 0049: the server's credential rows (spec 0053 phase 5b-4)
 	MaxHold              *time.Duration `yaml:"max_hold"`
@@ -139,7 +138,7 @@ func (c Ceilings) fields(out *store.Ceilings) ([]ceilingCount, []ceilingDuration
 			{"attachments", &out.Attachments, c.Attachments}, {"attachment_heads", &out.AttachmentHeads, c.AttachmentHeads},
 			{"upstream_entries", &out.UpstreamEntries, c.UpstreamEntries}, {"entry_versions", &out.EntryVersions, c.EntryVersions},
 			{"upstream_keys", &out.UpstreamKeys, c.UpstreamKeys}, {"upstream_cells", &out.UpstreamCells, c.UpstreamCells},
-			{"tenant_cells", &out.TenantCells, c.TenantCells}, {"discovered_names", &out.DiscoveredNames, c.DiscoveredNames},
+			{"discovered_names", &out.DiscoveredNames, c.DiscoveredNames},
 			{"credentials", &out.Credentials, c.Credentials}},
 		[]ceilingDuration{{"max_hold", &out.MaxHold, c.MaxHold},
 			{"publisher_key_lifetime", &out.PublisherKeyLifetime, c.PublisherKeyLifetime},

@@ -22,19 +22,19 @@ type PlanTargets struct {
 }
 
 // Plan writes a site's bundle plan (spec 0014): its active bundle-mode upstreams as sources and
-// cells, with what it holds. bundleKeys are the fingerprints pinned for the tenant.
-func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel PlanTargets, bundleKeys []string) (bundle.Plan, error) {
+// cells, with what it holds (spec 0053 phase 5b-6, P26: the server's; the plan names no tenant).
+// bundleKeys are the pinned fingerprints. A server administrator's.
+func (s *Service) Plan(ctx context.Context, a authz.Actor, sel PlanTargets, bundleKeys []string) (bundle.Plan, error) {
 	names := sel.Upstreams
-	t, err := s.tenant(ctx, a, tenant)
-	if err != nil {
+	if err := s.server(ctx, a); err != nil {
 		return bundle.Plan{}, err
 	}
 	if len(bundleKeys) == 0 {
-		return bundle.Plan{}, fmt.Errorf("%w: no bundle key is pinned for tenant %s (upstreams.bundle_keys)", store.ErrInvalid, tenant)
+		return bundle.Plan{}, fmt.Errorf("%w: no bundle key is pinned (upstreams.bundle_keys)", store.ErrInvalid)
 	}
 	var ups []store.Upstream
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		all, err := tx.ListUpstreams(ctx, t.ID)
+		all, err := tx.ListUpstreams(ctx)
 		if err != nil {
 			return err
 		}
@@ -149,7 +149,7 @@ func (s *Service) Plan(ctx context.Context, a authz.Actor, tenant string, sel Pl
 			}
 		}
 	}
-	plan := bundle.Plan{Format: bundle.PlanFormat, CreatedAt: s.Store.Now().UTC(), Tenant: t.Name, BundleKeys: bundleKeys,
+	plan := bundle.Plan{Format: bundle.PlanFormat, CreatedAt: s.Store.Now().UTC(), BundleKeys: bundleKeys,
 		Licenses: sel.Licenses, LicenseHolder: sel.LicenseHolder}
 	for _, src := range sources {
 		ps := bundle.PlanSource{Kind: src.kind, Prefix: src.prefix, Keys: src.keys, Cells: []bundle.PlanCell{}}

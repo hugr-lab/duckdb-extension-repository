@@ -61,7 +61,8 @@ type catalogueSourceJSON struct {
 	Kind    string `json:"kind"` // upstream or tenant
 	Name    string `json:"name"`
 	Removed bool   `json:"removed,omitempty"`
-	// Own: the reading tenant's own source, or one of its upstreams (the owner's, 2026-12-10)
+	// Own: the reading tenant's own source (the owner's, 2026-12-10; spec 0053 phase 5b-6: an
+	// upstream is the server's, no tenant's own)
 	Own bool `json:"own,omitempty"`
 	// Upstream is a live upstream's kind, mode, fetch mode and visibility
 	Upstream *catalogueUpstreamJSON `json:"upstream,omitempty"`
@@ -398,7 +399,7 @@ func typedAnswer(m map[string]any, packageType string) map[string]any {
 	return m
 }
 
-// purgeEntry purges a build of the tenant's sources that no release holds (spec 0033; spec 0053
+// purgeEntry purges a build of the tenant's own source that no release holds (spec 0033; spec 0053
 // phase 5b-1: a tombstone, its slot kept, the same body reviving it): DELETE
 // …/tenants/{t}/catalogue/builds/{id}, its administrators'; 409 while a release holds it.
 func (h *Handler) purgeEntry(w http.ResponseWriter, r *http.Request, c caller, p params) {

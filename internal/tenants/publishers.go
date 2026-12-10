@@ -15,10 +15,10 @@ import (
 // request one of them signs publishes as the tenant, into its own source; a key holds no grant.
 
 // takeBackLocks are the locks of a removal that takes back what the key published (spec 0053 phase
-// 5b-1): the tenant's own source's, as its take-back takes them (release.Service.TakeBack): the
-// tenant's upstream lock, then its auth lock.
+// 5b-1): the tenant's own source's, as its take-back takes it (release.Service.TakeBack): its auth
+// lock (phase 5b-6: no tenant's upstream lock any more).
 func takeBackLocks(tenantID string) []string {
-	return []string{store.TenantUpstreamLock(tenantID), store.PublisherAuthLock(tenantID)}
+	return []string{store.PublisherAuthLock(tenantID)}
 }
 
 // keysTenant authorises a change to a tenant's publisher keys: its administrators', or, with

@@ -306,7 +306,7 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	go func() { defer wg.Done(); m.Run(bg) }()
 	ur := &upstream.Runner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), Log: log}
 	// bundles uploaded over the API, imported once complete (spec 0014 phase 2)
-	br := &upstream.UploadRunner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), BundleKeys: cfg.BundleKeysFor, Log: log}
+	br := &upstream.UploadRunner{Service: svc.Upstreams, Holder: host + "/" + store.NewID(), BundleKeys: cfg.BundleKeys, Log: log}
 	// licences (spec 0012): the relay from credentialed upstreams, and licences past their grace removed
 	svc.Licenses.Log = log
 	lr := &licenses.Runner{Service: svc.Licenses, Holder: host + "/" + store.NewID()}

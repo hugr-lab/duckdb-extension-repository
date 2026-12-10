@@ -51,7 +51,7 @@ func (h *Handler) uploadOf(r *http.Request, u store.BundleUpload, chunks []store
 		o.Received = append(o.Received, ch.N)
 	}
 	if u.ImportID != "" && alone {
-		if _, err := h.o.Upstreams.GetImport(r.Context(), mustActor(c), c.tenant.Name, u.ImportID); err == nil {
+		if _, err := h.o.Upstreams.GetImport(r.Context(), mustActor(c), u.ImportID); err == nil {
 			o.ImportID = u.ImportID
 		}
 	}
@@ -85,7 +85,7 @@ func (h *Handler) uploadErr(w http.ResponseWriter, err error) {
 
 func (h *Handler) listUploads(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	us, err := h.o.Upstreams.ListUploads(r.Context(), a, p["t"], 100)
+	us, err := h.o.Upstreams.ListUploads(r.Context(), a, 100)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -104,24 +104,23 @@ func (h *Handler) createUpload(w http.ResponseWriter, r *http.Request, c caller,
 		ChunkSize int64    `json:"chunk_size"`
 		DryRun    bool     `json:"dry_run"`
 		Upstreams []string `json:"upstreams"`
-		AnyTenant bool     `json:"any_tenant"`
 	}
 	if !body(w, r, &in, maxBody) {
 		return
 	}
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.CreateUpload(r.Context(), a, p["t"], in.Size, in.SHA256, in.ChunkSize,
-		upstream.UploadOptions{DryRun: in.DryRun, Upstreams: in.Upstreams, AnyTenant: in.AnyTenant})
+	u, err := h.o.Upstreams.CreateUpload(r.Context(), a, in.Size, in.SHA256, in.ChunkSize,
+		upstream.UploadOptions{DryRun: in.DryRun, Upstreams: in.Upstreams})
 	if err != nil {
 		h.uploadErr(w, err)
 		return
 	}
-	created(w, r, "/api/v1/tenants/"+esc(p["t"])+"/bundle-uploads/"+esc(u.ID), h.uploadOf(r, u, nil, false, c), "")
+	created(w, r, "/api/v1/bundle-uploads/"+esc(u.ID), h.uploadOf(r, u, nil, false, c), "")
 }
 
 func (h *Handler) getUpload(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	u, chunks, err := h.o.Upstreams.GetUpload(r.Context(), a, p["t"], p["id"])
+	u, chunks, err := h.o.Upstreams.GetUpload(r.Context(), a, p["id"])
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -131,7 +130,7 @@ func (h *Handler) getUpload(w http.ResponseWriter, r *http.Request, c caller, p 
 
 func (h *Handler) abortUpload(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	if err := h.o.Upstreams.AbortUpload(r.Context(), a, p["t"], p["id"]); err != nil {
+	if err := h.o.Upstreams.AbortUpload(r.Context(), a, p["id"]); err != nil {
 		h.uploadErr(w, err)
 		return
 	}
@@ -140,7 +139,7 @@ func (h *Handler) abortUpload(w http.ResponseWriter, r *http.Request, c caller, 
 
 func (h *Handler) completeUpload(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	u, err := h.o.Upstreams.CompleteUpload(r.Context(), a, p["t"], p["id"])
+	u, err := h.o.Upstreams.CompleteUpload(r.Context(), a, p["id"])
 	if err != nil {
 		h.uploadErr(w, err)
 		return
@@ -165,7 +164,7 @@ func (h *Handler) putChunk(w http.ResponseWriter, r *http.Request, c caller, p p
 	now := time.Now()
 	rd := &rateReader{r: r.Body, rc: http.NewResponseController(w), start: now, rate: float64(h.o.MinRate),
 		end: now.Add(time.Minute + time.Duration(float64(r.ContentLength)/float64(h.o.MinRate)*float64(time.Second)))}
-	if err := h.o.Upstreams.PutUploadChunk(r.Context(), a, p["t"], p["id"], n, rd, r.ContentLength, digest); err != nil {
+	if err := h.o.Upstreams.PutUploadChunk(r.Context(), a, p["id"], n, rd, r.ContentLength, digest); err != nil {
 		h.uploadErr(w, err)
 		return
 	}
@@ -226,7 +225,7 @@ func importOf(i store.BundleImport, c caller) importJSON {
 
 func (h *Handler) listImports(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	is, err := h.o.Upstreams.Imports(r.Context(), a, p["t"], 100)
+	is, err := h.o.Upstreams.Imports(r.Context(), a, 100)
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return
@@ -240,7 +239,7 @@ func (h *Handler) listImports(w http.ResponseWriter, r *http.Request, c caller, 
 
 func (h *Handler) getImport(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	a, _ := c.actor()
-	i, err := h.o.Upstreams.GetImport(r.Context(), a, p["t"], p["id"])
+	i, err := h.o.Upstreams.GetImport(r.Context(), a, p["id"])
 	if err != nil {
 		h.serviceErr(w, err, false)
 		return

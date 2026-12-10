@@ -64,9 +64,9 @@ func (s *Service) Follow(ctx context.Context, a authz.Actor, tenant, channel, la
 	return FollowView{}, fmt.Errorf("%w: the channel does not follow %s", store.ErrNotFound, label)
 }
 
-// SetFollow makes a signed channel follow a source (an upstream of the tenant, the tenant itself:
-// spec 0053 phase 5a-3, its keys' and its administrators' builds, or another tenant: phase 5b-5,
-// never another tenant's upstream until 5b-6), in a mode (spec 0053: auto, the default, places each
+// SetFollow makes a signed channel follow a source (an upstream, the server's: spec 0053 phase 5b-6;
+// the tenant itself: phase 5a-3, its keys' and its administrators' builds; or another tenant: phase
+// 5b-5), in a mode (spec 0053: auto, the default, places each
 // new version of the source's names; manual takes the names and leaves their versions to an
 // administrator; "" keeps a follow's mode). The placement pass takes its names (spec 0053 phase 4d,
 // the owner's: a rule naming a removed source counts as none; nothing succeeds it). A passthrough
@@ -104,9 +104,6 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 	} else if !live {
 		return FollowView{}, fmt.Errorf("%w: %q was removed", store.ErrInvalid, label)
 	}
-	if err := s.takesSource(ctx, nil, ch.TenantID, src, label); err != nil {
-		return FollowView{}, err
-	}
 	if err := s.sourceOfType(ctx, ch, src, label); err != nil {
 		return FollowView{}, err
 	}
@@ -143,7 +140,7 @@ func (s *Service) SetFollow(ctx context.Context, a authz.Actor, tenant, channel,
 // followPassthrough makes a passthrough channel with no follow (none chosen at its creation, or its
 // upstream removed) follow a duckdb-core upstream (spec 0053 phase 4c, review), a tenant
 // administrator's, with tenants.CreatePassthrough's checks of the upstream
-// (store.PassthroughUpstream), under the tenant's upstream lock a change of the upstream takes: its
+// (store.PassthroughUpstream), under the upstream's lock a change of the upstream takes: its
 // one follow, auto. The channel's rules of names that name the removed upstream count as none: the
 // follow takes those names as it does any (spec 0053 phase 4d, the owner's). A channel that follows
 // an upstream already is refused: its follow is never changed.
@@ -160,14 +157,11 @@ func (s *Service) followPassthrough(ctx context.Context, a authz.Actor, ch store
 	id, isUpstream := strings.CutPrefix(src, store.SourceUpstreamPrefix)
 	switch {
 	case errors.Is(err, store.ErrNoSource) || err == nil && !isUpstream:
-		return fmt.Errorf("%w: %q is not an upstream of the tenant: a passthrough channel follows a duckdb-core upstream", store.ErrInvalid, label)
+		return fmt.Errorf("%w: %q is no upstream: a passthrough channel follows a duckdb-core upstream", store.ErrInvalid, label)
 	case err != nil:
 		return err
 	}
-	if err := s.takesSource(ctx, nil, ch.TenantID, src, label); err != nil {
-		return err
-	}
-	return s.Store.InTxLocks(ctx, []string{store.TenantUpstreamLock(ch.TenantID), lockKey(ch.ID)}, func(tx *store.Tx) error {
+	return s.Store.InTxLocks(ctx, []string{store.UpstreamLock(id), lockKey(ch.ID)}, func(tx *store.Tx) error {
 		c, err := tx.GetChannel(ctx, tenant, channel) // a deleting tenant's refuses (spec 0019)
 		if err != nil {
 			return err

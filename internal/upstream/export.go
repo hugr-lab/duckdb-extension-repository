@@ -37,8 +37,8 @@ type ExportOptions struct {
 	Holder  string // the runs' leases' holder, with Sync
 	// Licenses agrees to carry the licences the plan asks for (spec 0021); without it none go.
 	Licenses bool
-	// PublicURL is serve.public_url: a repository source at <PublicURL>/<tenant>/<channel> is an own
-	// channel. Version is the exporter's version. Both go to the manifest, for the record.
+	// PublicURL is serve.public_url: a repository source at <PublicURL>/<tenant>/<channel> is that
+	// tenant's channel on this server (spec 0053 phase 5b-6: the plan's prefix names it). Version is the exporter's version. Both go to the manifest, for the record.
 	PublicURL, Version string
 }
 
@@ -97,7 +97,6 @@ var (
 const (
 	whyWithdrawn   = "withdrawn on the exporting kista" // a channel's release yanked or deprecated
 	whyTakenBack   = "taken back on the exporting kista"
-	whyBlocked     = "blocked on the exporting kista"
 	whyPullThrough = "never fetched by pull-through"
 	whyMatrix      = "outside the exporting matrix"
 	whyPrivate     = "private on the exporting kista"
@@ -171,16 +170,17 @@ type xfile struct {
 	hashed  bool
 }
 
-// Export writes a bundle answering a site's plan to w (spec 0014, Exporting a bundle): for each
-// plan source, the files this tenant's mirrors or own channels hold for its cells, each with the
+// Export writes a bundle answering a site's plan to w (spec 0014, Exporting a bundle; spec 0053 phase
+// 5b-6, P26: the server's, no tenant named): for each plan source, the files the server's upstreams
+// of the source, or the channel its prefix names on this server (<public_url>/<tenant>/<channel>),
+// hold for its cells, each with the
 // signature its source made, checked with the plan's pins as the import will check them. Nothing
 // is re-signed: the bundle key signs only the manifest. The error is a refusal or a failure
 // before the bundle was complete; a source that fails as a whole is reported in the result and
 // left out. Exporting is a server administrator's act.
-func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io.Writer, o ExportOptions) (ExportResult, error) {
+func (s *Service) Export(ctx context.Context, a authz.Actor, w io.Writer, o ExportOptions) (ExportResult, error) {
 	var res ExportResult
-	t, err := s.serverTenant(ctx, a, tenant)
-	if err != nil {
+	if err := s.server(ctx, a); err != nil {
 		return res, err
 	}
 	var plan bundle.Plan
@@ -213,24 +213,20 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 	}
 	var ups []store.Upstream
 	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
-		ups, err = tx.ListUpstreams(ctx, t.ID)
+		var err error
+		ups, err = tx.ListUpstreams(ctx)
 		return err
 	}); err != nil {
 		return res, err
 	}
 	if o.Sync {
-		if err := s.exportSync(ctx, a, t, ups, &plan, o.Holder); err != nil {
+		if err := s.exportSync(ctx, a, ups, &plan, o.Holder); err != nil {
 			return res, err
 		}
 	}
-	channels, err := s.Store.ListChannels(ctx, t.Name)
-	if err != nil {
-		return res, err
-	}
-	channels = store.KnownChannels(channels) // spec 0034: a type this binary does not know is exported by none
 	now := s.Store.Now().UTC()
 	snaps := &release.Snapshots{Store: s.Store}
-	x := &exporter{s: s, t: t, now: now, snaps: snaps, ups: map[string]*xupstream{}, files: map[string]*xfile{}}
+	x := &exporter{s: s, now: now, snaps: snaps, ups: map[string]*xupstream{}, files: map[string]*xfile{}}
 	own := layout.New(o.PublicURL)
 	var srcs []*xsource
 	for i := range plan.Sources {
@@ -244,7 +240,7 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 			src.out.Error = "package type " + bundle.Text(ps.PackageType, 64) + " is not known here: upgrade the exporting kista"
 			continue
 		}
-		if err := x.source(ctx, src, ups, channels, own); err != nil {
+		if err := x.source(ctx, src, ups, own); err != nil {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
@@ -261,7 +257,7 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 		Exporter: bundle.Exporter{Version: bundle.Text(o.Version, bundle.MaxExporter), PublicURL: bundle.Text(o.PublicURL, bundle.MaxExporter)},
 		Plan: bundle.PlanRef{Tenant: plan.Tenant, CreatedAt: plan.CreatedAt, SHA256: res.PlanSHA256, Licenses: plan.Licenses,
 			LicenseHolder: plan.LicenseHolder}}
-	held, err := s.exportable(ctx, t, &plan, o, &res)
+	held, err := s.exportable(ctx, &plan, o, &res)
 	if err != nil {
 		return res, err
 	}
@@ -302,7 +298,17 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 			bs.Cells = append(bs.Cells, c)
 		}
 		if held != nil && bs.Kind == store.UpstreamRepo {
-			bs.Licenses, src.out.Licenses, src.out.LicensesLeftOut = carry(bs.Cells, held, src.entries)
+			// spec 0053 phase 5b-6: a channel's source carries what its tenant serves, an upstream's the
+			// server rows
+			tenantID := ""
+			if src.ch != nil {
+				tenantID = src.ch.ch.TenantID
+			}
+			ls, err := held(tenantID)
+			if err != nil {
+				return res, err
+			}
+			bs.Licenses, src.out.Licenses, src.out.LicensesLeftOut = carry(bs.Cells, ls, src.entries)
 			carried += len(bs.Licenses)
 		}
 		// spec 0053 phase 5b-1 (the owner's): a bundle carries no revocations (the manifest's member
@@ -376,16 +382,18 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, tenant string, w io
 			res.LicenseNote += fmt.Sprintf(" of holder %q", plan.LicenseHolder)
 		}
 	}
-	err = s.Store.InTenantTx(ctx, t.ID, nil, func(tx *store.Tx) error {
-		return tx.Event(ctx, t.ID, a.String(), "bundle.export", "tenant:"+t.Name, map[string]any{"plan": res.PlanSHA256,
+	err = s.Store.InTxLocks(ctx, nil, func(tx *store.Tx) error {
+		return tx.Event(ctx, "", a.String(), "bundle.export", "manifest:"+res.ID, map[string]any{"plan": res.PlanSHA256,
 			"manifest": res.ID, "manifest_sha256": res.ManifestSHA256, "bundle_key": res.BundleKey, "counts": counts})
 	})
 	return res, err
 }
 
-// exportable is the tenant's licences an export may carry (spec 0021): only when the plan asks and
-// the exporter agrees, and licensing is on here; nil carries none, and the result says why.
-func (s *Service) exportable(ctx context.Context, t store.Tenant, plan *bundle.Plan, o ExportOptions, res *ExportResult) ([]store.License, error) {
+// exportable is the licences an export may carry (spec 0021), by the tenant a source's channel is
+// of ("": an upstream's source, the server rows; spec 0053 phase 5b-6: licences.Exportable), each
+// read once: only when the plan asks and the exporter agrees, and licensing is on here; nil carries
+// none, and the result says why.
+func (s *Service) exportable(ctx context.Context, plan *bundle.Plan, o ExportOptions, res *ExportResult) (func(tenantID string) ([]store.License, error), error) {
 	switch {
 	case plan.Licenses && !o.Licenses:
 		res.LicenseNote = "the plan asks for licences: none carried (export -licenses carries them)"
@@ -395,19 +403,25 @@ func (s *Service) exportable(ctx context.Context, t store.Tenant, plan *bundle.P
 		return nil, nil
 	case !plan.Licenses:
 		return nil, nil
-	case s.Licenses == nil:
+	case s.Licenses == nil || !s.Licenses.Enabled:
 		res.LicenseNote = "licensing is off here: none carried"
 		return nil, nil
 	}
-	held, err := s.Licenses.Exportable(ctx, t.ID, pkgtype.DuckDBExtension, plan.LicenseHolder) // a bundle's sources are DuckDB's
-	if errors.Is(err, licenses.ErrOff) {
-		res.LicenseNote = "licensing is off here: none carried"
-		return nil, nil
-	}
-	if held == nil {
-		held = []store.License{}
-	}
-	return held, err
+	read := map[string][]store.License{}
+	return func(tenantID string) ([]store.License, error) {
+		if held, ok := read[tenantID]; ok {
+			return held, nil
+		}
+		held, err := s.Licenses.Exportable(ctx, tenantID, pkgtype.DuckDBExtension, plan.LicenseHolder) // a bundle's sources are DuckDB's
+		if errors.Is(err, licenses.ErrOff) {
+			held, err = nil, nil
+		}
+		if held == nil {
+			held = []store.License{}
+		}
+		read[tenantID] = held
+		return held, err
+	}, nil
 }
 
 // carry picks a source's licences: those of names whose files it carries or the site holds, by
@@ -444,28 +458,26 @@ func carry(cells []bundle.Cell, held []store.License, entries func(name string) 
 	return out, shown, left
 }
 
-// ownPrefix reports the tenant's own channel a repository source's prefix names on this server, by
-// the layout's exact parser (spec 0051): the server's own address, this tenant, one channel's name
-// and nothing after it. A source of another kind carries no prefix (a plan's validation), so the
-// caller's check of the kind is a second guard, not the one that decides.
-func ownPrefix(own layout.Server, tenant, prefix string) (channel string, ok bool) {
-	t, channel, ok := own.ParsePrefix(prefix)
-	return channel, ok && t == tenant
+// ownPrefix reports the tenant and the channel a repository source's prefix names on this server, by
+// the layout's exact parser (spec 0051): the server's own address, a tenant, one channel's name and
+// nothing after it. A source of another kind carries no prefix (a plan's validation), so the caller's
+// check of the kind is a second guard, not the one that decides.
+func ownPrefix(own layout.Server, prefix string) (tenant, channel string, ok bool) {
+	return own.ParsePrefix(prefix)
 }
 
 type exporter struct {
-	s       *Service
-	t       store.Tenant
-	now     time.Time
-	snaps   *release.Snapshots
-	ups     map[string]*xupstream // by upstream id
-	files   map[string]*xfile     // by body hash and signature: each read once
-	blocked map[string]bool       // the tenant's blocked bodies, read with the first upstream
+	s     *Service
+	now   time.Time
+	snaps *release.Snapshots
+	ups   map[string]*xupstream // by upstream id
+	files map[string]*xfile     // by body hash and signature: each read once
 }
 
-// source finds where a plan source's files come from and its keys: the tenant's active mirror or
-// pull-through upstreams of the source, or its own signed channel. An error fails the source.
-func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstream, channels []store.Channel, own layout.Server) error {
+// source finds where a plan source's files come from and its keys: the server's active mirror or
+// pull-through upstreams of the source, or the signed channel its prefix names on this server (spec
+// 0053 phase 5b-6, P26: <public_url>/<tenant>/<channel>). An error fails the source.
+func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstream, own layout.Server) error {
 	ps := src.plan
 	same := func(u store.Upstream) bool {
 		return u.Kind == ps.Kind && (ps.Kind != store.UpstreamRepo || u.Prefix == ps.Prefix)
@@ -489,18 +501,22 @@ func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstrea
 	slices.Sort(names)
 	if len(src.ups) > 0 {
 		src.out.From = "upstreams " + strings.Join(names, ",")
-	} else if name, ok := ownPrefix(own, x.t.Name, ps.Prefix); ok && ps.Kind == store.UpstreamRepo {
-		i := slices.IndexFunc(channels, func(c store.Channel) bool { return c.Name == name })
-		if i >= 0 && channels[i].Kind == store.ChannelPassthrough {
+	} else if tenant, name, ok := ownPrefix(own, ps.Prefix); ok && ps.Kind == store.UpstreamRepo {
+		sc, err := x.s.Store.GetServeChannel(ctx, tenant, name) // a deleting tenant's is none
+		switch {
+		case errors.Is(err, store.ErrNotFound) || err == nil && !pkgtype.Known(sc.Channel.PackageType):
+			// spec 0034: a type this binary does not know is exported by none
+		case err != nil:
+			return err
+		case sc.Channel.Kind == store.ChannelPassthrough:
 			return errors.New("a passthrough channel has no key of its own and is never a source")
-		}
-		if i >= 0 {
-			snap, err := x.snaps.Get(ctx, channels[i])
+		default:
+			snap, err := x.snaps.Get(ctx, sc.Channel)
 			if err != nil {
 				return err
 			}
-			src.ch = &xchannel{ch: channels[i], snap: snap}
-			src.out.From = "channel " + name
+			src.ch = &xchannel{ch: sc.Channel, snap: snap}
+			src.out.From = "channel " + tenant + "/" + name
 		}
 	}
 	if len(src.ups) == 0 && src.ch == nil {
@@ -575,9 +591,9 @@ func (x *exporter) source(ctx context.Context, src *xsource, ups []store.Upstrea
 	return nil
 }
 
-// upstream reads an exporting upstream's cell records and matrix, once per export, and the tenant's blocked bodies with the first: an export from an upstream reads its builds
-// in the catalogue, no channel involved (spec 0053 phase 4d; until phase 6c, when a bundle carries
-// the index).
+// upstream reads an exporting upstream's cell records and matrix, once per export: an export from an
+// upstream reads its builds in the catalogue, no channel involved (spec 0053 phase 4d; until phase
+// 6c, when a bundle carries the index), and no tenant's blocks (phase 5b-6: the server's).
 func (x *exporter) upstream(ctx context.Context, u store.Upstream) (*xupstream, error) {
 	if xu := x.ups[u.ID]; xu != nil {
 		return xu, nil
@@ -592,13 +608,6 @@ func (x *exporter) upstream(ctx context.Context, u store.Upstream) (*xupstream, 
 		return err
 	}); err != nil {
 		return nil, err
-	}
-	if x.blocked == nil {
-		blocked, err := x.s.Store.BlockedHashes(ctx, x.t.ID)
-		if err != nil {
-			return nil, err
-		}
-		x.blocked = blocked
 	}
 	x.ups[u.ID] = xu
 	return xu, nil
@@ -689,7 +698,7 @@ func (x *exporter) fromUpstreams(ctx context.Context, src *xsource, pc bundle.Pl
 
 // fromUpstream takes a cell from the upstream's own build in the catalogue (spec 0053 phase 4d: no
 // channel involved, until phase 6c): the build of the body its cell record holds, with the original
-// signature, unless the build is taken back, its body blocked in the tenant, private without
+// signature, unless the build is taken back, private without
 // -private, or not of the plan's versions.
 func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell) (bundle.Cell, *xfile, error) {
 	u := xu.u
@@ -746,8 +755,6 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 			return bundle.Cell{}, nil, err
 		}
 		return rejected(takenBack(reason)), nil, nil
-	case x.blocked[b.BodyHash]:
-		return rejected(whyBlocked), nil, nil
 	}
 	var prov struct {
 		Credential string `json:"credential"`
@@ -780,7 +787,7 @@ func (x *exporter) fromUpstream(ctx context.Context, src *xsource, xu *xupstream
 
 // kept is the upstream's build the catalogue kept for a conflict cell (another body of a version it
 // holds; the cell record names no version): among its builds of the cell's name and platform
-// serving the cell's DuckDB version that may leave (not taken back or blocked, public unless
+// serving the cell's DuckDB version that may leave (not taken back, public unless
 // -private, of the plan's versions), the newest landed.
 func (x *exporter) kept(ctx context.Context, src *xsource, xu *xupstream, pc bundle.PlanCell) (store.Build, bool, error) {
 	bs, err := x.s.Store.SourceBuilds(ctx, pkgtype.DuckDBExtension, store.UpstreamSource(xu.u.ID), pc.Name)
@@ -797,7 +804,7 @@ func (x *exporter) kept(ctx context.Context, src *xsource, xu *xupstream, pc bun
 		c := store.Candidate{ABI: b.ABI, DuckDBVersion: b.DuckDBVersion, CAPI: b.CAPI}
 		switch {
 		case b.Platform != pc.Platform || !release.Serves(&c, pc.DuckDBVersion, map[string][]store.CAPI{pc.DuckDBVersion: capis}),
-			b.Withdrawn() || x.blocked[b.BodyHash],
+			b.Withdrawn(),
 			!src.private && b.Visibility != store.Public,
 			len(pc.Versions) > 0 && !slices.Contains(pc.Versions, b.PackageVersion):
 			continue
@@ -961,10 +968,10 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// exportSync runs the tenant's active mirror-mode upstreams of the plan's sources on this process
+// exportSync runs the server's active mirror-mode upstreams of the plan's sources on this process
 // and waits for them; a run another replica holds is waited for, then requested again. A lazy
 // upstream's run fetches the cells the plan asks of its source (spec 0032).
-func (s *Service) exportSync(ctx context.Context, a authz.Actor, t store.Tenant, ups []store.Upstream, plan *bundle.Plan, holder string) error {
+func (s *Service) exportSync(ctx context.Context, a authz.Actor, ups []store.Upstream, plan *bundle.Plan, holder string) error {
 	for _, u := range ups {
 		if u.Mode != store.ModeMirror || u.State != store.UpstreamActive {
 			continue
@@ -988,7 +995,7 @@ func (s *Service) exportSync(ctx context.Context, a authz.Actor, t store.Tenant,
 		if !found {
 			continue
 		}
-		if err := s.runNow(ctx, a, t.Name, u, holder, only); err != nil {
+		if err := s.runNow(ctx, a, u, holder, only); err != nil {
 			return fmt.Errorf("upstream %s: %w", u.Name, err)
 		}
 	}
@@ -1001,8 +1008,8 @@ var syncPoll = 2 * time.Second
 // runNow requests a run of an upstream and runs it here under its lease; only, for a lazy upstream,
 // is the cells it fetches besides those asked for and its eager entries. A request another replica
 // takes first runs as a sync: the whole matrix.
-func (s *Service) runNow(ctx context.Context, a authz.Actor, tenant string, u store.Upstream, holder string, only map[[3]string]bool) error {
-	if _, err := s.Sync(ctx, a, tenant, u.Name, false); err != nil {
+func (s *Service) runNow(ctx context.Context, a authz.Actor, u store.Upstream, holder string, only map[[3]string]bool) error {
+	if _, err := s.Sync(ctx, a, u.Name, false); err != nil {
 		return err
 	}
 	lease := "kista/upstream/" + u.ID

@@ -2,7 +2,9 @@ package release
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -305,6 +307,25 @@ func (s *Snapshots) Get(ctx context.Context, c store.Channel) (*Snapshot, error)
 // detached from the caller that started it, so it needs an end of its own.
 const BuildTimeout = time.Minute
 
+// passthroughFits reports whether a passthrough channel's followed source is an upstream that fits it
+// now (store.PassthroughUpstream; spec 0053 phase 5b-6, P25): a removed one does not.
+func (s *Snapshots) passthroughFits(ctx context.Context, source string) (bool, error) {
+	id, ok := strings.CutPrefix(source, store.SourceUpstreamPrefix)
+	if !ok {
+		return false, nil
+	}
+	var fits bool
+	err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		u, err := tx.GetUpstreamByID(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		fits = err == nil && store.PassthroughUpstream(u) == nil
+		return err
+	})
+	return fits, err
+}
+
 func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, BuildTimeout)
 	defer cancel()
@@ -322,13 +343,22 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	}
 	if c.Kind == store.ChannelPassthrough {
 		// spec 0053: a passthrough channel is one follow of a duckdb-core upstream, and serves that
-		// upstream's names only; without its follow (the upstream removed), nothing: it fails closed
+		// upstream's names only; without its follow (the upstream removed), nothing: it fails closed;
+		// and so while a server administrator's change leaves the upstream unfit (phase 5b-6, P25:
+		// private or lazy, store.PassthroughUpstream), recovering by itself once it fits again (the
+		// upstream's changes bump the channels that take it)
 		fs, err := s.Store.Follows(ctx, c.ID)
 		if err != nil {
 			return nil, err
 		}
+		fits := len(fs) == 1
+		if fits {
+			if fits, err = s.passthroughFits(ctx, fs[0].Source); err != nil {
+				return nil, err
+			}
+		}
 		for n, src := range selected {
-			if len(fs) != 1 || src != fs[0].Source {
+			if !fits || src != fs[0].Source {
 				delete(selected, n)
 			}
 		}

@@ -1,8 +1,8 @@
 // Package credential obtains the tokens private upstreams take (spec 0009 phase 3).
 //
-// Every credential is the server's, in one name space. The configuration file's entries are limited
-// to tenants (until spec 0053's phase 5b-6) and upstream prefixes; nothing of them is in the
-// database or the API but their names. Their tokens come from a file read at each use, or from an
+// Every credential is the server's, in one name space, used by the server's upstreams (spec 0053
+// phase 5b-6). The configuration file's entries are limited to upstream prefixes; nothing of them is
+// in the database or the API but their names. Their tokens come from a file read at each use, or from an
 // OAuth 2.0 token endpoint (client credentials) that kista logs in to with the platform's identity,
 // a projected token, a private_key_jwt from a key file, or, the last resort, a client secret.
 //
@@ -43,8 +43,8 @@ import (
 var (
 	// ErrUnknown is a credential not configured (removed or renamed).
 	ErrUnknown = errors.New("credential: not configured")
-	// ErrNotAllowed is a credential an upstream may not use: another tenant's, or another prefix's.
-	ErrNotAllowed = errors.New("credential: not for this tenant or prefix")
+	// ErrNotAllowed is a credential an upstream may not use: another prefix's.
+	ErrNotAllowed = errors.New("credential: not for this prefix")
 	// ErrClient is the identity provider refusing kista's own client (invalid_client,
 	// unauthorized_client): the operator's configuration, not the upstream's.
 	ErrClient = errors.New("credential: the identity provider refuses kista's own client (its configuration)")
@@ -73,8 +73,6 @@ type Credential struct {
 	Name        string
 	AllowPublic bool
 	info        Info
-	all         bool
-	tenants     map[string]bool
 	prefixes    []*url.URL
 	src         source
 }
@@ -94,14 +92,8 @@ func New(cfgs []config.Credential, d Deps) (Registry, error) {
 	}
 	r := Registry{}
 	for _, c := range cfgs {
-		cr := &Credential{Name: c.Name, AllowPublic: c.AllowPublic, tenants: map[string]bool{},
-			info: Info{Name: c.Name, Kind: c.Kind, Tenants: slices.Clone(c.Tenants), Prefixes: slices.Clone(c.Prefixes), AllowPublic: c.AllowPublic}}
-		for _, t := range c.Tenants {
-			if t == "*" {
-				cr.all = true
-			}
-			cr.tenants[t] = true
-		}
+		cr := &Credential{Name: c.Name, AllowPublic: c.AllowPublic,
+			info: Info{Name: c.Name, Kind: c.Kind, Prefixes: slices.Clone(c.Prefixes), AllowPublic: c.AllowPublic}}
 		for _, p := range c.Prefixes {
 			u, err := url.Parse(p)
 			if err != nil {
@@ -126,13 +118,13 @@ func New(cfgs []config.Credential, d Deps) (Registry, error) {
 	return r, nil
 }
 
-// For returns a credential an upstream of a tenant, at a prefix, may use.
-func (r Registry) For(name, tenant, prefix string) (*Credential, error) {
+// For returns a credential an upstream at a prefix may use.
+func (r Registry) For(name, prefix string) (*Credential, error) {
 	c, ok := r[name]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrUnknown, name)
 	}
-	if !c.all && !c.tenants[tenant] || !c.covers(prefix) {
+	if !c.covers(prefix) {
 		return nil, fmt.Errorf("%w: %s", ErrNotAllowed, name)
 	}
 	return c, nil
@@ -143,13 +135,11 @@ func (r Registry) For(name, tenant, prefix string) (*Credential, error) {
 func (c *Credential) covers(prefix string) bool { return upspec.Covers(c.prefixes, prefix) }
 
 // BundleSources are upstreams.bundle_sources (spec 0014): which authenticated bundle sources'
-// releases may be public in which tenants.
+// releases may be public (spec 0053 phase 5b-6: an import is the server's, no tenant named).
 type BundleSources []BundleSource
 
 // BundleSource is one entry.
 type BundleSource struct {
-	all         bool
-	tenants     map[string]bool
 	prefixes    []*url.URL
 	allowPublic bool
 }
@@ -158,11 +148,7 @@ type BundleSource struct {
 func NewBundleSources(cfgs []config.BundleSource) (BundleSources, error) {
 	var out BundleSources
 	for i, c := range cfgs {
-		b := BundleSource{tenants: map[string]bool{}, allowPublic: c.AllowPublic}
-		for _, t := range c.Tenants {
-			b.all = b.all || t == "*"
-			b.tenants[t] = true
-		}
+		b := BundleSource{allowPublic: c.AllowPublic}
 		for _, p := range c.Prefixes {
 			u, err := url.Parse(p)
 			if err != nil {
@@ -175,11 +161,10 @@ func NewBundleSources(cfgs []config.BundleSource) (BundleSources, error) {
 	return out, nil
 }
 
-// AllowPublic reports whether an entry for the tenant covers the source prefix and allows public
-// releases.
-func (bs BundleSources) AllowPublic(tenant, prefix string) bool {
+// AllowPublic reports whether an entry covers the source prefix and allows public releases.
+func (bs BundleSources) AllowPublic(prefix string) bool {
 	for _, b := range bs {
-		if b.allowPublic && (b.all || b.tenants[tenant]) && upspec.Covers(b.prefixes, prefix) {
+		if b.allowPublic && upspec.Covers(b.prefixes, prefix) {
 			return true
 		}
 	}
@@ -527,7 +512,6 @@ func (s *signer) sign(clientID, aud string, now time.Time) (string, error) {
 // Info is what a server administrator sees of a credential: never its settings.
 type Info struct {
 	Name, Kind  string
-	Tenants     []string
 	Prefixes    []string
 	AllowPublic bool
 }

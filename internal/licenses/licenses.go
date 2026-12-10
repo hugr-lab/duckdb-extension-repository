@@ -105,11 +105,9 @@ type View struct {
 	GraceUntil string            `json:"grace_until"`
 	Key        string            `json:"key"`
 	Source     string            `json:"source"` // how it arrived: import or upstream
-	// Upstream names the upstream a server row came through; on the server's routes with the
-	// tenant it is attributed to until 5b-6 (UpstreamTenant)
-	Upstream       string `json:"upstream,omitempty"`
-	UpstreamTenant string `json:"upstream_tenant,omitempty"`
-	Visibility     string `json:"visibility"`
+	// Upstream names the upstream a server row came through
+	Upstream   string `json:"upstream,omitempty"`
+	Visibility string `json:"visibility"`
 	// Level is the row's level (spec 0053 phase 5b-3): tenant (the tenant's own) or server (relayed,
 	// or brought by a bundle, served by every tenant whose channel serves the entry)
 	Level   string          `json:"level"`
@@ -262,7 +260,13 @@ func (s *Service) counts(ctx context.Context, tx *store.Tx, tenantID string, l s
 	if !s.inForce(l) {
 		return false, nil
 	}
-	keys, err := tx.LiveLicenseKeys(ctx, tenantID, l.PackageType, l.Name, l.Entry)
+	var keys []store.LicenseKey
+	var err error
+	if tenantID == "" { // spec 0053 phase 5b-6: the server's view (an export of an upstream's source), server-wide
+		keys, err = tx.ServerLicenseKeys(ctx, l.PackageType, l.Name, l.Entry)
+	} else {
+		keys, err = tx.LiveLicenseKeys(ctx, tenantID, l.PackageType, l.Name, l.Entry)
+	}
 	return slices.ContainsFunc(keys, func(k store.LicenseKey) bool { return k.Kid == l.Key }), err
 }
 
@@ -302,7 +306,7 @@ func parseType(t string) (string, error) {
 }
 
 // List lists the licences a tenant may serve of a package type ("": the default): its rows, and the
-// server rows of its sources' entries (spec 0053 phase 5b-3: Level; an entry may list both, its own
+// server rows (spec 0053 phase 5b-3: Level; phase 5b-6: every one; an entry may list both, its own
 // first, served while it counts), of one entry (its source's label or id form; "": every entry).
 func (s *Service) List(ctx context.Context, a authz.Actor, tenant, packageType, source string) ([]View, error) {
 	t, err := s.tenant(ctx, a, tenant)
@@ -473,6 +477,19 @@ func (s *Service) verify(t *license.Token, keys []store.LicenseKey, whose string
 
 // verifyIn verifies a token against the live keys of its name in an entry (spec 0035: only that
 // entry's own builds count). label names the entry in a refusal.
+// verifyServer is verifyIn for a server row (spec 0053 phase 5b-6): against its upstream's entry's
+// live keys server-wide (store.Tx.ServerLicenseKeys), no tenant's view.
+func (s *Service) verifyServer(ctx context.Context, tx *store.Tx, packageType, entry string, tok *license.Token, label string) error {
+	if err := s.refused(tok); err != nil {
+		return err
+	}
+	keys, err := tx.ServerLicenseKeys(ctx, packageType, tok.Extension, entry)
+	if err != nil {
+		return err
+	}
+	return s.verify(tok, keys, " from "+label)
+}
+
 func (s *Service) verifyIn(ctx context.Context, tx *store.Tx, tenantID, packageType, entry string, tok *license.Token, label string) error {
 	if err := s.refused(tok); err != nil {
 		return err
@@ -605,14 +622,6 @@ func (s *Service) Import(ctx context.Context, a authz.Actor, tenant, packageType
 	if !live && !strings.HasPrefix(src, store.SourceTenantPrefix) {
 		return View{}, fmt.Errorf("%w: ?source= %q is removed", store.ErrInvalid, source)
 	}
-	// spec 0053 phase 5b-5 (the coordinator's review; the interim until 5b-6): no entry of another
-	// tenant's upstream, which no channel of the tenant takes
-	if foreign, err := s.Store.ForeignUpstream(ctx, t.ID, src); err != nil {
-		return View{}, err
-	} else if foreign {
-		return View{}, fmt.Errorf("%w: ?source= %s is another tenant's upstream: a licence's entry is any tenant's own source, "+
-			"or one of this tenant's upstreams, until upstreams are the server's", store.ErrInvalid, source)
-	}
 	tok, err := s.parse(token)
 	if err != nil {
 		return View{}, err
@@ -699,7 +708,7 @@ func (s *Service) Remove(ctx context.Context, a authz.Actor, tenant, packageType
 	return s.Store.InTenantTx(ctx, t.ID, []string{store.LicenseLock(t.ID)}, func(tx *store.Tx) error {
 		l, err := tx.GetLicense(ctx, t.ID, packageType, name, src)
 		if errors.Is(err, store.ErrNotFound) {
-			err = serverRow(ctx, tx, t.ID, packageType, name, src, err)
+			err = serverRow(ctx, tx, packageType, name, src, err)
 		}
 		if errors.Is(err, store.ErrNotFound) && !live {
 			return fmt.Errorf("%w: ?source= %q is removed, and its entry holds no licence of %s", store.ErrInvalid, source, name)
@@ -740,7 +749,7 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 			return err
 		}
 		if l, err = tx.GetLicense(ctx, t.ID, packageType, name, src); errors.Is(err, store.ErrNotFound) {
-			return serverRow(ctx, tx, t.ID, packageType, name, src, err)
+			return serverRow(ctx, tx, packageType, name, src, err)
 		} else if err != nil {
 			return err
 		}
@@ -763,15 +772,9 @@ func (s *Service) SetVisibility(ctx context.Context, a authz.Actor, tenant, pack
 }
 
 // serverRow is a tenant's write's refusal where its entry holds no row of the tenant (notFound):
-// ErrServerRow when a server row of the entry is there and the entry is one of the tenant's sources,
-// live or removed (a server row it may serve: until 5b-6 its own upstreams' only), else notFound, so
-// no tenant learns of another's server rows (the coordinator's review of 5b-3).
-func serverRow(ctx context.Context, tx *store.Tx, tenantID, packageType, name, entry string, notFound error) error {
-	if owner, _, err := tx.SourceTenantOf(ctx, entry); err != nil {
-		return err
-	} else if owner != tenantID {
-		return notFound
-	}
+// ErrServerRow when a server row of the entry is there (spec 0053 phase 5b-6: every tenant may serve
+// every server row, and lists them), else notFound.
+func serverRow(ctx context.Context, tx *store.Tx, packageType, name, entry string, notFound error) error {
 	if _, err := tx.GetLicense(ctx, "", packageType, name, entry); err == nil {
 		return ErrServerRow
 	} else if !errors.Is(err, store.ErrNotFound) {

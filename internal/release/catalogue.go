@@ -131,8 +131,9 @@ func (s *Service) Catalogue(ctx context.Context, a authz.Actor, tenant, packageT
 }
 
 // CatalogueSources lists the sources a tenant reads (spec 0053 phase 5b-5, P24; the owner's,
-// 2026-12-10): those with a build in the catalogue, removed ones included, and the tenant's own (its
-// source and its upstreams, marked own), each with what a follow and a passthrough channel depend on.
+// 2026-12-10): those with a build in the catalogue, removed ones included, the tenant's own source,
+// marked own, and every live upstream (spec 0053 phase 5b-6: the server's), each with what a follow
+// and a passthrough channel depend on.
 // The catalogue's readers' (a tenant's administrators).
 func (s *Service) CatalogueSources(ctx context.Context, a authz.Actor, tenant string) ([]store.CatalogueSource, error) {
 	t, err := s.mayAdminTenant(ctx, a, tenant)

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
@@ -395,18 +394,13 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		e, ok = store.UpstreamEntry{Name: m.Name}, true
 	}
 	lazy := u.Mode == store.ModeMirror && u.FetchMode == store.FetchLazy
-	if u.Mode != store.ModePullThrough && !lazy || u.State != store.UpstreamActive || !ok || !slices.Contains(u.Platforms, m.Platform) ||
-		u.TenantID != m.TenantID {
+	if u.Mode != store.ModePullThrough && !lazy || u.State != store.UpstreamActive || !ok || !slices.Contains(u.Platforms, m.Platform) {
 		return "", nil
 	}
 	// spec 0053 phase 4b: the asking channel still takes the name from the upstream (its rule of the
 	// name names it, or it has none and the channel follows the upstream: the snapshot's choice, made
 	// again, "*" taking no name another upstream the channel follows lists by now)
 	if takes, err := p.channelTakes(ctx, m, listed); err != nil || !takes {
-		return "", err
-	}
-	t, err := s.Store.GetTenantAnyByID(ctx, u.TenantID)
-	if err != nil {
 		return "", err
 	}
 	versions, err := s.Store.MatrixVersions(ctx, u) // the matrix: the server's DuckDB versions, or the upstream's own list
@@ -428,7 +422,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	ctx = lctx
 	// spec 0044: a host off egress.hosts is a fetch that cannot start (a pull-through miss records
 	// nothing; either is not tried again for a while)
-	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "tenant", t.Name, "upstream", u.Name); err != nil {
+	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "upstream", u.Name); err != nil {
 		if lazy {
 			p.putFailed(ctx, u, m, err.Error())
 		}
@@ -454,10 +448,10 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	}
 	base := s.prefix(u)
 	pu, _ := url.Parse(base)
-	actor := authz.Actor{Kind: authz.ActorSystem, ID: "upstream:" + t.Name + "/" + u.Name}
+	actor := runActor(u)
 	gate := s.gates().host(pu.Host, s.Config.maxPerHost())
-	if lazy { // spec 0032: first requests have a gate of their own per host and tenant, so a run does not hold them back
-		gate = s.gates().host("ask "+u.TenantID+" "+pu.Host, s.Config.lazyPerHost())
+	if lazy { // spec 0032: first requests have a gate of their own per host and asking tenant (spec 0053 phase 5b-6), so a run does not hold them back
+		gate = s.gates().host("ask "+m.TenantID+" "+pu.Host, s.Config.lazyPerHost())
 	}
 	room, err := s.newBodyRoom(ctx, u) // spec 0038: checked before the download
 	if err != nil {
@@ -467,7 +461,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		return store.CellFailed, err
 	}
 	var refusedVersion string
-	rec := s.cell(ctx, actor, t, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil, &refusedVersion)
+	rec := s.cell(ctx, actor, u, e, keys, base, gate, cell{m.DuckDBVersion, m.Platform, m.Name}, prev, false, triggerAsk, room, nil, &refusedVersion)
 	if ctx.Err() != nil {
 		return "", nil // stopping, or the lease was lost: nothing is recorded
 	}
@@ -496,10 +490,10 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	// a "*" upstream records taken cells only: names probed by callers do not pile up
 	if listed || taken[rec.Outcome] {
 		wctx := context.WithoutCancel(ctx)
-		if _, err := s.recordCell(wctx, u.TenantID, rec, prev, refusedVersion, func(tx *store.Tx) error {
-			// a cell turning into a refusal is an event (spec 0010), as in a run
+		if _, err := s.recordCell(wctx, rec, prev, refusedVersion, func(tx *store.Tx) error {
+			// a cell turning into a refusal is an event (spec 0010), as in a run, the server's
 			if refusal[rec.Outcome] && rec.Outcome != prev.Outcome {
-				return tx.Event(wctx, u.TenantID, actor.String(), "upstream.rejected", "upstream:"+u.Name,
+				return tx.Event(wctx, "", actor.String(), "upstream.rejected", "upstream:"+u.Name,
 					map[string]any{"upstream": u.Name, "duckdb_version": m.DuckDBVersion, "platform": m.Platform, "name": m.Name,
 						"outcome": rec.Outcome})
 			}
@@ -577,11 +571,12 @@ func (p *Puller) channelTakes(ctx context.Context, m release.Miss, listed bool) 
 	return takes, err
 }
 
-// place places what a miss's fetch brought into the asking channel (spec 0053 phase 4b; the other
-// channels that take it are the placement pass's), while the fetch holds the cell's lease, so a
-// request answered 503 meanwhile is served by its retry; a failure is logged (the pass tries again).
+// place places what a miss's fetch brought into the asking channel (spec 0053 phase 4b; phase 5b-6,
+// P22: and the passthrough channels that follow the upstream; the other channels that take it, of
+// any tenant, are the placement pass's), while the fetch holds the cell's lease, so a request
+// answered 503 meanwhile is served by its retry; a failure is logged (the pass tries again).
 func (p *Puller) place(ctx context.Context, u store.Upstream, m release.Miss) {
-	if err := p.Service.Releases.PlaceArrivals(ctx, u.TenantID, store.UpstreamSource(u.ID), []string{m.Name}, m.ChannelID); err != nil {
+	if err := p.Service.Releases.PlaceArrivals(ctx, store.UpstreamSource(u.ID), []string{m.Name}, m.ChannelID); err != nil {
 		p.Log.Warn("upstream: placing what a fetch brought", "upstream", u.Name, "name", m.Name, "error", err)
 	}
 }
@@ -590,7 +585,7 @@ func (p *Puller) place(ctx context.Context, u store.Upstream, m release.Miss) {
 // was asked for and answered 503; the next run, or an ask after a minute, tries again.
 func (p *Puller) putFailed(ctx context.Context, u store.Upstream, m release.Miss, detail string) {
 	wctx := context.WithoutCancel(ctx)
-	if err := p.Service.Store.InTenantTx(wctx, u.TenantID, nil, func(tx *store.Tx) error {
+	if err := p.Service.Store.InTxLocks(wctx, nil, func(tx *store.Tx) error {
 		return tx.PutCell(wctx, store.UpstreamCell{UpstreamID: u.ID, DuckDBVersion: m.DuckDBVersion, Platform: m.Platform, Name: m.Name,
 			Outcome: store.CellFailed, Detail: detail, FetchedAt: time.Now().UTC()})
 	}); err != nil {

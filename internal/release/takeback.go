@@ -73,23 +73,19 @@ type TakenBackRow struct {
 // takeBackScope is who acts on which source: a tenant's route (its own source) or the server's.
 type takeBackScope struct {
 	source string // the stored form
-	owner  string // the tenant the source is attributed to (sources.tenant_id until 5b)
+	owner  string // the tenant the source is (store.SourceTenant: "" for an upstream's, the server's)
 	label  string // as the caller names it
 	tenant bool   // a tenant's route
 }
 
-// locks are the source's locks: its tenant's upstream lock (every release into its signed channels
-// takes it), then the lock every intake of the source takes (the tenant's auth lock for its own
-// source, the upstream's for an upstream's).
+// locks are the source's lock, the one every intake of the source takes: the tenant's auth lock for
+// its own source, the upstream's for an upstream's (spec 0053 phase 5b-6: which every insert of its
+// builds into a channel takes too).
 func (sc takeBackScope) locks() []string {
-	var out []string
-	if sc.owner != "" {
-		out = append(out, store.TenantUpstreamLock(sc.owner))
-	}
 	if id, ok := strings.CutPrefix(sc.source, store.SourceUpstreamPrefix); ok {
-		return append(out, store.UpstreamLock(id))
+		return []string{store.UpstreamLock(id)}
 	}
-	return append(out, store.PublisherAuthLock(sc.owner))
+	return []string{store.PublisherAuthLock(sc.owner)}
 }
 
 // scope authorises a take-back's act or read and resolves its source: on a tenant's route (tenant
@@ -373,10 +369,7 @@ func FanOut(ctx context.Context, st *store.Store, rows []store.TakenBack) error 
 		if err != nil {
 			return err
 		}
-		owner, err := st.SourceOwner(ctx, k.source)
-		if err != nil {
-			return err
-		}
+		owner := store.SourceTenant(k.source)
 		var tenants []string
 		builds, channels := map[string][]string{}, map[string]map[string]bool{}
 		for _, h := range holding {

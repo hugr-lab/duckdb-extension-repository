@@ -239,7 +239,8 @@ type EntryMetaView struct {
 // serverActor reports whether an actor is a server administrator (a server token, the CLI).
 func serverActor(a authz.Actor) bool { return a.Kind == authz.ActorServer || a.Kind == authz.ActorOS }
 
-// metaTarget is an entry whose metadata a caller reaches; own: one of the tenant's sources.
+// metaTarget is an entry whose metadata a caller reaches; own: the tenant's own source (on the
+// server's route, t zero: any source, the server's to write).
 type metaTarget struct {
 	t                     store.Tenant
 	typ, src, label, name string
@@ -248,11 +249,13 @@ type metaTarget struct {
 
 // metaTarget decides whether a caller reaches an entry's metadata (spec 0036), to write or to read,
 // and resolves it: a tenant-wide administrator or a server administrator reads any source's (spec
-// 0053 phase 5b-5: every tenant reads every source) and writes the tenant's sources' only (until
-// 5b-6; another's is authz.ErrServerOnly, 403); a publisher key, by a signed request, its tenant's own
-// source only (tenant:<the tenant's name>; phase 5a-3). The entry must exist: a build of the name and
-// type from the source. Every other refusal is authz.ErrDenied or store.ErrNotFound, both the same
-// 404.
+// 0053 phase 5b-5: every tenant reads every source) and writes the tenant's own source's only (phase
+// 5b-6: an upstream's is the server's to write; another's is authz.ErrServerOnly, 403); a publisher
+// key, by a signed request, its tenant's own
+// source only (tenant:<the tenant's name>; phase 5a-3). On the server's route (tenant "": PUT
+// /api/v1/catalogue/{source}/extensions/{ext}/meta, phase 5b-6) a server administrator writes any
+// source's, an upstream's above all. The entry must exist: a build of the name and type from the
+// source. Every other refusal is authz.ErrDenied or store.ErrNotFound, both the same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {
 		typ = pkgtype.Default
@@ -263,6 +266,11 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 	x := metaTarget{typ: typ, name: name}
 	var err error
 	switch {
+	case tenant == "":
+		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
+			return x, err
+		}
+		x.src, err = s.Store.ResolveSource(ctx, label)
 	case a.Kind == authz.ActorPublisher:
 		if a.Tenant != tenant {
 			return x, authz.ErrDenied
@@ -297,12 +305,17 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		}
 		return x, err
 	}
-	owner, err := s.Store.SourceOwner(ctx, x.src)
-	if err != nil {
+	if tenant == "" { // the server's: it writes any source's, named as its routes name it
+		x.own = true
+		x.label, err = s.Store.ServerLabel(ctx, x.src)
 		return x, err
 	}
-	if x.own = owner == x.t.ID; write && !x.own {
-		return x, fmt.Errorf("%w: %s is another tenant's source: its metadata is its own to write", authz.ErrServerOnly, label)
+	if x.own = store.SourceTenant(x.src) == x.t.ID; write && !x.own {
+		why := "another tenant's source: its metadata is its own to write"
+		if strings.HasPrefix(x.src, store.SourceUpstreamPrefix) {
+			why = "an upstream, the server's: its metadata is a server administrator's to write"
+		}
+		return x, fmt.Errorf("%w: %s is %s", authz.ErrServerOnly, label, why)
 	}
 	// the source as answers name it
 	labels, err := s.Store.SourceLabelsOf(ctx, x.src)
@@ -458,7 +471,7 @@ func (s *Service) SetEntryMeta(ctx context.Context, a authz.Actor, tenant, packa
 	}
 	if a.Kind == authz.ActorPublisher && s.MaxBytes > 0 {
 		// read outside any lock, as room's: writes at once may pass it together
-		used, err := s.Store.SourceUsage(ctx, x.t.ID, x.src)
+		used, err := s.Store.SourceUsage(ctx, x.src)
 		if err != nil {
 			return EntryMetaView{}, err
 		}
@@ -498,12 +511,21 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 	if s.beforeMetaCommit != nil {
 		s.beforeMetaCommit()
 	}
-	locks := []string{store.PublisherAuthLock(x.t.ID)}
+	// the source's lock, which orders its entries' writes: a tenant's own source's auth lock, an
+	// upstream's own (spec 0053 phase 5b-6: the server's route)
+	locks := []string{store.PublisherAuthLock(store.SourceTenant(x.src))}
+	if id, ok := strings.CutPrefix(x.src, store.SourceUpstreamPrefix); ok {
+		locks = []string{store.UpstreamLock(id)}
+	}
 	if sha != "" {
 		locks = append(locks, store.IconLock(store.DefaultDomain, sha))
 	}
+	in := func(fn func(tx *store.Tx) error) error { return s.Store.InTenantTx(ctx, x.t.ID, locks, fn) }
+	if x.t.ID == "" {
+		in = func(fn func(tx *store.Tx) error) error { return s.Store.InTxLocks(ctx, locks, fn) }
+	}
 	var out EntryMetaView
-	err := s.Store.InTenantTx(ctx, x.t.ID, locks, func(tx *store.Tx) error {
+	err := in(func(tx *store.Tx) error {
 		if !serverActor(a) {
 			if active, err := tx.TenantActive(ctx, x.t.ID); err != nil {
 				return err
@@ -567,8 +589,18 @@ func (s *Service) commitMeta(ctx context.Context, a authz.Actor, x metaTarget, w
 		if w.KeyID != "" {
 			f["key"], f["fingerprint"] = w.KeyID, w.KeyFingerprint
 		}
-		// spec 0053 phase 5b-1: the tenant's own source's told at the server too
-		return sourceEvent(ctx, tx, x.t.ID, x.src, a.String(), "catalogue.meta", "ext:"+x.name, typedEvent(f, x.typ))
+		// spec 0053 phase 5b-1: the tenant's own source's told at the server too; phase 5b-6: the
+		// server's write of a tenant's source's told in that tenant while it is writable, an upstream's
+		// at the server only
+		tenantID := x.t.ID
+		if tenantID == "" {
+			if tid, writable, err := tx.SourceTenantOf(ctx, x.src); err != nil {
+				return err
+			} else if writable {
+				tenantID = tid
+			}
+		}
+		return sourceEvent(ctx, tx, tenantID, x.src, a.String(), "catalogue.meta", "ext:"+x.name, typedEvent(f, x.typ))
 	})
 	return out, err
 }

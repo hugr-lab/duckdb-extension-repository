@@ -457,7 +457,6 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 	for _, cr := range c.Upstreams.Credentials {
 		creds[cr.Name] = cr
 	}
-	tenantCells := 0
 	passthrough := map[string]bool{} // spec 0053: a passthrough channel's one upstream
 	for i, u := range b.Defaulted().Upstreams {
 		where := fmt.Sprintf("bootstrap.upstreams[%d]", i)
@@ -562,13 +561,10 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 				bad("%s: a passthrough channel takes no lazy mirror", where)
 			}
 		}
-		if u.Credential != "" && u.Kind == store.UpstreamRepo && u.Prefix != "" {
-			cr, ok := creds[u.Credential]
+		// spec 0053 phase 5b-6 (P27): the server's credential, a file entry checked here, a credential
+		// row when the plan reads the upstream (it names no entry of the file)
+		if cr, ok := creds[u.Credential]; ok && u.Kind == store.UpstreamRepo && u.Prefix != "" {
 			switch prefix := u.Prefix; { // Defaulted normalised it
-			case !ok:
-				bad("%s.credential %q is none of upstreams.credentials", where, u.Credential)
-			case !slices.Contains(cr.Tenants, "*") && !slices.Contains(cr.Tenants, b.Tenant.Name):
-				bad("%s.credential %q is not for tenant %s (its tenants)", where, u.Credential, b.Tenant.Name)
 			case !upspec.Covers(parsePrefixes(cr.Prefixes), prefix):
 				bad("%s.credential %q is not sent to %s (its prefixes)", where, u.Credential, prefix)
 			case u.Visibility == store.Public && !cr.AllowPublic:
@@ -592,10 +588,6 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 		if cells > ceil.UpstreamCells {
 			bad("%s: its matrix would be %d cells (at most %d)", where, cells, ceil.UpstreamCells)
 		}
-		tenantCells += cells
-	}
-	if tenantCells > ceil.TenantCells {
-		bad("bootstrap.upstreams: the tenant's upstreams would fetch %d cells (at most %d)", tenantCells, ceil.TenantCells)
 	}
 }
 

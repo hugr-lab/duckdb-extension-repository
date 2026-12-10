@@ -34,9 +34,9 @@ type remoteNames struct {
 }
 
 // readNames reads a repository upstream's -/names, every page, with its credential.
-func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream) (remoteNames, error) {
+func (s *Service) readNames(ctx context.Context, u store.Upstream) (remoteNames, error) {
 	var out remoteNames
-	cred, tok, err := s.token(ctx, tenant, u)
+	cred, tok, err := s.token(ctx, u)
 	if err != nil {
 		return out, err
 	}
@@ -91,17 +91,18 @@ func (s *Service) readNames(ctx context.Context, tenant string, u store.Upstream
 
 // discover reads a "*" mirror's names from its kista remote and keeps those its "*" takes (spec
 // 0039): a name that passes a pull-through "*"'s checks (the grammar, not an alias) and that it does
-// not list itself; a name another source of the tenant holds is kept (spec 0053 phase 4b: each
-// channel's rule decides; phase 4d: another upstream listing it too, as well); at most
-// MaxDiscoveredNames, by name. Only a complete listing within the cap removes names absent from it.
-// A change renews the tenant's snapshots. It answers the upstream as it is then.
-func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u store.Upstream, res *Result) (store.Upstream, error) {
+// not list itself; a name another source holds is kept (spec 0053 phase 4b: each channel's rule
+// decides; phase 4d: another upstream listing it too, as well); at most MaxDiscoveredNames, by name.
+// Only a complete listing within the cap removes names absent from it. A change renews the snapshots
+// of the channels that take the upstream (spec 0053 phase 5b-6: of any tenant). It answers the
+// upstream as it is then.
+func (s *Service) discover(ctx context.Context, a authz.Actor, u store.Upstream, res *Result) (store.Upstream, error) {
 	problem := func(detail string) {
 		if len(res.Problems) < maxProblems {
 			res.Problems = append(res.Problems, CellNote{Outcome: outcomeNames, Detail: detail})
 		}
 	}
-	got, rerr := s.readNames(ctx, tenant, u)
+	got, rerr := s.readNames(ctx, u)
 	if errors.Is(rerr, errNewerAPI) { // spec 0046: the run fails; no name is read or removed
 		return u, fmt.Errorf("%w: %w", errFailed, rerr)
 	}
@@ -115,7 +116,7 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 	}
 	var names []string
 	var over, room int
-	err := s.Store.InTenantTx(ctx, u.TenantID, []string{store.TenantUpstreamLock(u.TenantID)}, func(tx *store.Tx) error {
+	err := s.Store.InTxLocks(ctx, []string{store.UpstreamLock(u.ID)}, func(tx *store.Tx) error {
 		cur, err := tx.GetUpstreamByID(ctx, u.ID)
 		if err != nil {
 			return err
@@ -124,8 +125,8 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 			u = cur
 			return nil
 		}
-		// spec 0053 phase 4b: a name another source of the tenant holds is kept too: a follow takes any
-		// name, and a channel's rule decides
+		// spec 0053 phase 4b: a name another source holds is kept too: a follow takes any name, and a
+		// channel's rule decides
 		names, over = nil, 0
 		taken := map[string]bool{}
 		for _, n := range got.names {
@@ -155,7 +156,7 @@ func (s *Service) discover(ctx context.Context, a authz.Actor, tenant string, u 
 		if u, err = tx.GetUpstreamByID(ctx, cur.ID); err != nil {
 			return err
 		}
-		return bumpTenant(ctx, tx, cur.TenantID)
+		return renew(ctx, tx, a, u, store.PassthroughUpstream(u) == nil)
 	})
 	if err != nil {
 		return u, err

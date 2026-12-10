@@ -212,8 +212,12 @@ var catalogue = map[Kind][]string{
 	// spec 0053: a follow's mode (and the one it had); a follow ended, and why when its source was
 	// removed (a passthrough channel then serves nothing); a name a follow loses to another rule (the
 	// winning source), told once per new build (spec 0053 phase 4d: an event, not a row)
-	"follow.set":        {"source", "mode", "before"},
-	"follow.clear":      {"source", "reason"},
+	"follow.set":   {"source", "mode", "before"},
+	"follow.clear": {"source", "reason"},
+	// spec 0053 phase 5b-6 (P25): a passthrough channel's upstream made unfit by a server
+	// administrator's change (the channel serves nothing), and fit again
+	"follow.unfit":      {"source", "reason"},
+	"follow.fit":        {"source"},
 	"follow.skip":       {"source", "name", "reason", "winner", "package_type"},
 	"release.yank":      {"release", "name", "version", "platform"},
 	"release.deprecate": {"release", "name", "version", "platform"},
@@ -251,7 +255,7 @@ var catalogue = map[Kind][]string{
 	// licences (spec 0021) before them
 	"bundle.import":          {"import", "manifest", "created_at", "exporter", "bundle_key", "input_sha256", "dry_run", "state", "licenses", "targets"},
 	"bundle.reset":           {"upstream", "manifest", "created_at"},
-	"bundle.upload":          {"upload", "size", "sha256", "chunk_size", "dry_run", "upstreams", "any_tenant"},
+	"bundle.upload":          {"upload", "size", "sha256", "chunk_size", "dry_run", "upstreams"},
 	"bundle.upload_complete": {"upload", "retry"},
 	"bundle.upload_abort":    {"upload"},
 	"bundle.upload_fail":     {"upload", "import", "error"},
@@ -333,10 +337,16 @@ func SubjectForm(k Kind) string {
 		return "sink:<name>"
 	case "auth.failure", "authz.refused", "request.failed":
 		return "route:<route>"
-	case "bundle.import", "bundle.export", "bundle.upload", "bundle.upload_complete", "bundle.upload_abort", "bundle.upload_fail",
-		"bundle.upload_expire", "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm",
+	case "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm",
 		"publisher.key.add", "publisher.key.remove": // spec 0053 phase 5a-3: the tenant's keys
 		return "tenant:<name>"
+	// spec 0053 phase 5b-6: a bundle's import, upload and export are the server's
+	case "bundle.import":
+		return "import:<id>"
+	case "bundle.upload", "bundle.upload_complete", "bundle.upload_abort", "bundle.upload_fail", "bundle.upload_expire":
+		return "upload:<id>"
+	case "bundle.export":
+		return "manifest:<id>"
 	case "bundle.reset", "license.sync":
 		return "upstream:<name>"
 	case "catalogue.hold":

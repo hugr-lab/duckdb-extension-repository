@@ -47,27 +47,24 @@ type Upstreams struct {
 }
 
 // BundleSource plays a credential's part for bundle imports (spec 0014): releases from cells the
-// exporting side needed a credential for, from these prefixes, into these tenants, may be public.
+// exporting side needed a credential for, from these prefixes, may be public (spec 0053 phase 5b-6:
+// an import is the server's, into its bundle-mode upstreams; no tenant is named).
 type BundleSource struct {
 	Prefixes    []string `yaml:"prefixes"` // https source prefixes
-	Tenants     []string `yaml:"tenants"`  // tenant names, or "*"
 	AllowPublic bool     `yaml:"allow_public"`
 }
 
-// BundleKey pins a bundle key's fingerprint for some tenants (spec 0014): bundles signed by it may
-// be imported into them.
+// BundleKey pins a bundle key's fingerprint (spec 0014): bundles signed by it may be imported (spec
+// 0053 phase 5b-6: into the server's bundle-mode upstreams).
 type BundleKey struct {
-	Fingerprint string   `yaml:"fingerprint"`
-	Tenants     []string `yaml:"tenants"` // tenant names, or "*"
+	Fingerprint string `yaml:"fingerprint"`
 }
 
-// BundleKeysFor returns the fingerprints pinned for a tenant.
-func (c Config) BundleKeysFor(tenant string) []string {
+// BundleKeys returns the pinned bundle keys' fingerprints.
+func (c Config) BundleKeys() []string {
 	var out []string
 	for _, k := range c.Upstreams.BundleKeys {
-		if slices.Contains(k.Tenants, "*") || slices.Contains(k.Tenants, tenant) {
-			out = append(out, k.Fingerprint)
-		}
+		out = append(out, k.Fingerprint)
 	}
 	return out
 }
@@ -78,10 +75,10 @@ const ReservedCredentialName = "client-key"
 
 // Credential is how kista obtains a token for a private upstream (spec 0009 phase 3): no secret
 // in the database, none in the API. These are the file's entries; a server administrator writes
-// credential rows too (spec 0053 phase 5b-4), one name space with these.
+// credential rows too (spec 0053 phase 5b-4), one name space with these. An upstream is the
+// server's (spec 0053 phase 5b-6), so an entry names no tenants.
 type Credential struct {
 	Name        string   `yaml:"name"`
-	Tenants     []string `yaml:"tenants"`      // tenant names, or "*"; none by default
 	Prefixes    []string `yaml:"prefixes"`     // https upstream prefixes it is sent to
 	AllowPublic bool     `yaml:"allow_public"` // releases it brings may be made public
 	Kind        string   `yaml:"kind"`         // client_credentials | token_file
@@ -218,14 +215,6 @@ func validateUpstreams(bad func(string, ...any), c Config) {
 			bad("%s.name: %s is the route of the server's client key (GET /api/v1/credentials/client-key)", where, cr.Name)
 		}
 		names[cr.Name] = true
-		if len(cr.Tenants) == 0 {
-			bad("%s.tenants names the tenants that may use it (or *)", where)
-		}
-		for _, t := range cr.Tenants {
-			if t != "*" && !tenantName.MatchString(t) {
-				bad("%s.tenants: %q is not a tenant name or *", where, t)
-			}
-		}
 		if len(cr.Prefixes) == 0 {
 			bad("%s.prefixes names the upstream prefixes it is sent to", where)
 		}
@@ -292,28 +281,12 @@ func validateUpstreams(bad func(string, ...any), c Config) {
 			bad("%s.fingerprint must be sha256:<64 lowercase hex> and unique", where)
 		}
 		fps[k.Fingerprint] = true
-		if len(k.Tenants) == 0 {
-			bad("%s.tenants names the tenants it may sign for (or *)", where)
-		}
-		for _, t := range k.Tenants {
-			if t != "*" && !tenantName.MatchString(t) {
-				bad("%s.tenants: %q is not a tenant name or *", where, t)
-			}
-		}
 	}
 	if len(u.BundleSources) > 100 {
 		bad("upstreams.bundle_sources: at most 100")
 	}
 	for i, b := range u.BundleSources {
 		where := fmt.Sprintf("upstreams.bundle_sources[%d]", i)
-		if len(b.Tenants) == 0 {
-			bad("%s.tenants names the tenants it applies to (or *)", where)
-		}
-		for _, t := range b.Tenants {
-			if t != "*" && !tenantName.MatchString(t) {
-				bad("%s.tenants: %q is not a tenant name or *", where, t)
-			}
-		}
 		if len(b.Prefixes) == 0 {
 			bad("%s.prefixes names the bundle sources it covers", where)
 		}

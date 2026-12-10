@@ -94,14 +94,14 @@ func (s *Service) getPage(ctx context.Context, cred *credential.Credential, tok,
 
 // probeKista reads a repository mirror's -/names once, its first page: whether its remote is a kista,
 // whose names "*" takes (spec 0039). A failure to read it is ErrSourceFetch (the API's 400 still).
-func (s *Service) probeKista(ctx context.Context, tenant string, u store.Upstream) (bool, error) {
+func (s *Service) probeKista(ctx context.Context, u store.Upstream) (bool, error) {
 	if u.Kind != store.UpstreamRepo || u.Mode == store.ModeBundle {
 		return false, nil
 	}
 	fail := func(err error) (bool, error) {
 		return false, fmt.Errorf("%w: %w: reading the source's names: %w", ErrSourceFetch, store.ErrInvalid, err)
 	}
-	cred, tok, err := s.token(ctx, tenant, u)
+	cred, tok, err := s.token(ctx, u)
 	if err != nil {
 		return fail(err)
 	}
