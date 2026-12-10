@@ -56,8 +56,11 @@ describe('a removed source', () => {
   const srcs: CatalogueSource[] = [{ source: 'upstream-id:u1', kind: 'upstream', name: 'core', removed: true },
     { source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }, { source: 'tenant:beta', kind: 'tenant', name: 'beta' }]
   it('is told by its form or the sources list', () => {
-    expect(isRemoved('upstream-id:u2')).toBe(true) // its form, listed or not
-    expect(isRemoved('tenant:gone')).toBe(false) // a deleted tenant's label is a live one's form
+    expect(isRemoved('upstream-id:u2', undefined)).toBe(true) // its form, listed or not
+    // a deleted tenant's label is a live one's form: unknown while the list is (the coordinator's
+    // review), live to a caller who reads no list (the API decides)
+    expect(isRemoved('tenant:gone', undefined)).toBe(undefined)
+    expect(isRemoved('tenant:gone', null)).toBe(false)
     expect(isRemoved('tenant:gone', srcs)).toBe(true)
     expect(isRemoved('tenant:beta', srcs)).toBe(false)
     expect(isRemoved('upstream:core', srcs)).toBe(false)

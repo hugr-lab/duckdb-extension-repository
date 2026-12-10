@@ -33,11 +33,15 @@ export function ownSources(srcs: CatalogueSource[]): string[] {
 export type Owns = string[] | null | undefined
 
 /** Whether a source, as answers name it, is a removed one (spec 0053 phase 5c-1: every answer names a
- * source by the form that reaches it): a removed upstream by its form, upstream-id:<id>; a deleted
- * tenant's source, tenant:<name> as a live one's, by the sources list's removed (srcs: the home's
- * reads.sources, when the caller reads them). */
-export function isRemoved(source: string, srcs?: CatalogueSource[] | null): boolean {
-  return source.startsWith('upstream-id:') || !!srcs?.some((s) => s.removed && s.source === source)
+ * source by the form that reaches it): true for a removed upstream, by its form (upstream-id:<id>),
+ * and for a source the sources list (srcs: the home's reads.sources) says removed, a deleted tenant's
+ * tenant:<name> among them; false for any other the list tells; undefined while the list is unknown
+ * (being read, or its read failed: the coordinator's review, as Owns: what a removed source does not
+ * take is hidden then); false for a caller who reads no list (null: the API decides). */
+export function isRemoved(source: string, srcs: CatalogueSource[] | null | undefined): boolean | undefined {
+  if (source.startsWith('upstream-id:')) return true
+  if (srcs === undefined) return undefined
+  return !!srcs?.some((s) => s.removed && s.source === source)
 }
 
 /** A source as the console shows it: a removed one as "<name> (removed)", its name from the sources

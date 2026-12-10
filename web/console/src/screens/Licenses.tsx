@@ -123,7 +123,7 @@ export function overridden(licenses: License[], ext: string, entry: string): Lic
  * 0053 phase 5c-1: the one form that reaches it; lib/sources, isRemoved): its name names no live
  * upstream, so no page of it is linked. */
 export function removedEntry(entry: string) {
-  return isRemoved(entry)
+  return isRemoved(entry, null) === true
 }
 
 /** How a licence arrived, in words: imported here, or the server's (relayed from an upstream, or

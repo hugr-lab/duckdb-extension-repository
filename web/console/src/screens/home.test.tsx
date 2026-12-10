@@ -413,6 +413,58 @@ describe('the pages', () => {
     expect(screen.queryByRole('button', { name: 'Edit…' })).toBeNull()
   })
 
+  // spec 0053 phase 5c-1 (the coordinator's review): an entry page's actions a removed source does not
+  // take wait for the sources list: while it is unknown (here, its read failed) no Place… and no
+  // licence panel; once read, the tenant's own source's are offered, and a tenant administrator's
+  // purge goes to the tenant's route
+  function entryPage(failSources: boolean, verbs: string[]) {
+    const r = reads()
+    r.entries = [entry('tenant:acme', 'maps')]
+    api(r)
+    const inner = globalThis.fetch
+    const deletes: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const path = new URL(input).pathname
+      if (init?.method === 'DELETE') {
+        deletes.push(path)
+        return new Response(null, { status: 204 })
+      }
+      if (failSources && path.endsWith('/catalogue/sources')) return json({ status: 500, title: 'Internal Server Error', detail: 'the sources could not be read' }, 500)
+      if (path.endsWith('/catalogue/tenant:acme/extensions/maps')) {
+        return json({ versions: [{ version: '1.0', builds: [{ id: 'b1', platform: 'linux_amd64', slot: 'v2.0.0', abi: 'CPP', body_hash: 'h',
+          visibility: 'public', origin: 'publish', checked: true, created_at: '2026-12-01T00:00:00Z', placed: [], state: 'available' }] }] })
+      }
+      return inner(input, init)
+    }))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter initialEntries={['/t/acme/catalogue/maps']}>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <HomeProvider>
+            <Routes><Route path="/t/acme/catalogue/:name" element={<CatalogueNamePage />} /></Routes>
+          </HomeProvider>
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    return deletes
+  }
+
+  it('offers no Place… and no licence panel while the sources list is unknown', async () => {
+    entryPage(true, ['admin', 'promote'])
+    expect(await screen.findByText(/the sources could not be read/)).toBeTruthy()
+    await screen.findByRole('group', { name: '1.0 actions' })
+    expect(screen.queryByRole('button', { name: 'Place…' })).toBeNull()
+    expect(screen.queryByText(/No licence in this entry|Licence keys its builds declare|declare no licence key/)).toBeNull()
+  })
+
+  it("offers Place… and the licence panel once the sources list is read; a tenant administrator's purge goes to the tenant's route", async () => {
+    const deletes = entryPage(false, ['admin', 'promote'])
+    expect(await within(await screen.findByRole('group', { name: '1.0 actions' })).findByRole('button', { name: 'Place…' })).toBeTruthy()
+    expect(await screen.findByText('No licence in this entry.')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Purge…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Purge' }))
+    await waitFor(() => expect(deletes).toEqual(['/api/v1/tenants/acme/catalogue/builds/b1']))
+  })
+
   it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {
     const r = reads()
     // the page's copy: read when the page opened

@@ -899,16 +899,20 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
  * a removed one's, named "<name> (removed)"): its versions with their builds and where each is placed
  * in the tenant; placing a version; taking back a version of the tenant's own source (its
  * administrators, spec 0053 phase 5b-1) and its take-backs' rows, each taken-back version of any
- * source with its reason; purging a build no release holds, of the tenant's sources (its
- * administrators, on the tenant's route) or of any source (a server administrator, on the server's
- * route: a deleted tenant's builds too); its licence. */
+ * source with its reason; purging a build no release holds, of the tenant's own source (its
+ * administrators, on the tenant's route) or of a removed source (a server administrator, on the
+ * server's route: a deleted tenant's builds, a removed upstream's; the coordinator's review); its
+ * licence. While the sources list is unknown (read, or failed) what a removed source does not take is
+ * hidden: Place, the licence panel, the purge of a removed source's build. */
 function SourceSection({ entry: e, many, targets, owns, onChanged }: {
   entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; onChanged: () => void
 }) {
   const { client, api, perms, tenant } = useTenant()
-  const srcs = useHome()?.reads?.sources
+  const home = useHome()
+  const srcs = home ? home.reads?.sources : null // null: a caller who reads no home (the API decides)
   const { source, name } = e
-  // a removed source brings no new release (spec 0053 phase 5b-5): none of its versions is placed
+  // a removed source brings no new release (spec 0053 phase 5b-5): none of its versions is placed;
+  // undefined while the sources list is unknown: what it gates is hidden
   const removed = isRemoved(source, srcs)
   const path = entryPath(api, source, name)
   const versions = useLoad(() => client.get<{ versions: CatalogueVersion[] }>(path), [path])
@@ -950,7 +954,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
             <Card key={v.version} title={<span className="flex items-center gap-2"><span className="font-mono">{v.version}</span> <Badge>{st}</Badge></span>}
               actions={(
                 <span role="group" aria-label={actions(v.version)} className="flex gap-1.5">
-                  {st === 'available' && !removed && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
+                  {st === 'available' && removed === false && targets.length > 0 && <Button disabled={busy} onClick={() => setPlacing(v.version)}>Place…</Button>}
                   {st === 'available' && own && (
                     <Button tone="danger-outline" disabled={busy} onClick={() => { setReason(''); setTakingBack(v.version) }}>Take back…</Button>
                   )}
@@ -971,7 +975,7 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
                     </span>
                   ))],
                   ['Arrived', (b) => <span className="text-[13px] text-ink-muted">{when(b.created_at)}</span>],
-                  ['', (b) => (purgeable(b) && (perms.server || perms.tenantAdmin && !anotherTenant(source, owns ?? []))
+                  ['', (b) => (purgeable(b) && (perms.server && removed === true || perms.tenantAdmin && !anotherTenant(source, owns ?? []))
                     ? <Button tone="danger-outline" disabled={busy} onClick={() => setPurging({ b, version: v.version })}>Purge…</Button> : '')],
                 ]}
               />
@@ -1017,15 +1021,16 @@ function SourceSection({ entry: e, many, targets, owns, onChanged }: {
         onConfirm={() => {
           const { b } = purging!
           setPurging(null)
-          // a server administrator purges any source's build on the server's route (spec 0053 phase 5c-1)
-          act(() => client.del(`${perms.server ? '' : api}/catalogue/builds/${seg(b.id)}`)).then(done)
+          // a removed source's build: the server's route, a server administrator's (spec 0053 phase 5c-1)
+          act(() => client.del(`${removed ? '' : api}/catalogue/builds/${seg(b.id)}`)).then(done)
         }}
         onClose={() => setPurging(null)}>
         <p><Mono>{name} {purging?.version}</Mono> for <Mono>{purging?.b.platform}</Mono>, body <Mono>{purging?.b.body_hash}</Mono></p>
         <p>No release of the tenant's holds it: its body is deleted. The version stays as it was: another body of it is refused, and the same body arriving
           again (published, or fetched by the mirror that brought it) brings it back.</p>
         <p className="text-[13px] text-ink-muted">A release in another tenant's channel holds it? Then it is refused: take the version back, after which a
-          server administrator drops its releases.</p>
+          server administrator drops its releases{perms.server && <> (<Mono>kista admin catalogue take-back {source} {name} {purging?.version} -reason …</Mono>,
+          then <Mono>kista admin catalogue purge {purging?.b.id} -drop-releases</Mono>)</>}.</p>
       </Confirm>
     </div>
   )
@@ -1045,12 +1050,15 @@ export function SourceLicence({ source, name }: { source: string; name: string }
   const { client, api } = useTenant()
   const list = useLoad(() => client.get<{ licenses: { name: string; entry: string; plan: string; holder?: string; holder_id: string; expires_at: string;
     status: string; visibility: string; key: string; level: 'tenant' | 'server' }[] }>(`${api}/licenses`), [api])
-  // the licence keys the entry's live builds declare (spec 0035): what an import into it accepts
-  // a removed source's keys count for nothing (spec 0053 phase 5b-5): not read
-  const removed = isRemoved(source, useHome()?.reads?.sources)
-  const keys = useLoad(() => (removed ? Promise.resolve(null)
+  // the licence keys the entry's live builds declare (spec 0035): what an import into it accepts; a
+  // removed source's keys count for nothing (spec 0053 phase 5b-5): not read, nor while the sources
+  // list is unknown, the panel hidden then (the coordinator's review)
+  const home = useHome()
+  const removed = isRemoved(source, home ? home.reads?.sources : null)
+  const keys = useLoad(() => (removed !== false ? Promise.resolve(null)
     : client.get<{ names: { name: string; keys: { kid: string; sources: { builds: number }[] }[] }[] }>(
       `${api}/license-keys/${seg(name)}?${new URLSearchParams({ source })}`)), [api, name, source, removed])
+  if (removed === undefined) return null
   if (list.error) return <ErrorBox error={list.error} />
   if (!list.data) return null
   const ls = list.data.data.licenses.filter((l) => l.name === name && l.entry === source)

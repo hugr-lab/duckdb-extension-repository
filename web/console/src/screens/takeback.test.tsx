@@ -153,18 +153,23 @@ describe("a tenant's take-backs", () => {
     expect(calls.some((c) => c.method === 'DELETE' || c.path.endsWith('/withdraw'))).toBe(false)
   })
 
-  // spec 0053 phase 5c-1: a server administrator purges a build of any source (a deleted tenant's too)
-  // on the server's route, from the server's view of a tenant; a tenant's administrator its own only
-  it("lets a server administrator purge any source's build, on the server's route", async () => {
+  // spec 0053 phase 5c-1 (the coordinator's review): a server administrator purges a removed source's
+  // build (a deleted tenant's, a removed upstream's) on the server's route, from the server's view of a
+  // tenant; a live source's build of another is not offered; a removed source's versions are placed
+  // nowhere, a live one's are
+  it("lets a server administrator purge a removed source's build, on the server's route", async () => {
     const calls = api([{ name: 'prod', kind: 'signed' }])
     page(new Perms(true, []))
-    // a removed source's versions are placed nowhere; a live one's are offered
     expect(within(await group('tenant:acme 1.2 actions')).getByRole('button', { name: 'Place…' })).toBeTruthy()
-    expect(within(await group('upstream-id:u1 0.8 actions')).queryByRole('button', { name: 'Place…' })).toBeNull()
-    const card = (await group('upstream:ci 0.9 actions')).closest('section')!
-    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: 'Purge…' }))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Purge' }))
-    await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/api/v1/catalogue/builds/b09' }))
+    const removed = (await group('upstream-id:u1 0.8 actions')).closest('section') as HTMLElement
+    expect(within(removed).queryByRole('button', { name: 'Place…' })).toBeNull()
+    const live = (await group('upstream:ci 0.9 actions')).closest('section') as HTMLElement
+    expect(within(live).queryByRole('button', { name: 'Purge…' })).toBeNull()
+    fireEvent.click(within(removed).getByRole('button', { name: 'Purge…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/kista admin catalogue purge b08 -drop-releases/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Purge' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/api/v1/catalogue/builds/b08' }))
   })
 
   it("offers an extension's administrator nothing, and reads no take-backs for it", async () => {
