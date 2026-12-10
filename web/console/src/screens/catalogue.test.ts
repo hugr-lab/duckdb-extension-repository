@@ -85,11 +85,13 @@ describe('catalogue', () => {
     expect(keptMode({ source: 'tenant:acme', mode: 'follow' }, 'upstream:org')).toMatch(/^manual/)
     expect(keptMode({ source: 'tenant:acme', mode: 'follow' }, 'tenant:acme')).toBe('keep it (follow)')
     expect(keptMode({ source: 'upstream:org', mode: 'manual' }, 'tenant:acme')).toBe('keep it (manual)')
-    expect(changeTo({ name: 'x', source: 'upstream-id:u1', available: { 'upstream:org': 1 } }, 'tenant:acme')).toBe('upstream:org')
-    expect(changeTo({ name: 'x', source: 'upstream-id:u1', available: {} }, 'tenant:acme')).toBe('tenant:acme')
+    expect(changeTo({ name: 'x', source: 'upstream-id:u1', available: { 'upstream:org': 1 } }, 'tenant:acme', null)).toBe('upstream:org')
+    expect(changeTo({ name: 'x', source: 'upstream-id:u1', available: {} }, 'tenant:acme', null)).toBe('tenant:acme')
     expect(changeTo({ name: 'x', source: 'tenant:gone', available: {} }, 'tenant:acme',
       [{ source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }])).toBe('tenant:acme')
-    expect(changeTo({ name: 'x', source: 'upstream:org', available: {} }, 'tenant:acme')).toBe('upstream:org')
+    expect(changeTo({ name: 'x', source: 'upstream:org', available: {} }, 'tenant:acme', null)).toBe('upstream:org')
+    // the sources list unknown (read, or failed): no source offered, the tenant's own typed in its place
+    expect(changeTo({ name: 'x', source: 'upstream:org', available: {} }, 'tenant:acme', undefined)).toBe('tenant:acme')
   })
   it('counts a reason in bytes', () => {
     expect(utf8Bytes('CVE')).toBe(3)

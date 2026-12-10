@@ -417,9 +417,9 @@ describe('the pages', () => {
   // take wait for the sources list: while it is unknown (here, its read failed) no Place… and no
   // licence panel; once read, the tenant's own source's are offered, and a tenant administrator's
   // purge goes to the tenant's route
-  function entryPage(failSources: boolean, verbs: string[]) {
+  function entryPage(failSources: boolean, verbs: string[], source = 'tenant:acme', server = false) {
     const r = reads()
-    r.entries = [entry('tenant:acme', 'maps')]
+    r.entries = [entry(source, 'maps')]
     api(r)
     const inner = globalThis.fetch
     const deletes: string[] = []
@@ -430,16 +430,17 @@ describe('the pages', () => {
         return new Response(null, { status: 204 })
       }
       if (failSources && path.endsWith('/catalogue/sources')) return json({ status: 500, title: 'Internal Server Error', detail: 'the sources could not be read' }, 500)
-      if (path.endsWith('/catalogue/tenant:acme/extensions/maps')) {
+      if (path.endsWith(`/catalogue/${source}/extensions/maps`)) {
         return json({ versions: [{ version: '1.0', builds: [{ id: 'b1', platform: 'linux_amd64', slot: 'v2.0.0', abi: 'CPP', body_hash: 'h',
           visibility: 'public', origin: 'publish', checked: true, created_at: '2026-12-01T00:00:00Z', placed: [], state: 'available' }] }] })
       }
       return inner(input, init)
     }))
-    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    // the server's view of a tenant reads with the server scope's client (prefix /)
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: server ? '/' : '/tenants/', getToken: async () => 'tok' })
     render(
       <MemoryRouter initialEntries={['/t/acme/catalogue/maps']}>
-        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs }]), api: '/tenants/acme', base: '/t/acme' }}>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(server, [{ principal: 'p', verbs }]), api: '/tenants/acme', base: '/t/acme' }}>
           <HomeProvider>
             <Routes><Route path="/t/acme/catalogue/:name" element={<CatalogueNamePage />} /></Routes>
           </HomeProvider>
@@ -463,6 +464,20 @@ describe('the pages', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Purge…' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Purge' }))
     await waitFor(() => expect(deletes).toEqual(['/api/v1/tenants/acme/catalogue/builds/b1']))
+  })
+
+  // the coordinator's post-PR review: a deleted tenant's build (tenant:<name>, removed by the sources
+  // list) purged by a server administrator on the server's route; placed nowhere
+  it("lets a server administrator purge a deleted tenant's build on the server's route", async () => {
+    const deletes = entryPage(false, ['admin', 'promote'], 'tenant:gone', true)
+    expect(await screen.findByRole('heading', { name: 'gone (removed)' })).toBeTruthy()
+    const group = await screen.findByRole('group', { name: '1.0 actions' })
+    expect(within(group).queryByRole('button', { name: 'Place…' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Purge…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/kista admin catalogue take-back tenant:gone maps 1\.0/)).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Purge' }))
+    await waitFor(() => expect(deletes).toEqual(['/api/v1/catalogue/builds/b1']))
   })
 
   it("shows an entry's links and licence text; Edit starts from the metadata and the bounds the API answers then (spec 0050)", async () => {

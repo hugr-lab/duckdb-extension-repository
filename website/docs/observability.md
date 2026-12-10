@@ -51,7 +51,8 @@ a live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's 
 follow, a rule, a placement or a decision naming a live upstream by `upstream-id:<id>` is told as
 `upstream:<name>`). The label is written when the event is: a source removed later is not
 relabelled in the events written before (a refusal's event names the source as the request did).
-An event whose source has no label omits `source` (none is stored without one).
+Only the `install` event, labelled from the channel's snapshot, omits `source` when it has no label
+(none is stored without one).
 
 Events never carry tokens, signed requests, signer references, credentials or private key
 material. A failure carries an error class, never an error's text: for `storage.gc` and
@@ -125,7 +126,7 @@ are all the kinds in `internal/audit`:
 | | `block.add` | `block:<body hash>` | `body_hash`, `reason` |
 | | `block.remove` | `block:<body hash>` | `body_hash` |
 | Upstreams (server events) | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `duckdb_versions` (its own matrix, spec 0053 phase 4b); no `channel` (spec 0053 phase 4d: an upstream is made in no channel; a channel's follow of it is `follow.set`) |
-| | `upstream.remove` | `upstream:<name>` | `name` |
+| | `upstream.remove` | `upstream:<name>` | `name`, `id` (which names its source from then on, `upstream-id:<id>`; each follower's `follow.clear` names it so) |
 | | `upstream.change` | `upstream:<name>` | `name`, `change`, `value`, `versions`, `eager`, `visibility`, `state` |
 | | `upstream.rejected` | `upstream:<name>` | `upstream`, `duckdb_version`, `platform`, `name`, `outcome` |
 | | `upstream.run` | `upstream:<name>` | `upstream`, `dry_run`, `counts`, `error` (a class: `paused`, `egress-host`, `keys`, `credential`, `failed`, `interrupted`, `error`), `bundle` (an import's manifest) |
@@ -146,7 +147,7 @@ are all the kinds in `internal/audit`:
 | | `credential.remove` | `credential:<name>` | `name` |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
 | | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`, `key` (a publisher key's request: the key's id); for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
-| | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, by its form as the channel's snapshot read it: `upstream:<name>`, `tenant:<name>`, another tenant's too; `upstream-id:<id>` while the channel serves a removed upstream's releases under a rule that replaced it; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
+| | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, by its form as the channel's snapshot read it: `upstream:<name>`, `tenant:<name>`, another tenant's too; `upstream-id:<id>` while the channel serves a removed upstream's releases; omitted when the snapshot has no label of it; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
 | | `extension.use` | `channel:<channel>/ext:<name>` | `version`, `platform`, `duckdb_version`, `license`, `status`, `events` |
 | | `request.failed` | `route:<route>` | `route`, `status`, `count`, `key` (a publisher key's request) |
 | Storage | `storage.gc` | `domain:<domain>` | `domain`, `builds`, `bodies`, `marked` (streams and icons), `streams`, `icons` (entries' icons deleted, spec 0036), `tmp`, `attachments`, `uploads`, `chunks` (bundle uploads' chunks), `bytes`, `claims`, `resolved`, `dry_run`, `error` |
@@ -400,8 +401,10 @@ authenticated) with no principal and no address, and written to the database eve
 **source** is whose entry was downloaded: the release's (an upstream, or the tenant itself;
 a placement keeps it), so a download is attributed to its entry exactly (spec 0036).
 Once a day has ended, an hourly pass counts its distinct **installers** from that day's `install`
-events, per release and its source (the event's `source`, else the release's; none when the release
-is gone). Counts and installers are kept for `statistics.retention` (default 3 years; at least 30
+events, per release and its source: the release's stored source, as its downloads count under it
+(read by the release's id; a release purged since, as its purged slot keeps it), and only for a
+release gone from both the event's `source` resolved back to it (none when the event names none or it
+resolves to none). Counts and installers are kept for `statistics.retention` (default 3 years; at least 30
 days; at most [`limits.ceilings.statistics_retention`](configuration.md#limitsceilings), 10 years by
 default).
 

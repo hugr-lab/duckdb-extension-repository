@@ -51,11 +51,12 @@ export interface FollowRow {
 
 /** The sources a switch may name: those with releases of the name here, the current one, the
  * tenant's own (own); a removed one is none (spec 0053 phase 5c-1: told by its form, or by the sources
- * list srcs). */
-export function sourceChoices(r: SourceRow, own: string, srcs?: CatalogueSource[]): string[] {
+ * list srcs), and none is offered while the list is unknown (being read, or failed: the coordinator's
+ * post-PR review); null: a caller who reads no list, the API deciding. */
+export function sourceChoices(r: SourceRow, own: string, srcs: CatalogueSource[] | null | undefined): string[] {
   const all = new Set([...Object.keys(r.available), own])
   if (r.source) all.add(r.source)
-  return [...all].filter((s) => !isRemoved(s, srcs)).sort()
+  return [...all].filter((s) => isRemoved(s, srcs) === false).sort()
 }
 
 /** Whether the catalogue has a version of the rule's source newer than the channel holds (by the
@@ -65,8 +66,8 @@ export function newer(r: Pick<SourceRow, 'current' | 'newest'>) {
 }
 
 /** The source a Change… starts from: the rule's, unless a removed one's (not a source to name). */
-export function changeTo(r: SourceRow, own: string, srcs?: CatalogueSource[]) {
-  return r.source && !isRemoved(r.source, srcs) ? r.source : (sourceChoices(r, own, srcs).find((s) => s !== own) ?? own)
+export function changeTo(r: SourceRow, own: string, srcs: CatalogueSource[] | null | undefined) {
+  return r.source && isRemoved(r.source, srcs) === false ? r.source : (sourceChoices(r, own, srcs).find((s) => s !== own) ?? own)
 }
 
 /** What a change without a mode leaves the rule with, as the server decides it (SetSource): a new rule
@@ -115,8 +116,10 @@ export function holdInput(s: string) {
 export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   const { client, api, perms, tenant } = useTenant()
   const own = ownSource(tenant)
-  // the sources the tenant reads, with the home's reads: which are removed, and their names
-  const srcs = useHome()?.reads?.sources
+  // the sources the tenant reads, with the home's reads: which are removed, and their names (undefined
+  // while read or failed: no choice offered; null for a caller who reads no home, the API deciding)
+  const home = useHome()
+  const srcs = home ? home.reads?.sources : null
   const signed = kind === 'signed'
   const passthrough = kind === 'passthrough'
   // the channel's follows: their card, and the mode a follow's rule acts as (spec 0053)
@@ -149,7 +152,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
     if (r && to) act(() => client.put(`${path}/${seg(r.name)}`, { body: mode ? { source: to, mode } : { source: to } })).then(done)
   }
   // the sources the channel's rules and releases name, offered to follow
-  const known = [...new Set(all.flatMap((r) => [r.source, ...Object.keys(r.available)]))].filter((s) => s && !isRemoved(s, srcs)).sort()
+  const known = [...new Set(all.flatMap((r) => [r.source, ...Object.keys(r.available)]))].filter((s) => s && isRemoved(s, srcs) === false).sort()
   return (
     <>
       <Note>

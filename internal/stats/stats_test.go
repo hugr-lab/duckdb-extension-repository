@@ -198,7 +198,8 @@ func TestCountsBudget(t *testing.T) {
 // (a 63-character name, longer than the stored column takes, on every engine), and grouped by source
 // its installers and its download are one row; a release gone counts under the event's label resolved
 // back to its source, "" when the event names none or the label resolves to none; a release's own
-// source wins over its event's label (a removed upstream whose name another took since).
+// source wins over its event's label (a removed upstream whose name another took since), a purged
+// release's too, as its purged slot keeps it (the coordinator's post-PR review).
 func TestDailySources(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -230,6 +231,9 @@ func TestDailySources(t *testing.T) {
 				{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, " +
 					"created_at, created_by, state_changed_at, state_changed_by, version, origin, source) VALUES ('r5', ?, ?, 'b5', 'acl', '1.0', " +
 					"'linux_amd64', 'v2.0.0', 'yanked', 'public', 2, ?, 'os:1:t', ?, 'os:1:t', 1, 'upstream', 'upstream:w')", tn.ID, ch.ID, at, at},
+				// r6, w's release purged since: its purged slot keeps its source (the coordinator's post-PR review)
+				{"INSERT INTO purged_slots (channel_id, source, name, package_version, platform, slot, abi, body_hash, seq, release_id, purged_at) " +
+					"VALUES (?, 'upstream:w', 'acl', '1.1', 'linux_amd64', 'v2.0.0', 'cpp', ?, 3, 'r6', ?)", ch.ID, strings.Repeat("6", 64), at},
 				{"INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
 					"created_at, created_by, checked) VALUES ('b2', 'upstream:u', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, " +
 					"'upstream', ?, 'os:1:t', ?)", strings.Repeat("2", 64), at, true},
@@ -257,6 +261,7 @@ func TestDailySources(t *testing.T) {
 				{"principal:acme/i|dave", map[string]any{"release": "r3", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
 				{"principal:acme/i|erin", map[string]any{"release": "r4", "source": "upstream:nope", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
 				{"principal:acme/i|fay", map[string]any{"release": "r5", "source": "upstream:core", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
+				{"principal:acme/i|gil", map[string]any{"release": "r6", "source": "upstream:core", "name": "acl", "version": "1.1", "platform": "linux_amd64"}},
 			} {
 				e, err := st.NewEvent(ctx, tn.ID, ev.who, "install", audit.OK, "channel:prod/ext:acl/release:"+ev.data["release"].(string), ev.data)
 				if err != nil {
@@ -279,7 +284,7 @@ func TestDailySources(t *testing.T) {
 				g.count, g.installers = g.count+r.Count, g.installers+r.Installers
 				got[r.Source] = g
 			}
-			if len(got) != 4 || got["upstream:u"] != (sum{1, 2}) || got["upstream:w"] != (sum{1, 1}) || got[store.TenantSource(tn.ID)] != (sum{0, 1}) ||
+			if len(got) != 4 || got["upstream:u"] != (sum{1, 2}) || got["upstream:w"] != (sum{1, 2}) || got[store.TenantSource(tn.ID)] != (sum{0, 1}) ||
 				got[""] != (sum{0, 2}) {
 				t.Fatalf("by source: %+v (rows %+v)", got, rows)
 			}

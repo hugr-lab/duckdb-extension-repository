@@ -327,9 +327,10 @@ func (d *Daily) count(ctx context.Context, day string) error {
 			ids[c.Name] = c.ID
 		}
 		// spec 0036 phase 2: an install counts under its release's source; spec 0053 phase 5c-1 (the
-		// coordinator's review): the release's stored source, read by the release's id, which is what
-		// its downloads count under (the event names the source by its label); a release gone, the
-		// event's label resolved back to its source, "" when the event names none or it resolves to none
+		// coordinator's reviews): the release's stored source, read by the release's id, which is what
+		// its downloads count under (the event names the source by its label); a release purged since,
+		// its source as its purged slot keeps it; only a release gone from both, the event's label
+		// resolved back to its source, "" when the event names none or it resolves to none
 		byRelease := map[string]map[store.InstallerKey]map[string]bool{}
 		labelOf := map[string]string{}
 		err = d.Store.InstallEvents(ctx, t.ID, day, func(e store.Event) error {
@@ -366,6 +367,19 @@ func (d *Daily) count(ctx context.Context, day string) error {
 		srcs, err := d.Store.ReleaseSources(ctx, t.ID, slices.Collect(maps.Keys(byRelease)))
 		if err != nil {
 			return err
+		}
+		var purged []string
+		for rel := range byRelease {
+			if _, ok := srcs[rel]; !ok {
+				purged = append(purged, rel)
+			}
+		}
+		if len(purged) > 0 {
+			ps, err := d.Store.PurgedReleaseSources(ctx, slices.Collect(maps.Values(ids)), purged)
+			if err != nil {
+				return err
+			}
+			maps.Copy(srcs, ps)
 		}
 		resolved := map[string]string{} // a label → its source, for the releases gone
 		for rel, keys := range byRelease {

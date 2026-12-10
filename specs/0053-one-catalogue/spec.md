@@ -3227,9 +3227,10 @@ to four times the first estimates *(coordinator, review)*.
        and a tenant's), a removed upstream labelled `upstream-id:<id>`, every other `kind:<name>`, so
        a deleted tenant is `tenant:<name>`; `CatalogueSource.Label()` names a listed source the same
        way (`sourceName`). `store.Label` has one branch: a source with no row (none is stored without
-       one) has no label, and an event then omits `source`, the one fallback wherever a label read
-       can fail; `store.Removed` counts a source the labels do not name as removed (defensive)
-       *(coordinator, review)*. `SourceLabel` is `SourceLabelsOf` of one source, in a transaction or
+       one) has no label; only the `install` event, labelled from the channel's snapshot, omits
+       `source` then (a label read in a transaction that fails fails the act, as any read there)
+       *(coordinator, post-PR review: the simpler of the two wordings)*; `store.Removed` counts a
+       source the labels do not name as removed (defensive) *(coordinator, review)*. `SourceLabel` is `SourceLabelsOf` of one source, in a transaction or
        not; `ServerLabel` goes. The liveness sites read `store.Removed`: the snapshot's `Gone`
        (`internal/release/resolve.go`), `store.Served`, a follow's look of a removed source and its
        rule of a removed source (`internal/release/follows.go`), the sources view's waits
@@ -3259,9 +3260,11 @@ to four times the first estimates *(coordinator, review)*.
        event's label split installers from downloads (a download counts under the release's stored
        source) and a label over 64 characters (a 63-character upstream name) failed the whole day on
        PostgreSQL. The pass keys a day's installers by the release's stored source, read by the
-       release's id (`ReleaseSources`), as its downloads are; only for a release gone is the event's
-       label resolved back (`ResolveAnySource`), `""` when the event names none or it resolves to
-       none.
+       release's id (`ReleaseSources`), as its downloads are; a release purged since, by its purged
+       slot (`PurgedReleaseSources`: `purged_slots` keeps its `release_id` and `source`, read by the
+       tenant's channel ids, the key's prefix, and the release ids) *(coordinator, post-PR review)*;
+       only for a release gone from both is the event's label resolved back (`ResolveAnySource`),
+       `""` when the event names none or it resolves to none.
      - **A deleted tenant's builds** *(coordinator, review: one resolution on a tenant's routes)*:
        `store.ResolveListedSource` resolves a deleted tenant's name while a build of it, not purged,
        is in the catalogue (the sources list's condition). On a tenant's routes every caller, a
@@ -3298,7 +3301,9 @@ to four times the first estimates *(coordinator, review)*.
        filter, the entry page and the rules' choices; no rule and no **Place…** on a removed source;
        `anotherTenant` is "not the tenant's own" (a removed source's too). While the sources list is
        unknown the entry page offers no **Place…**, no licence panel and no purge of a removed
-       source's build, as 5b-5's `Owns` gates Edit and the tenant's purge *(coordinator, review)*.
+       source's build, as 5b-5's `Owns` gates Edit and the tenant's purge *(coordinator, review)*, and
+       neither Promote nor a rule's source choices (`sourceChoices`, `changeTo`, a follow's known
+       sources) offer anything *(coordinator, post-PR review)*.
        **Purge…** is offered on the tenant's own source's builds (its administrators, on the tenant's
        route) and, to a server administrator in the server's view of a tenant, on a removed source's
        (a deleted tenant's, a removed upstream's), through `DELETE /api/v1/catalogue/builds/{id}`;
@@ -3330,7 +3335,9 @@ to four times the first estimates *(coordinator, review)*.
        and after the purge, `ResolveSource` never), `TestChannelSources`, `TestServerSource` and the
        collector's `attachment.remove` by its label; the stats' `TestDailySources` (every engine: an
        upstream's labelled install with a 63-character name and its download one source, grouped
-       one row; a release gone by the event's label resolved, `""` unresolved or unnamed); the API's
+       one row; a release present or purged since counting under its own source when its label names
+       another upstream now, a removed upstream's name taken since; a release gone by the event's
+       label resolved, `""` unresolved or unnamed); the API's
        `TestDeletedTenantBuilds` (every caller of a tenant's route reads a deleted tenant's entry,
        its exact label, metadata, documents and their bodies and the catalogue by `tenant:<name>`
        while listed; the follow, rule, placement and decision "is no source"; the server's purge;
@@ -3354,7 +3361,9 @@ to four times the first estimates *(coordinator, review)*.
        no **Place…** and no licence panel while the sources list failed; a tenant administrator's
        purge on the tenant's route), `takeback.test.tsx` (the server's purge of a removed source's
        build on the server's route, the CLI named, none on a live source of another, no **Place…**
-       on a removed source) and the 14 assertions of `upstream:(removed)` moved to the forms.
+       on a removed source), `home.test.tsx`'s server purge of a deleted tenant's build (`tenant:gone`
+       removed by the list), `sources.test.ts` and `catalogue.test.ts` (no choice while the list is
+       unknown) and the 14 assertions of `upstream:(removed)` moved to the forms.
      - **Mutation-checked** (SQLite; the store, stats, release, upstream, API, licences, attachment
        and serve suites): each liveness site put back to the membership test it replaced, or its
        `store.Removed` dropped, fails an assertion: the snapshot's `Gone`

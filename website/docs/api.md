@@ -217,8 +217,9 @@ reaches it:
 | a tenant's own source | `tenant:<name>` | everywhere |
 | a deleted tenant's source | `tenant:<name>` (a tenant's name is never reused) | the server's routes (`catalogue/{source}/…`, take-backs, documents and their visibility); on a tenant's routes, for every caller, the server token too, the catalogue's reads (an entry, its metadata and icon, its documents' `?source=`, the catalogue's `?source=`) while the [sources list](catalogue.md#the-sources-a-tenant-reads) names it (a build of it is in the catalogue), and the licence routes where the tenant releases a build of it or holds a licence of it; a follow, a rule, a placement or a decision of it is `400` "… is no source" |
 
-An event's `source` is written when the event is: a later removal does not relabel it. An event
-whose source has no label (none is stored without one) omits `source`.
+An event's `source` is written when the event is: a later removal does not relabel it. Only the
+`install` event, labelled from the channel's snapshot, omits `source` when it has no label (none is
+stored without one).
 
 ### Server and tenants
 
