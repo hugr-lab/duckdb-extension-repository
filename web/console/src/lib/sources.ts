@@ -29,13 +29,14 @@ export function ownSources(srcs: CatalogueSource[]): string[] {
 
 /** The tenant's own sources as the console knows them (the home's reads carry them: lib/home):
  * their labels; undefined while they are read, or when their read failed (the home shows the
- * failure), the actions they gate (edit, purge) hidden; null for a caller whose pages read no list (no
- * tenant administrator: the home's reads are theirs; the API decides). */
+ * failure), the actions they gate (edit, purge) hidden; null for a caller without the home's reads (no
+ * tenant administrator: those actions are the tenant administrators'; the API decides). */
 export type Owns = string[] | null | undefined
 
 /** Whether a source, as answers name it, is a removed one (spec 0053 phase 5c-1: every answer names a
  * source by the form that reaches it): true for a removed upstream, by its form (upstream-id:<id>),
- * and for a source the sources list (srcs: the home's reads.sources) says removed, a deleted tenant's
+ * and for a source the sources list (srcs: the home's reads.sources, or an entry page's own read for a
+ * caller without the home: spec 0053 phase 5c-3) says removed, a deleted tenant's
  * tenant:<name> among them; false for any other the list tells; undefined while the list is unknown
  * (being read, or its read failed: the coordinator's review, as Owns: what a removed source does not
  * take is hidden then); false for a caller who reads no list (null: the API decides). */

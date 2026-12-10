@@ -321,8 +321,9 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const follows = list.data ?? []
   const followed = follows.find((f) => f.source === source.trim())
   // a passthrough channel follows again only once its follow is gone, as read for it (not a read
-  // still on its way, nor one made before its kind was known)
-  const offer = !fixed || (!list.loading && list.data !== undefined && follows.length === 0)
+  // still on its way, nor one made before its kind was known), and by a tenant administrator's choice
+  // (the API refuses its channel's administrators: spec 0053 phase 4c)
+  const offer = !fixed || (perms.tenantAdmin && !list.loading && list.data !== undefined && follows.length === 0)
   return (
     <Card title="Follows">
       <div className="flex flex-col gap-4">

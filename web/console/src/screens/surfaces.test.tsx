@@ -338,14 +338,24 @@ describe('an upstream connected by a follow (spec 0053 phase 4d)', () => {
     expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(true)
   })
 
-  it("reads no list for another channel's administrator, nor a passthrough channel's upstream for a channel's", async () => {
-    for (const [kind, grant] of [['signed', { channel: 'staging' }], ['signed', { channel: 'prod', extension: 'geo' }], ['passthrough', { channel: 'prod' }]] as const) {
-      const calls = sources(kind, new Perms(false, [{ principal: 'p', verbs: ['admin'], ...grant }]))
+  it("reads no list for another channel's administrator, nor a channel's extension administrator", async () => {
+    for (const grant of [{ channel: 'staging' }, { channel: 'prod', extension: 'geo' }]) {
+      const calls = sources('signed', new Perms(false, [{ principal: 'p', verbs: ['admin'], ...grant }]))
       await screen.findByLabelText('Follow a source')
       await waitFor(() => expect(choices()).toEqual(['upstream:old'])) // the rules' sources, read with the list
       expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
       cleanup()
     }
+  })
+
+  // a passthrough channel's upstream is a tenant administrator's choice (the API refuses its channel's
+  // administrators): its Follow form, and the list behind it, are offered to them only
+  it("offers a passthrough channel's administrator no Follow form", async () => {
+    const calls = sources('passthrough', new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }]))
+    await screen.findByText('Follows no source.')
+    await screen.findByText('geo') // the rules, read with the follows
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
+    expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
   })
 })
 

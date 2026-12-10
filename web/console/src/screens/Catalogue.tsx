@@ -7,7 +7,7 @@ import { useHome } from '../lib/home'
 import { ApiError, ownSource, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
 import { sizeText } from '../lib/size'
-import { type Owns, isRemoved, sourceName } from '../lib/sources'
+import { type CatalogueSource, type Owns, catalogueSources, isRemoved, sourceName } from '../lib/sources'
 import { bytesOf } from '../lib/upload'
 import { AddBuildButton } from './AddBuild'
 import { PromoteButton } from './Promote'
@@ -539,7 +539,7 @@ export function Catalogue() {
   const [prefix, setPrefix] = useState('')
   const [source, setSource] = useState('')
   const [ruling, setRuling] = useState<{ e: CatalogueEntry; channel: string } | null>(null)
-  if (!home) return <Empty>The catalogue is its tenant administrators' view.</Empty>
+  if (!home) return <Empty>The catalogue's matrix is its tenant administrators' page: a channel's rules are on its Sources tab.</Empty>
   const reads = home.reads
   const all = (reads?.entries ?? []).map((e) => ({ ...e, key: `${e.source} ${e.name}` }))
   const sources = [...new Set(all.map((e) => e.source))].sort()
@@ -755,6 +755,10 @@ export function CatalogueNamePage() {
   // the tenant's own sources (what it edits and purges), read with the home's reads; none known for
   // a caller who reads no home (no tenant administrator)
   const owns: Owns = home ? home.reads?.own : null
+  // the sources list (which source is removed): the home's, or read here for a caller without one (a
+  // channel's administrator, spec 0053 phase 5c-3); undefined while it is read or when it failed
+  const listed = useLoad(() => (home ? Promise.resolve(undefined) : catalogueSources(client, api)), [api, !!home])
+  const srcs = home ? home.reads?.sources : listed.data
   const reload = () => {
     entries.reload()
     home?.reload()
@@ -774,7 +778,7 @@ export function CatalogueNamePage() {
       {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
         list.map((e) => (
-          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} onChanged={reload} />
+          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} srcs={srcs} onChanged={reload} />
         ))
       )}
       {list.length > 0 && <Reports ext={name} />}
@@ -897,19 +901,18 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
 
 /** A source's builds of a name (spec 0053 phase 5b-5: any source's, another tenant's too; phase 5c-1:
  * a removed one's, named "<name> (removed)"): its versions with their builds and where each is placed
- * in the tenant; placing a version; taking back a version of the tenant's own source (its
+ * in the caller's channels (spec 0053 phase 5c-3: a channel's administrator's, its own); placing a version; taking back a version of the tenant's own source (its
  * administrators, spec 0053 phase 5b-1) and its take-backs' rows, each taken-back version of any
  * source with its reason; purging a build no release holds, of the tenant's own source (its
  * administrators, on the tenant's route) or of a removed source (a server administrator, on the
  * server's route: a deleted tenant's builds, a removed upstream's; the coordinator's review); its
- * licence. While the sources list is unknown (read, or failed) what a removed source does not take is
- * hidden: Place, the licence panel, the purge of a removed source's build. */
-function SourceSection({ entry: e, many, targets, owns, onChanged }: {
-  entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; onChanged: () => void
+ * licence. While the sources list (srcs: the home's, or the page's own read for a caller without a
+ * home) is unknown (read, or failed) what a removed source does not take is hidden: Place, the licence
+ * panel, the purge of a removed source's build. */
+function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
+  entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; srcs: CatalogueSource[] | undefined; onChanged: () => void
 }) {
   const { client, api, perms, tenant } = useTenant()
-  const home = useHome()
-  const srcs = home ? home.reads?.sources : null // null: a caller who reads no home (the API decides)
   const { source, name } = e
   // a removed source brings no new release (spec 0053 phase 5b-5): none of its versions is placed;
   // undefined while the sources list is unknown: what it gates is hidden
