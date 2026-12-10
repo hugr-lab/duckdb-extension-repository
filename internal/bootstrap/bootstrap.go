@@ -433,7 +433,8 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("tenant", tb.Name, Refused, "the name is a channel of tenant %s, which holds the host's short prefixes: "+
 				"<public_url>/%s is its channel for good", holder, tb.Name)
 		default:
-			// a single-tenant server's tenant is marked where it is made: refused when another row is
+			// a single-tenant server's tenant is marked where it is made: refused while another row
+			// holds the mark
 			marked := ""
 			if d.Tenants != nil && d.Tenants.DefaultTenant != "" {
 				ts, err := d.Store.ListTenants(ctx)
