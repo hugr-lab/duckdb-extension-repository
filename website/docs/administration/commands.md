@@ -75,9 +75,11 @@ a usage error, and the signal's status after a second signal (below). What it se
 
 A single-tenant server (one that does not say `serve.multi_tenant: true`) exits `1` before it binds,
 naming the tenants and the settings, when its store holds another tenant that is active or
-suspended, when its tenant is being deleted or was deleted, or when another tenant holds the host's
-short prefixes ([The server's flavour](../configuration.md#the-servers-flavour)). `kista admin`
-runs whatever the store holds.
+suspended, when its tenant is being deleted or was deleted, when another tenant holds the host's
+short prefixes, when it cannot make its tenant on a fresh store (it is started again), and when the
+store holds deleting or deleted tenants and no row of its tenant, unless the bootstrap section is
+the tenant's ([The server's flavour](../configuration.md#the-servers-flavour)). `kista admin` runs
+whatever the store holds.
 
 On `SIGTERM` or `SIGINT`:
 

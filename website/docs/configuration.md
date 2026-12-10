@@ -442,8 +442,9 @@ Both are file-only. On a single-tenant server:
   [bootstrap](#bootstrap) section is not the tenant's, `kista admin migrate` and the start of
   `kista serve` make it, as `tenant create` would, with the event `tenant.create` by
   `system:bootstrap`. When that fails, `serve` does not start (the orchestrator starts it again).
-  A deleted tenant's row counts: a store holding deleted tenants and no row of the tenant is not
-  fresh, and `serve` does not start, naming `kista admin tenant create <tenant>`.
+  A deleted tenant's row counts: a store holding deleting or deleted tenants and no row of the
+  tenant is not fresh, and `serve` does not start, naming `kista admin tenant create <tenant>`,
+  unless the bootstrap section is the tenant's (the bootstrap makes it).
 - **One tenant.** `tenant create` (and `POST /api/v1/tenants`) refuses any other name, and `tenant
   delete` refuses the tenant while it is the default (`409`). This lives in each process's
   configuration: a `kista admin` run with a multi-tenant file can make another tenant, and the next

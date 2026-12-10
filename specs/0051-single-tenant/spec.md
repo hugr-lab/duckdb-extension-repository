@@ -100,9 +100,9 @@ serve:
   serve` create `T` with the defaults of `tenant create`, as the event `tenant.create` by the
   bootstrap's actor, marked where it is made. *(coordinator, review)*: if that fails, the start
   is refused and the orchestrator starts it again; a store that holds tenant rows but none of
-  `T` (deleted tenants' tombstones alone) is not fresh, and its start is refused, naming `kista
-  admin tenant create T` (when `T` itself is a tombstone, the refusal below: a deleted tenant's
-  name is never made again).
+  `T` (deleting or deleted tenants alone) is not fresh, and its start is refused, naming `kista
+  admin tenant create T`, unless the bootstrap section is `T`'s and makes it (when `T` itself is a
+  tombstone, the refusal below: a deleted tenant's name is never made again).
 - **A bootstrap's tenant is `T`.** `bootstrap.tenant.name` may be left out; given, it must be
   `T`, or the configuration is refused. *(Spec 0053, the plan of phase 5c; the owner, 2026-12-10)*:
   a section without a tenant is `T`'s when it names `channels`, `issuer`, `grants` or
@@ -130,8 +130,9 @@ benches write their line in the same change that moves the image to this release
 *(coordinator, review)*: the older loader refuses an unknown key, so a rollback to an older image
 needs the line removed.
 
-**The short-prefix mark.** At its first single-tenant start a server marks `T`'s row: one
-nullable column on `tenants`, on three dialects, an expand-only migration. A server never
+**The short-prefix mark.** `T`'s row is marked where `T` is made on a single-tenant server, or at
+the first single-tenant start that finds it unmarked *(coordinator, review)*: one nullable column
+on `tenants`, on three dialects, an expand-only migration. A server never
 starts single-tenant with another marked row. So `https://host/prod` names a channel of one
 tenant for good, as spec 0019 keeps a deleted tenant's name.
 
@@ -174,8 +175,9 @@ would need a new proof for every route.
 | `/.well-known/duckdb-extension-repo.json` | the host's file |
 
 **No path is ever ambiguous.** A channel of `T` that is named as a tenant (itself or a
-tombstone; possible only in a store made before this rule) is reachable by its long address
-alone. The server logs each such channel at start and does not refuse.
+tombstone) is reachable by its long address alone. Such a channel is made only where the rule
+under "Names" does not hold: in a store made before it, or by a process whose configuration is
+multi-tenant *(coordinator, review)*. The server logs each such channel at start and does not refuse.
 
 ### Names
 
@@ -544,7 +546,8 @@ three reviews, each marked:
     set, makes the tenant and marks it in one transaction under the lock `kista/short-prefix`
     (`store.ShortPrefixLock`), refused (`409`) when another row is marked; so `FreshTenant`, the
     bootstrap, the API and the CLI all mark it. `kista serve` also marks an existing `T` at its
-    start (`Store.MarkShortPrefix`, the same lock): a store upgraded from a multi-tenant server.
+    start (`Store.MarkShortPrefix`, the same lock): a store upgraded from a multi-tenant server;
+    it logs one Info line when it writes the mark *(coordinator, post-PR review)*.
     Another row marked refuses it (`ErrShortPrefix`) with nothing written; a tenant whose deletion
     started is not marked. `tenant show` (`short prefixes`) and the tenant's API answer
     (`short_prefix_at`) print it.
@@ -552,12 +555,18 @@ three reviews, each marked:
     tenant holding the mark (one query, three dialects), and the bootstrap's plan refuses such a
     tenant, and one to make while another row is marked: `https://host/<channel>` stays that
     tenant's when a server turns multi-tenant and back.
+  - *(coordinator, post-PR review)* A tenant and a channel of the holder made at once never both
+    land: `CreateChannel` and `CreatePassthrough` take `store.ShortPrefixLock` first (the latter
+    `[ShortPrefixLock, Shared(UpstreamLock(id))]`), before the tenant's row lock, as tenant creation
+    takes it; tested on three engines. During a rolling upgrade an older replica makes tenants and
+    channels without the lock and without these rules: the window closes when every replica runs
+    this release.
 - **A fresh store** is one holding no tenant row, a tombstone included (the text's "no tenant at
   all"). `app.FreshTenant` makes `T` there, as `system:bootstrap`, from `kista admin migrate` and
   the start of `kista serve`, unless the bootstrap section is `T`'s; another replica's make is no
   error. *(drafting)* *(coordinator, review)*: a make that fails refuses the start (the
-  orchestrator starts it again); a store holding tenant rows but none of `T` (deleted tenants
-  alone) refuses the start, naming `kista admin tenant create T`, unless the bootstrap section is
+  orchestrator starts it again); a store holding tenant rows but none of `T` (deleting or deleted
+  tenants alone) refuses the start, naming `kista admin tenant create T`, unless the bootstrap section is
   `T`'s and makes it. The text's old reason for starting anyway (the default storage domain) went
   with spec 0053's one domain.
 - **The start**: the refusals and `T` on a fresh store before the bootstrap; the mark and the
@@ -592,12 +601,16 @@ three reviews, each marked:
   and has no `default_tenant` companion; `examples/trial.tfvars` sets it, and each
   `tests/plan.tftest.hcl` holds both values *(coordinator, review)*. Bicep sets
   `serve.default_tenant` to its bootstrap's tenant (none without a bootstrap). The Marketplace form
-  refuses a tenant or channel name kista reserves and a channel named as the tenant
-  *(coordinator, review)*. The chart's `NOTES.txt` makes its channel in `main`, as the docs' first
-  runs do *(coordinator, review)*. `make test` runs with `-timeout 25m`, as CI's store suite.
+  refuses a tenant or channel name kista reserves (a lookahead that consumes the value, the
+  character rule kept beside it) and a channel named as the tenant *(coordinator, review)*; not
+  tried in the portal's sandbox. The chart's `NOTES.txt` follows the flavour: on a single-tenant
+  server its channel in `serve.default_tenant` (or `main`), served at `https://<host>/prod`; on a
+  multi-tenant server `tenant create` and the long address *(coordinator, post-PR review)*. `make test` runs with `-timeout 25m`, as CI's store suite.
 - **The live recipes** *(coordinator, review)*: the AWS recipe's EKS values and ECS tfvars and the
   GCP recipe's tfvars say `multi_tenant`; the Azure live recipe gets a `multiTenant` parameter in
   PR 6, and until then fails at its tenant (`POST tenants` of `acme`, `409`).
+- **The upgrade path** *(coordinator, post-PR review)*: `TestServeTenantNamedChannel` holds a `T`
+  made unmarked by a multi-tenant configuration, marked by the first single-tenant start.
 - **End to end** *(coordinator, review)*: the DuckDB harness serves acme single-tenant
   (`kistaOpts.single`), and `e2e/shortprefix_test.go` registers, installs and loads over the short
   prefix, installs a private extension with a secret scoped to it and one scoped to the host, is

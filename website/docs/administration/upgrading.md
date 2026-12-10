@@ -207,7 +207,9 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   - a store with several tenants: `serve.multi_tenant: true`;
   - a store whose one tenant is not `main` (say `acme`): `serve.default_tenant: acme`, or
     `serve.multi_tenant: true`;
-  - a store whose one tenant is `main`: nothing.
+  - a store whose one tenant is `main`: nothing, but the first start marks `main` as the holder
+    of the host's short prefixes for good: a deployment that will add tenants sets
+    `serve.multi_tenant: true` now.
 
   Without it the new replicas refuse to start, naming the tenants and the setting
   (`tenant acme is active or suspended, and this server is single-tenant …: set
@@ -236,9 +238,9 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
 - **What changes:**
   - On a single-tenant server, `kista admin migrate` and the first start of `kista serve` make
     the tenant on a store that holds none, unless the bootstrap section is that tenant's
-    (`tenant.create` by `system:bootstrap`); a make that fails stops the start. A store of deleted
-    tenants alone, without the tenant, does not start: make it with `kista admin tenant create
-    <tenant>`.
+    (`tenant.create` by `system:bootstrap`); a make that fails stops the start. A store of
+    deleting or deleted tenants alone, without the tenant, does not start, unless the bootstrap
+    section is the tenant's: make it with `kista admin tenant create <tenant>`.
   - The short form: on a single-tenant server a path's first segment that is a tenant's name (a
     deleted one's included) is the long form, and any other is a channel of the tenant; both forms
     give the same answers. A channel named as a tenant is reachable by its long address alone, and
