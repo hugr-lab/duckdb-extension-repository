@@ -221,22 +221,23 @@ channels' follows of them: the `bootstrap` section's `upstreams` take the fields
 and are checked, made and recorded once, with the rest of the section
 ([configuration](configuration.md#bootstrap), spec 0024). An upstream there names no channel
 (`duckdb_versions:` its own list; `visibility:` `private` unless written): a channel names what it
-takes, `follows: [ { source: "upstream:<name>", mode: auto } ]` and `rules: [ { name: <ext>,
-source: "upstream:<name>" } ]` in a signed channel, `upstream: <name>` in a passthrough channel
-(its one follow, a public eager `duckdb-core` mirror), each checked as `channel follow`, `channel
-source` and `channel create -upstream` check it, and made after the upstream (planned as `follow
-<channel> upstream:<name>`, `rule <channel> <ext>` and `passthrough <channel> upstream:<name>`). A
-follow, a rule or a passthrough channel may name an upstream an administrator made before the
-section, as well as one of the section's. An upstream of the name that exists already is reused only
-when its spec is the section's (its keys, platforms and allowlist exactly, not a part of them),
-whichever section made it, and refused at plan time when it differs (`its <field> differs: an
-upstream of the name exists on the server`); every upstream a section would make counts against
-`limits.ceilings.upstreams` when it is planned; `credential:` names a server credential, a file entry
-checked at load or a credential row checked at plan time. A follow that exists in another mode, or a
-rule naming another source, is refused, nothing written. A new mirror is due at once. Upstreams wanted
-later are added here, as above: the bootstrap is not a reconciler, and a restart does not make a
-channel follow its upstream again once the follow was removed (only an apply does, after `-rearm` and
-with `-adopt`).
+takes, `follows: [ { source: "upstream:<name>", mode: auto } ]` and `rules: [ { name: <ext>, source:
+"upstream:<name>" } ]` in a signed channel, `upstream: <name>` in a passthrough channel (its one
+follow, a public `duckdb-core` upstream, an eager mirror or a bundle-mode one), each checked as
+`channel follow`, `channel source` and `channel create -upstream` check it, and made after the
+upstream (planned as `follow <channel> upstream:<name>`, `rule <channel> <ext>` and `passthrough
+<channel> upstream:<name>`). A follow, a rule or a passthrough channel may name an upstream an
+administrator made before the section, as well as one of the section's. An upstream of the name that
+exists already is reused only when its spec is the section's (its keys, platforms and allowlist
+exactly, not a part of them), whichever section made it, and refused at plan time when it differs
+(`its <field> differs: an upstream of the name exists on the server`); every upstream a section
+would make counts against `limits.ceilings.upstreams` when it is planned; `credential:` names a
+server credential, a file entry checked at load or a credential row checked at plan time. A follow
+that exists in another mode, a rule naming another source or in another mode, another hold, and a
+passthrough channel following another upstream are refused, nothing written. A new mirror is due at
+once. Upstreams wanted later are added here, as above: the bootstrap is not a reconciler, and a
+restart does not make a channel follow its upstream again once the follow was removed (only an apply
+does, after `-rearm` and with `-adopt`).
 
 ## Changing an upstream
 

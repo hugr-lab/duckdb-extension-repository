@@ -974,7 +974,7 @@ bootstrap:
       kind: signed                       # signed (needs key) or passthrough
       versions: [v1.4.1]                 # added to the channel, never removed
       key: azure:kista-channel/<version> # a signer reference: the channel's first, active key
-      hold: 24h                          # optional, as channel hold: the channel's delay (24h, 2d; 0 for none)
+      hold: 24h                          # optional, as channel hold: the channel's delay, a duration (0 for none)
       follows:                           # optional, as channel follow: tenant:<name> or upstream:<name>
         - { source: "tenant:main" }      # mode auto (the default) or manual
         - { source: "upstream:vendor", mode: manual }
@@ -1005,7 +1005,7 @@ bootstrap:
       keys: ["sha256:<fingerprint>"]     # pinned: one of them signs the source
       credential: vendor                 # optional: a file entry (upstreams.credentials) or a credential row
       mode: mirror                       # or pull-through
-      fetch: lazy                        # a mirror's: eager (default) or lazy (spec 0032)
+      fetch: eager                       # a mirror's: eager (default) or lazy (spec 0032), which a channel with a hold never asks
       platforms: [linux_amd64]
       extensions: [ { name: acl } ]
       duckdb_versions: [v1.4.1]          # optional: its own matrix, each registered (the section's or the server's; a dev one for a repository upstream only); default the server's
@@ -1057,20 +1057,25 @@ bootstrap:
     section's upstream or one the server has, an eager or bundle-mode public `duckdb-core` upstream;
     made with the channel (as `channel create -kind passthrough -upstream`), or by `channel follow`
     in a channel that exists without a follow; refused when the channel follows another upstream;
-  - a signed channel's `hold` (`hold <channel>`), as `channel hold`;
-  - its `follows` (`follow <channel> <source>`), as `channel follow`, `auto` unless `mode` says
-    `manual`;
+  - a signed channel's `hold` (`hold <channel>`), as `channel hold`, up to the ceiling in force
+    (`limits.ceilings.max_hold`, refused past it); a new channel's `0` plans nothing;
   - its `rules` (`rule <channel> <name>`), as `channel source <name> -set <source>`, `manual` unless
-    `mode` says `auto`.
+    `mode` says `auto`;
+  - its `follows` (`follow <channel> <source>`), as `channel follow`, `auto` unless `mode` says
+    `manual`.
 
   A source is `tenant:<name>` (the section's own tenant, or another, live) or `upstream:<name>` (the
-  section's, or one the server has); the section's tenant and upstreams count as made. An upstream's
-  source in a channel that exists of another package type is refused, as the API refuses it. One that
-  exists the same is `same`. One that is absent, a new channel's or one removed or cleared since (a
-  hold of `0` too), is made. One that exists otherwise is refused (`its mode differs`, `its source
-  differs`, `its hold differs`): the bootstrap never changes what an administrator set. The holds are
-  set after the grants, before every follow and rule, so a follow's or a rule's first automatic
-  placement waits for its channel's delay.
+  section's, or one the server has); the section's tenant and upstreams count as made, and a deleted
+  tenant "was removed". A source whose names are of another package type than a channel that exists
+  is refused, as the API refuses it. One that exists the same is `same`. One that is absent is made:
+  a new channel's, or one removed or cleared since; a rule a follow wrote (mode `follow`) and one
+  naming a removed source (which counts as none) are absent too, and the section's rule takes them
+  over. One that exists otherwise is refused (`its mode differs`, `its source differs`, `its hold
+  differs`): the bootstrap never changes what an administrator set, except a hold an administrator
+  cleared to none, which the store does not tell from none ever set (`-rearm` then `-adopt` sets the
+  section's hold again). After the grants every hold is set first, so a rule's or a follow's first
+  automatic placement waits for its channel's delay; then the rules, so the placement pass never lets
+  a follow take a name a section's rule gives another source; then the follows.
 - **The client key** is the server's setting `upstreams.client_key`, no tenant's: the section has
   no member for it, and a channel's `key` that is the same reference is refused (listed twice).
 - **Existing tenants.** The bootstrap never creates anything in a tenant it did not make. Only
@@ -1110,9 +1115,9 @@ bootstrap:
   - a tenant's name where the section is a tenant's (above);
   - names, kinds, verbs, versions, C APIs and signer references are checked;
   - nothing is listed twice: a version, an audience, a channel or its version, a grant, a signer
-    reference, an upstream, or a name within an upstream (spec 0053 phase 4d: two upstreams one
-    channel follows may list one name, and two of them may take `*`: each is its own source, the
-    follow set first taking the name);
+    reference, an upstream, or a name within an upstream (two upstreams one channel follows may list
+    one name, and two of them may take `*`: each is its own source, the follow set first taking the
+    name);
   - an audience may be neither under `serve.public_url` nor a server audience;
   - the issuer passes the checks of `issuer add` (https, `max_lifetime` within 1m to 7d);
   - with `egress.hosts_enforce`, the issuer's URL and explicit `jwks_uri`, and each upstream's
@@ -1144,8 +1149,9 @@ bootstrap:
       a `duckdb-core` mirror, not lazy, and public: a private one (the default) is refused, `a
       passthrough channel's upstream is public: add "visibility: public" to upstream <name>`. Another
       name is the server's, checked when the plan reads it;
-    - `hold`, `follows` and `rules` are a signed channel's only; a hold is read as `channel hold`
-      reads it, whole seconds up to 90 days;
+    - `hold`, `follows` and `rules` are a signed channel's only; a hold is a duration as every other
+      here is and as the API takes it (`24h`, `90m`, `0` for none; the CLI's `2d` is not one), whole
+      seconds up to `limits.ceilings.max_hold` (90 days by default);
     - a source is `tenant:<name>` or `upstream:<name>`; `upstream-id:<id>`, a removed upstream,
       brings nothing and is refused; a mode is `auto` or `manual`; a rule's name is a canonical
       extension name;
