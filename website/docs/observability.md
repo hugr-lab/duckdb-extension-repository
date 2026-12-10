@@ -39,7 +39,10 @@ Changes write their event in the same database transaction as the change, so a c
 commit or roll back together. The catalogue is the server's, so what a tenant's own source does
 there is also a server event (spec 0053 phase 5b-1): its `catalogue.arrival`, `catalogue.meta` and
 `catalogue.purge`, and every `catalogue.withdrawn` and `catalogue.lift`, are written in the tenant
-and at the server. Refusals, authentication failures, failures and install events go
+and at the server. An upstream is the server's (spec 0053 phase 5b-6): its events (`upstream.*`, a
+run's `catalogue.arrival` and `upstream.rejected`), a bundle's (`bundle.*`) and the licence relay's
+`license.sync` are server events only; what they bring reaches a tenant as its channels' own events
+(`release.place`, `source.set`, `follow.unfit`). Refusals, authentication failures, failures and install events go
 through an asynchronous writer and can be lost in a crash.
 
 Events never carry tokens, signed requests, signer references, credentials or private key
@@ -89,8 +92,8 @@ are all the kinds in `internal/audit`:
 | Licences | `license.refused` | `license:<name>` | `name`, `license`, `issuer`, `rule` (`older`), `source` (the entry named), `count`: an import refused as older than a licence the tenant holds (spec 0037), rate-limited as a refusal |
 | | `license.import` | `license:<name>` | `name`, `license`, `issuer`, `holder`, `plan`, `expires_at`, `replaced`, `source` (the licence's catalogue entry, by its source, spec 0035) |
 | | `license.change` | `license:<name>` | `name`, `license`, `visibility`, `source` |
-| | `license.remove` | `license:<name>` | `name`, `license`, `reason` (`admin`, `revoked`, `expired`), `source`. A [server row](licensing.md#server-rows)'s changes and removals (spec 0053: the relay's revocation, the expiry pass, a server administrator's) are server events and events in the tenant whose sources hold the entry, `source` the entry named `upstream:<name>`, a removed upstream's `upstream-id:<id>` (spec 0053 phase 5b-5); a tenant's own row's are its tenant's alone. An upstream's removal removes no licence |
-| | `license.sync` | `upstream:<name>` | `upstream`, `counts`, `error`, `refused` (the system's relay run into its upstream's own entry) |
+| | `license.remove` | `license:<name>` | `name`, `license`, `reason` (`admin`, `revoked`, `expired`), `source`. A [server row](licensing.md#server-rows)'s changes and removals (spec 0053: the relay's revocation, the expiry pass, a server administrator's) are server events and events in every tenant whose channels serve the entry, `source` the entry named `upstream:<name>`, a removed upstream's `upstream-id:<id>` (spec 0053 phase 5b-5); a tenant's own row's are its tenant's alone. An upstream's removal removes no licence |
+| | `license.sync` | `upstream:<name>` | `upstream`, `counts`, `error`, `refused` (the system's relay run into its upstream's own entry; a server event) |
 | Releases | `catalogue.arrival` | `ext:<name>` | `build`, `name`, `version`, `platform`, `slot`, `body_hash`, `source`, `visibility`, `provenance` (the build's [provenance](#provenance): a publisher key's publication `{"actor": "publisher:<tenant>", "provider": "key", "credentials": ["key:<fingerprint>"]}`, a principal's `{"actor": …}`, none for `catalogue add`), `key` and `fingerprint` (a publisher key's publication: the key's id and fingerprint): a build of the tenant's own source, published into the catalogue or added by hand (`catalogue add`; spec 0033; spec 0053: the channels taking the tenant's source place it at once, each a `release.place` of actor `system:placement`); an upstream's build (spec 0053 phase 4b: its runs, lazy and pull-through fetches and bundle imports fill the catalogue) carries `upstream`, `url`, `upstream_key` (the fingerprint of the upstream key that verified the file), `bundle` (an import's manifest) and `trigger` (`run`; `sync`, a bundle export's `-sync` too; or `ask`: a caller's miss, pull-through or a lazy mirror's first request; none on a bundle import) instead of `provenance`, its placements being `release.place` events |
 | | `catalogue.purge` | `ext:<name>` | `build`, `source`, `name`, `version`, `platform`, `slot`, `body_hash`, `releases` (the dead releases a server administrator's purge of a taken-back build dropped first, each a `release.purge` in its channel's tenant): a build's body purged, its row kept as a tombstone (spec 0053 phase 5b-1) |
 | | `catalogue.hold` | `channel:<channel>` | `channel`, `hold`, `before`: a channel's hold, its delay, set (spec 0033; spec 0053 phase 4d: a source has no hold) |
@@ -98,6 +101,7 @@ are all the kinds in `internal/audit`:
 | | `catalogue.lift` | `ext:<name>` | `source`, `name`, `version`, `package_type`, `by`, `channels` (counted as a take-back's), `builds`, `rows`: a take-back lifted by a server administrator, told as a take-back is (`by` masked in the source's tenant) |
 | | `catalogue.meta` | `ext:<name>` | `source`, `name`, `summary` (the new text, `""` when cleared), `icon` and `icon_before` (the icons' hashes, `""` for none), `docs`, `homepage`, `repository`, `license` (the new values, `""` for none; spec 0050; a link over 400 bytes is cut in the event and ends in `…`: the entry holds it whole), `key` and `fingerprint` (a publisher key's write: the key's id and fingerprint), `package_type`: an entry's [metadata](catalogue.md#give-an-entry-an-icon-and-a-summary) written; the same metadata again writes none (spec 0036). A write refused as `stale`, or failed after its icon was uploaded, is the same kind with the outcome `refused` or `failed`, a `reason` and a `count` (the refusals coalesced) |
 | | `follow.set`, `follow.clear` | `channel:<channel>` | `source`: a channel follows a whole source, or no longer does (spec 0033); `follow.set`'s `mode` (`auto` or `manual`) and, for a follow whose mode changed, `before` (spec 0053); `follow.clear`'s `reason` when its source was removed (a passthrough channel then serves nothing, spec 0053) |
+| | `follow.unfit`, `follow.fit` | `channel:<channel>` | `source`; `follow.unfit`'s `reason`: a server administrator's change left the upstream a passthrough channel follows unfit for it (private, lazy), so the channel serves nothing; `follow.fit` when it fits again and the channel serves it. Told in the channel's tenant, once per change (spec 0053 phase 5b-6) |
 | | `follow.skip` | `channel:<channel>/ext:<name>` | `source`, `name`, `reason`, `winner` (the source whose rule or follow wins the name), `package_type` when not the default: a name a follow loses to another rule, told once per new build of it from the follow's source (spec 0053; phase 4d: the event alone, no longer listed on the follow), actor `system:placement` |
 | | `release.place` | `channel:<channel>/ext:<name>` | `releases`, `name`, `version`, `source`, `placed` (`hand`, or the rule's mode `auto` or `manual`: the placement pass, actor `system:placement`) (spec 0033): every release a channel gets, since spec 0053 phase 4d removed `release.add`, `release.publish` and `release.promote` |
 | | `source.waiting` | `channel:<channel>/ext:<name>` | `source`, `version`, `current` (the newest version the channel holds from the source), `mode` (`manual`, or `follow` once the channel no longer follows the source), `package_type` (omitted for the default): a version waiting under a manual rule, told once per version by the placement pass (actor `system:placement`; spec 0041). kista delivers it to no one itself: alert on it through a sink |
@@ -112,15 +116,15 @@ are all the kinds in `internal/audit`:
 | | `retention.run` | `channel:<channel>` | `retired`, `purged`, `failed`: a retention pass that changed something in a channel, or failed (actor `system:release-retention`) |
 | | `block.add` | `block:<body hash>` | `body_hash`, `reason` |
 | | `block.remove` | `block:<body hash>` | `body_hash` |
-| Upstreams | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `duckdb_versions` (its own matrix, spec 0053 phase 4b); no `channel` (spec 0053 phase 4d: an upstream is made in no channel; a channel's follow of it is `follow.set`) |
+| Upstreams (server events) | `upstream.add` | `upstream:<name>` | `name`, `kind`, `prefix`, `mode`, `fetch`, `visibility`, `keys`, `platforms`, `extensions`, `credential`, `duckdb_versions` (its own matrix, spec 0053 phase 4b); no `channel` (spec 0053 phase 4d: an upstream is made in no channel; a channel's follow of it is `follow.set`) |
 | | `upstream.remove` | `upstream:<name>` | `name` |
 | | `upstream.change` | `upstream:<name>` | `name`, `change`, `value`, `versions`, `eager`, `visibility`, `state` |
 | | `upstream.rejected` | `upstream:<name>` | `upstream`, `duckdb_version`, `platform`, `name`, `outcome` |
 | | `upstream.run` | `upstream:<name>` | `upstream`, `dry_run`, `counts`, `error` (a class: `paused`, `egress-host`, `keys`, `credential`, `failed`, `interrupted`, `error`), `bundle` (an import's manifest) |
-| | `bundle.import` | `tenant:<name>` | `import`, `manifest`, `created_at`, `exporter`, `bundle_key`, `input_sha256`, `dry_run`, `state`, `targets` (counts per upstream), `licenses` (when the bundle carried licences: `counts` received, stored, replaced, unchanged, refused; `refused`, the first 20 with `name`, `id`, `rule`, `reason`; `error`) |
-| | `bundle.upload`, `bundle.upload_complete`, `bundle.upload_abort`, `bundle.upload_fail`, `bundle.upload_expire` | `tenant:<name>` | `upload`; created: `size`, `sha256`, `chunk_size`, `dry_run`, `upstreams`, `any_tenant`; complete: `retry`; fail (the system's): `import`, `error` (a class: `sha256`, `storage`, `interrupted`, `busy`, `another tenant`, `bundle key not pinned`, `refused`, `not found`, `malformed`, `failed`); expire (the collector's): `state` (the one it left) |
+| | `bundle.import` | `import:<id>` | `import`, `manifest`, `created_at`, `exporter`, `bundle_key`, `input_sha256`, `dry_run`, `state`, `targets` (counts per upstream), `licenses` (when the bundle carried licences: `counts` received, stored, replaced, unchanged, refused; `refused`, the first 20 with `name`, `id`, `rule`, `reason`; `error`) |
+| | `bundle.upload`, `bundle.upload_complete`, `bundle.upload_abort`, `bundle.upload_fail`, `bundle.upload_expire` | `upload:<id>` | `upload`; created: `size`, `sha256`, `chunk_size`, `dry_run`, `upstreams`; complete: `retry`; fail (the system's): `import`, `error` (a class: `sha256`, `storage`, `interrupted`, `busy`, `bundle key not pinned`, `refused`, `not found`, `malformed`, `failed`); expire (the collector's): `state` (the one it left) |
 | | `bundle.reset` | `upstream:<name>` | `upstream`, `manifest`, `created_at` (the mark it cleared) |
-| | `bundle.export` | `tenant:<name>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`) |
+| | `bundle.export` | `manifest:<id>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`) |
 | | `bootstrap.apply`, `bootstrap.accept`, `bootstrap.rearm` | `tenant:<name>` | `tenant`, `digest`; apply: `source` (the configuration's file, `env:NAME`, or empty), `version`, `host`, `created` (what was made, by kind; last, so a long list is cut first); accept: `previous`. `serve`'s apply has the actor `system:bootstrap`, and so do the events of the objects it makes |
 | | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none; `upstream:(removed)` when a follow or a placement by hand replaced a removed source's rule), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`; `manual` for a placement by hand writing the name's rule with its release, spec 0053); sources as `tenant:<tenant>`, `upstream:<name>` (spec 0031) |
 | | `source.clear` | `channel:<channel>/ext:<name>` | `name`, `before` |
@@ -130,7 +134,7 @@ are all the kinds in `internal/audit`:
 | | `attachment.remove` | `ext:<name>/attachment:<id>` | `source`, `body_hash`, `kind`, `written_by`, `size`, `package_type`; the collector's removal of a server's document (its body's last build gone) at the server, actor `system:gc` |
 | | `documents.set`, `documents.clear` | `ext:<name>` | `source`, `name`, `package_type`, `tenant`: a server administrator made an entry's documents visible to a tenant, or no longer (spec 0053 phase 5b-2); told in that tenant, at the server and in the source's tenant, these two naming the tenant (`tenant`) |
 | | `credential.add` | `credential:<name>` | `name`, `token_url`, `client_id`, `scope`, `audience`, `prefix`, `allow_public`: a [credential row](upstreams.md#credential-rows), which holds no secret; a server event (spec 0053 phase 5b-4) |
-| | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `allow_public`); also in each tenant whose upstreams name the row, once, with `name`, `changed` and `allow_public` only |
+| | `credential.change` | `credential:<name>` | the same, and `changed`: the names of the members that moved (`token_url`, `client_id`, `scope`, `audience`, `allow_public`); a server event only |
 | | `credential.remove` | `credential:<name>` | `name` |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
 | | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`, `key` (a publisher key's request: the key's id); for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
@@ -176,7 +180,8 @@ Notes on some kinds:
   `catalogue.arrival`, `catalogue.purge`, `license.import`, `license.change` and `license.remove`.
   Subjects are unchanged. A group's removal lists its members in one `extension_group.members`
   event per type.
-- The background actors are `system:upstream:<tenant>/<name>`,
+- The background actors are `system:upstream:<name>` (an upstream's runs and its lazy and
+  pull-through fetches),
   `system:resign`, `system:retention` (the events pruner), `system:release-retention` (the
   [retention pass](administration/tenants-and-channels.md#retention): `release.retire`,
   `release.purge`, `retention.run`), `system:serve`, `system:sinks`, `system:audit` and
@@ -506,7 +511,7 @@ Metrics never carry a principal or a client address.
   `tenant` and the record (`upstream`, `issuer`). A token of an issuer whose host is off the
   list fails with the reason `issuer host not allowed` in the token-failure line.
 - A token request of a [credential row](upstreams.md#credential-rows) that brings no token is logged
-  once a run, by a run (`upstream: …`) or the licence relay (`licenses: …`), with `tenant`,
+  once a run, by a run (`upstream: …`) or the licence relay (`licenses: …`), with
   `upstream`, `credential`, `outcome`, the endpoint's `status` and its OAuth error `code`: at ERROR,
   `the identity provider refuses kista's own client; check the credential row`, when the client is
   refused (`client`, `clock`, `denied`: the configuration's, as for a file entry, whose line is `the
@@ -518,7 +523,7 @@ Metrics never carry a principal or a client address.
 - At start, serve logs the client key's `fingerprint` (`serve: the client key`), or at WARN that it
   could not be opened (a key source that failed: `error`) and is opened at its first use; at WARN,
   rows over `limits.ceilings.credentials` (`rows`, `ceiling`), and each credential name upstreams name
-  that is neither a file entry nor a row (`credential`, `upstreams` as `<tenant>/<upstream>`).
+  that is neither a file entry nor a row (`credential`, `upstreams` by name).
 
 The `kista admin` commands write their messages to stderr.
 

@@ -405,8 +405,8 @@ serve:
 
 ## egress
 
-The outbound client for requests kista makes on a tenant's behalf: issuers' JWKS, upstreams and
-OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md) and
+The outbound client for requests kista makes for its upstreams and tenants: issuers' JWKS,
+upstreams and OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md) and
 [Security](security.md).
 
 | Setting | Type | Default | Meaning |
@@ -423,7 +423,7 @@ OTLP sinks. The whole block is file-only. See [Upstreams](upstreams.md) and
 
 The deployment's own `public_url` host is always refused.
 
-**The host list** (spec 0044) narrows what kista fetches on a tenant's behalf: upstreams (add, runs,
+**The host list** (spec 0044) narrows what kista fetches for its upstreams and tenants: upstreams (add, runs,
 lazy and pull-through fetches, a bundle export's `.well-known` reads, the licence relay), tenants'
 issuers (discovery and JWKS). It is checked on the URL's host name
 before any DNS resolution, connection or proxy request; a listed host then meets the address rules
@@ -534,24 +534,23 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.negative_max` | integer | `10000` | Cells a replica remembers as not to fetch again (`negative_ttl`); past it, the expired ones are forgotten first, then others, down to nine tenths (never all unless it holds one: at `1`, each new cell takes the one's place); `1..10000000`. |
 | `upstreams.max_per_host` | integer | `2` | Cells fetched at once per upstream host on a replica, by runs and pull-through; `1..32`. |
 | `upstreams.pull_queue` | integer | `256` | [Pull-through](upstreams.md#pull-through) misses and [lazy mirrors'](upstreams.md#lazy-mirrors) first requests waiting for a fetch on a replica; a full queue drops a miss (a later request offers it again; a lazy ask stays for the next run). Allocated at start, about 120 bytes a slot; `1..65536`. |
-| `upstreams.pull_tenant_share` | integer | `32` | Of those, the most one tenant may have waiting; a share above the queue is the queue; `1..65536`. |
+| `upstreams.pull_tenant_share` | integer | `32` | Of those, the most one asking tenant (the tenant of the channel asked) may have waiting, whatever upstream it asks; a share above the queue is the queue; `1..65536`. |
 | `upstreams.pull_caller_share` | integer | `8` | The most one caller may have waiting, so one downstream kista's run does not starve the tenant's other callers; a share above the queue is the queue; `1..65536`. |
-| `upstreams.pull_max_per_tenant` | integer | `4` | Fetches at once per tenant on a replica, never every worker: at most `upstreams.concurrency` − 1, at least 1; `1..32`. |
-| `upstreams.pull_tenant_per_minute` | integer | `60` | Fetches a tenant may start in a minute on a replica; `1..100000`. |
-| `upstreams.pull_max_per_host` | integer | `1` | A lazy mirror's first requests fetched at once per upstream host and tenant on a replica, a gate apart from runs'; `1..32`. |
-| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a credential shared by several tenants, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
+| `upstreams.pull_max_per_tenant` | integer | `4` | Fetches at once per asking tenant on a replica, never every worker: at most `upstreams.concurrency` − 1, at least 1; `1..32`. |
+| `upstreams.pull_tenant_per_minute` | integer | `60` | Fetches an asking tenant may start in a minute on a replica; `1..100000`. |
+| `upstreams.pull_max_per_host` | integer | `1` | A lazy mirror's first requests fetched at once per upstream host and asking tenant on a replica, a gate apart from runs'; `1..32`. |
+| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
 | `upstreams.client_key` | signer reference | none | The server's [client key](signing-keys.md#the-client-key) (spec 0053 phase 5b-4): the key that signs every credential row's `private_key_jwt` assertion, made for the purpose `client-assertion`, never a channel key. Opened, checked, probed and registered as the client key at start: kista refuses to start on a reference not allowed, a key its source does not have, the wrong purpose, a failed check, or a fingerprint registered to another key; a key source that fails (unreachable, a timeout, access denied) is a warning, the key opened at its first use once the source is back, with no restart. Without it no credential row is written. Not the same reference as a bootstrap channel's `key`. Read at start. |
 | `upstreams.token_max_size` | size | `16KiB` | A credential row's token endpoint: an `access_token` longer than this is no token; `64B..1MiB`. |
 | `upstreams.token_max_life` | duration | `1h` | A credential row's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
-| `upstreams.bundle_keys` | list | none | Bundle keys a site accepts ([Bundle mode](upstreams.md#bundle-mode)), at most 10: each `{fingerprint: "sha256:<hex>", tenants: [<name>…] or ["*"]}`. A bundle is imported into a tenant only when its key is pinned for that tenant. Read at start. |
-| `upstreams.bundle_sources` | list | none | Which authenticated bundle sources' releases may be public ([Importing a bundle](upstreams.md#importing-a-bundle)), at most 100: each `{prefixes: [<https URL>…], tenants: [<name>…] or ["*"], allow_public: true}`. A prefix covers a source at or below its path, on the same host and port. Without an entry, a release from an authenticated cell stays private. Read at start (by the CLI, when it runs). |
+| `upstreams.bundle_keys` | list | none | Bundle keys a site accepts ([Bundle mode](upstreams.md#bundle-mode)), at most 10: each `{fingerprint: "sha256:<hex>"}`. A bundle is imported into the server's bundle-mode upstreams only when its key is pinned here; an entry names no tenants (`tenants` is refused, an unknown key). Read at start. |
+| `upstreams.bundle_sources` | list | none | Which authenticated bundle sources' releases may be public ([Importing a bundle](upstreams.md#importing-a-bundle)), at most 100: each `{prefixes: [<https URL>…], allow_public: true}`, no `tenants` (refused, an unknown key). A prefix covers a source at or below its path, on the same host and port. Without an entry, a release from an authenticated cell stays private. Read at start (by the CLI, when it runs). |
 
 Each of the server's credentials:
 
 | Setting | Type | Meaning |
 | --- | --- | --- |
-| `name` | string | `[a-z][a-z0-9-]{0,31}`, unique. |
-| `tenants` | list | Tenant names that may use it, or `"*"`. Required. |
+| `name` | string | `[a-z][a-z0-9-]{0,31}`, unique. An entry names no tenants: every upstream that names it is the server's (`tenants` is refused, an unknown key). |
 | `prefixes` | list of URLs | https upstream prefixes it is sent to. Required. |
 | `allow_public` | boolean | Releases it brings may be made public. Default `false`. |
 | `kind` | `token_file`, `client_credentials` | |
@@ -733,8 +732,9 @@ of that kind at all. Leave the key out, or write `unlimited`, for no limit but t
 :::
 
 - A count above its ceiling, or a value that is none of these, refuses to start.
-- A tenant's upstreams and publisher keys have ceilings only: a tenant holds at most
-  `limits.ceilings.upstreams` upstreams and `limits.ceilings.publisher_keys` publisher keys.
+- A tenant's publisher keys have a ceiling only: a tenant holds at most
+  `limits.ceilings.publisher_keys` publisher keys. Upstreams are the server's: it holds at most
+  `limits.ceilings.upstreams`.
 - **A backstop, not a plan.** A change here changes every tenant without values of its own, across
   every replica as it restarts, and writes no event. A hosted service puts explicit values on each
   tenant instead (`POST /api/v1/tenants` takes them).
@@ -751,7 +751,7 @@ take no `ceilings`. File-only.
 limits:
   ceilings:
     channels: 1000             # per tenant
-    upstreams: 100
+    upstreams: 100             # the server's
     publisher_keys: 100        # per tenant, expired ones not counted (with them: twice it)
     signing_keys: 16           # a channel's non-retired keys
     issuers: 16
@@ -766,7 +766,6 @@ limits:
     entry_versions: 100        # per entry
     upstream_keys: 10          # per upstream
     upstream_cells: 20000      # one upstream's matrix
-    tenant_cells: 100000       # every upstream of a tenant
     discovered_names: 1000     # a mirror's "*"
     credentials: 100           # the server's credential rows
     max_hold: 2160h            # the longest channel hold (90 days)
@@ -857,7 +856,7 @@ Bundles uploaded over the API (spec 0014 phase 2). File-only. See
 | `bundles.chunk_size` | size | `16MiB` | The largest chunk; 1 to 64 MiB. A client may ask for smaller chunks. |
 | `bundles.upload_ttl` | duration | `24h` | An upload sending no chunk this long expires, and a failed one kept for retry; `1h..168h`. |
 | `bundles.upload_max_age` | duration | `168h` | An upload not completed this long after its creation expires; at least `upload_ttl`, at most `720h`. |
-| `bundles.max_uploads` | integer | `2` | A tenant's uploads not yet imported (failed ones included); `1..20`. |
+| `bundles.max_uploads` | integer | `2` | The server's uploads not yet imported (failed ones included); `1..20`. |
 | `bundles.max_bytes` | size | `100GiB` | The declared sizes of the server's uploads not yet imported; at least `max_size`. |
 
 ## tenants
@@ -911,10 +910,10 @@ bootstrap:
     console: { client_id: <id>, audience: api://kista-acme }   # optional, as issuer console; also scopes, audience_parameter
   grants:                                # principals of that issuer, as grant add
     - { principal: "role:entra|kista-admin", verbs: [admin] }  # optional channel, extension, package_type
-  upstreams:                             # optional, as upstream add (spec 0024)
+  upstreams:                             # optional, as upstream add (spec 0024): the server's
     - name: core
       kind: duckdb-core                  # duckdb-core, duckdb-community or repository
-      channel: prod                      # one of the section's channels: sugar for the upstream and that channel's follow of it
+      channel: prod                      # one of the section's channels: sugar for the server's upstream and that channel's follow of it
       platforms: [linux_amd64, linux_arm64]
       extensions: [ { name: httpfs } ]   # also versions, eager (spec 0032)
       visibility: public                 # default: private (public on a passthrough channel)
@@ -922,7 +921,7 @@ bootstrap:
       kind: repository
       prefix: https://repo.example.com/vendor/prod
       keys: ["sha256:<fingerprint>"]     # pinned: one of them signs the source
-      credential: vendor-acme            # optional: one of upstreams.credentials
+      credential: vendor                 # optional: a file entry (upstreams.credentials) or a credential row
       mode: mirror                       # or pull-through
       fetch: lazy                        # a mirror's: eager (default) or lazy (spec 0032)
       channel: prod
@@ -946,9 +945,8 @@ bootstrap:
   - another console client;
   - another C API for a major a version already has;
   - a suspended or deleted tenant;
-  - an upstream whose name another live upstream holds on the server, another tenant's too ("an
-    upstream of the name exists on the server: names are unique across tenants", spec 0053 phase
-    5b-5).
+  - an upstream of the name the server holds whose spec differs (`its <field> differs: an upstream
+    of the name exists on the server`).
 
   A version's C APIs the server does not have yet are added (`add`).
 
@@ -959,10 +957,14 @@ bootstrap:
     passthrough channel's one follow);
   - the limits.
 
-  An upstream that exists is the same when its kind, prefix, mode, fetch mode, visibility,
-  credential and own DuckDB versions are, its keys and platforms include the section's, and each of
-  the section's names is on its allowlist with the same versions and `eager`. More than the section
-  lists is the administrator's. When the section's channel does not follow an upstream that is the
+  A section's upstream is sugar for an upstream of the server's and the section's channel's follow
+  of it. One the server holds by the name is reused when it is the same: its kind, prefix, mode,
+  fetch mode, visibility, credential and own DuckDB versions are, its keys and platforms include the
+  section's, and each of the section's names is on its allowlist with the same versions and `eager`.
+  More than the section lists is the administrator's. The new ones count against
+  `limits.ceilings.upstreams` with the server's (`the server would hold N upstreams`). A
+  `credential` naming a file entry is checked when the configuration loads (its prefixes and
+  `allow_public`); another name, a credential row, when the plan reads it. When the section's channel does not follow an upstream that is the
   same (a channel that exists, or one the section makes in the same run), the follow is planned
   (`follow <channel> upstream:<name>`, `create`) and made; it is checked when planned, as `channel
   follow` checks it (the channel's package type; a passthrough channel's one follow, of an eager or
@@ -1019,17 +1021,18 @@ bootstrap:
       port egress reaches, and pinned fingerprints;
     - the allowlist: at least one name for a mirror, canonical names (no alias), and `"*"` only on a pull-through upstream or a
       `repository` mirror whose source answers as a kista;
-    - its channel is one of the section's: sugar for the upstream, which fills the tenant's
-      catalogue in no channel (spec 0053 phase 4d), and that channel's follow of it (in a
-      passthrough channel, its one follow), so the channel takes its builds; any other channel may
-      follow it later. A passthrough channel takes `duckdb-core` mirrors only, with public
+    - its channel is one of the section's: sugar for the server's upstream, which fills the
+      catalogue in no channel, and that channel's follow of it (in a passthrough channel, its one
+      follow), so the channel takes its builds; any other channel, of any tenant, may follow it
+      later. A passthrough channel takes `duckdb-core` mirrors only, with public
       releases, never lazy;
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
-    - a credential names one of `upstreams.credentials` that is for this tenant, covers the prefix,
-      and allows public releases when the upstream makes them (a credential row is not one: a
-      server administrator writes it over the API once the server runs);
-    - the ceilings (`limits.ceilings`): by default 100 upstreams, 1,000 names, 100 versions per
-      name, 10 keys, and 20,000 cells per upstream (and 100,000 per tenant) counted from the
+    - a credential naming one of `upstreams.credentials` covers the prefix and allows public
+      releases when the upstream makes them; any other name is taken for a credential row and
+      checked so when the plan reads the upstream (a row is written over the API once the server
+      runs: a first start names file entries);
+    - the ceilings (`limits.ceilings`): by default 100 upstreams on the server, 1,000 names, 100
+      versions per name, 10 keys, and 20,000 cells per upstream counted from the
       DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB
       versions; the apply counts every one registered);
   - a console client at a server issuer's URL is refused, since a tenant's console does not sign in

@@ -4,21 +4,23 @@ title: Upstreams
 
 # Upstreams
 
-An **upstream** is a tenant's source: it brings builds into the [catalogue](catalogue.md) from another DuckDB
+An **upstream** is a source of the server's: it brings builds into the [catalogue](catalogue.md) from another DuckDB
 repository: DuckDB's core repository, DuckDB's community repository, or any other DuckDB repository
-(another kista). kista fetches the binaries the tenant allows, verifies the upstream's signature over
+(another kista). kista fetches the binaries its allowlist names, verifies the upstream's signature over
 the exact bytes it stores, checks the file as a [publication](publishing.md) is checked, and keeps it
-in the catalogue as a build of the upstream (spec 0053 phase 4b). Channels take its builds by their
-[rules and follows](#the-catalogue-and-a-channels-rules), at once when a build arrives and at the
-placement pass's next look:
+in the catalogue as a build of the upstream (spec 0053 phase 4b). The channels of any tenant take its
+builds by their [rules and follows](#the-catalogue-and-a-channels-rules), at the placement pass's next
+look (a passthrough channel, and the channel a lazy or pull-through fetch was asked from, at once):
 
 - into a **signed** channel, re-signed with the channel's key: the signature then means "checked
-  and allowed by this tenant";
+  and allowed by the channel's tenant";
 - into a **passthrough** channel, with DuckDB's own core signature, so DuckDB can autoload it from
   the tenant.
 
-Upstreams are managed by tenant administrators. Runs happen in `kista serve`; the CLI only records
-a request. The design reasoning is in
+Upstreams are managed by server administrators (spec 0053 phase 5b-6): every route is under
+`/api/v1/upstreams`, and the CLI's `upstream` commands take no tenant. No tenant adds an upstream; a
+tenant's administrators follow one, rule its names, place its builds and import a licence into its
+entry. Runs happen in `kista serve`; the CLI only records a request. The design reasoning is in
 [spec 0009](https://github.com/hugr-lab/duckdb-extension-repository/blob/main/specs/0009-upstreams/spec.md).
 
 ## Kinds and modes
@@ -37,8 +39,8 @@ a request. The design reasoning is in
 
 An upstream is made in no channel (spec 0053 phase 4d). Its runs, its lazy and pull-through fetches
 and its bundle imports land builds in the catalogue as its own source, never straight into a
-channel; every channel whose rule names the upstream, or that follows it, takes them as the rule
-says. A channel follows an upstream with `kista admin channel follow <tenant>/<channel>
+channel; every channel, of any tenant, whose rule names the upstream, or that follows it, takes them
+as the rule says. A channel follows an upstream with `kista admin channel follow <tenant>/<channel>
 upstream:<name>`, `PUT …/channels/{c}/follows/upstream:<name>` or the channel's Sources tab in the
 console. A lazy or pull-through upstream is asked from any channel whose rule of the name names it,
 or that follows it. Bodies are stored once. Two upstreams may list the same name:
@@ -60,25 +62,25 @@ server (`kista admin version add`; a `dev` version only for a `repository` upstr
 publishes nothing for a development build), or the upstream's own list, its `duckdb_versions`, each
 registered (a development build only for a `repository` upstream):
 `upstream add -duckdb-versions v2.0.0,v2.0.1`, then
-`upstream duckdb-versions <tenant> <name> <v,...|->` (`-`: the server's again) or
-`POST …/upstreams/{name}/duckdb-versions` with `{"duckdb_versions": [...]}` (`[]`: the server's), or
-in the console, the new upstream's **DuckDB versions** and its page's card of that name (spec 0053
-phase 4c), set by the upstream's administrators (a tenant's,
-until spec 0053 phase 5b-6 makes upstreams the server's). No channel drives the matrix: a channel serves
+`upstream duckdb-versions <name> <v,...|->` (`-`: the server's again) or
+`POST /api/v1/upstreams/{name}/duckdb-versions` with `{"duckdb_versions": [...]}` (`[]`: the server's),
+or in the console, the new upstream's **DuckDB versions** and its page's card of that name, set by a
+server administrator. No channel drives the matrix: a channel serves
 what its DuckDB versions take of the catalogue, and adding a version to a channel changes no
 matrix. Registering a DuckDB version grows the matrix of every upstream without a list of its own
 and makes those mirrors due at once; it is refused (`400`, naming them) when it would take one of
-them past its cells limit, or a tenant past its own: give those upstreams their own list first. A run
+them past its cells limit: give those upstreams their own list first. A run
 fetches the newest DuckDB version first, so a build made for several lands from its newest cell.
 
 Each element is a **cell**. The path serves the upstream's current build, so a version older than
 the upstream's current one cannot be mirrored. An allowlist entry's `versions` filters what is
 accepted: empty means any extension version, otherwise only the exact versions listed.
 
-Limits, by default ([`limits.ceilings`](configuration.md#limitsceilings)): 20,000 cells an upstream and 100,000 a tenant (adding an entry, a platform or a DuckDB version that would
-exceed them is `400`, as is registering one on the server; a run whose matrix grew past them fails
-without fetching), 100 upstreams a
-tenant, 1,000 entries an upstream, 100 versions an entry, 10 pinned keys.
+Limits, by default ([`limits.ceilings`](configuration.md#limitsceilings)): 20,000 cells an upstream
+(`upstream_cells`: adding an entry, a platform or a DuckDB version that would exceed it is `400`, as
+is registering one on the server; a run whose matrix grew past it fails without fetching), 100
+upstreams on the server (`upstreams`), 1,000 entries an upstream, 100 versions an entry, 10 pinned
+keys.
 
 **Names.** An entry is a canonical name: an alias (`postgres`) is refused with its canonical name
 (`postgres_scanner`). No name is reserved: `httpfs` on a `repository` upstream is an entry like any
@@ -104,24 +106,26 @@ A cell's binary is taken into the catalogue only if every step passes:
    the cell's; the extension version is on the entry's `versions` when given.
 5. **File**: the format matches the platform and the binary exports the name's entry point, as for a
    publication. A signed binary of one extension is never served under another name.
-6. A **blocked** body (in the tenant, or by the upstream), and the upstream's slot in the catalogue:
-   a build of the same body is `unchanged` (kept again), whatever the channels did with it, so an
+6. The upstream's slot in the catalogue (no tenant's block is read: a block acts at placement and
+   serving, in its tenant): a build of the same body is `unchanged` (kept again), whatever the
+   channels did with it, so an
    administrator's yank, visibility or current choice, and a channel's
    [retention](administration/tenants-and-channels.md#retention), survive every run. A slot holding
    another body (among the upstream's builds, or a slot purged in a channel) is a `conflict`: versions
    are immutable within a source, so the version stays as it is.
 7. The body is committed and kept in the catalogue (`landed`), with origin `upstream`, a
-   `catalogue.arrival` event naming the upstream, URL, verifying key (`upstream_key`, its
-   fingerprint) and what made the fetch. The
+   `catalogue.arrival` event at the server naming the upstream, URL, verifying key (`upstream_key`,
+   its fingerprint) and what made the fetch. The
    upstream's original signature is kept with it (a passthrough channel serves that one; a signed
    channel serves its own), and the provenance records the upstream, kind, URL, ETag, verifying key,
    fetch time and credential.
-8. **Placed** by the channels that take it, when the run ends (a cell a lazy run fetched because
-   someone asked for it, at once; a lazy or pull-through fetch's at once in the channel that asked,
-   in the others at the placement pass's next look): each channel whose rule of the name (with a
-   mode) names the upstream places by that rule, and each channel that follows the upstream takes a
-   name with no rule by the follow, as the [placement pass](#the-catalogue-and-a-channels-rules)
-   would; within a channel's delay it waits for the pass. A new release placed `auto` becomes
+8. **Placed** by the channels that take it: at once in the passthrough channels that follow the
+   upstream (when the run or the import ends) and, for a lazy or pull-through fetch, in the channel
+   that asked; in every other channel, of any tenant, at the placement pass's next look, which skips
+   suspended and deleting tenants. Each channel whose rule of the name (with a mode) names the
+   upstream places by that rule, and each channel that follows the upstream takes a name with no
+   rule by the follow ([placement pass](#the-catalogue-and-a-channels-rules)); within a channel's
+   delay it waits for the pass. A new release placed `auto` becomes
    **current** for its name and platform: core and community versions are often commit hashes, so
    kista does not order them by their strings. An upstream's versions are ordered per channel cell
    (DuckDB version, platform): the version whose body the upstream's own cell of that DuckDB version
@@ -132,34 +136,34 @@ A cell's binary is taken into the catalogue only if every step passes:
    version yanked, retired or purged in a channel is never placed there again.
 
 A refused cell is logged and counted; it never stops the run. A cell that turns `rejected`,
-`conflict` or `blocked` (from another outcome) is recorded as an `upstream.rejected` event.
+`conflict` or `taken_back` (from another outcome) is recorded as an `upstream.rejected` event at the
+server.
 
 ## Adding an upstream
 
 ```bash
 # DuckDB core extensions, private by default
-kista admin -config /etc/kista/kista.yaml upstream add acme core \
+kista admin -config /etc/kista/kista.yaml upstream add core \
   -kind duckdb-core \
   -platforms linux_amd64,linux_arm64,osx_arm64 \
   -extensions httpfs,spatial,postgres_scanner
 
 # a few community extensions, public
-kista admin -config /etc/kista/kista.yaml upstream add acme community \
+kista admin -config /etc/kista/kista.yaml upstream add community \
   -kind duckdb-community -platforms linux_amd64 -extensions h3,prql -public
 
 # another kista's channel, its signing key pinned by fingerprint
-kista admin -config /etc/kista/kista.yaml upstream add acme hugr \
+kista admin -config /etc/kista/kista.yaml upstream add hugr \
   -kind repository -prefix https://kista.hugr.example/hugr/prod \
   -keys sha256:3f9a… -platforms linux_amd64 -extensions tresor,hugr_node
 
-# a signed channel takes their builds by following them
+# a tenant's signed channel takes their builds by following them
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
-An upstream's name is unique among the server's live upstreams, whatever their tenants (spec 0053
-phase 5b-5; `409` otherwise, "an upstream of the name exists on the server: names are unique across
-tenants", and the [bootstrap](#from-the-bootstrap) refuses it the same way, writing nothing):
+An upstream's name is unique on the server (`409` otherwise, "an upstream of the name exists on the
+server"; the [bootstrap](#from-the-bootstrap) reuses one of the same spec and refuses another):
 `upstream:<name>` names one source for every tenant. A name shaped as an id (a UUID) is refused
 (`400`, "… is shaped as an id (a UUID): choose another"), so `upstream:<…>` never reads as an id. A
 removed one's name is free again, its source then named by its id, `upstream-id:<id>`.
@@ -177,7 +181,7 @@ removed one's name is free again, its source then named by its id, `upstream-id:
 | `-fetch` | `fetch` | a mirror's: `eager` (default) or `lazy` ([Lazy mirrors](#lazy-mirrors)); changed later with `upstream fetch` |
 | `-credential` | `credential` | `repository` only: a server credential's name, a file entry or a credential row (see [Private upstreams](#private-upstreams)) |
 
-Over the API, the same record is `POST /api/v1/tenants/{t}/upstreams` with a JSON body:
+Over the API, the same record is `POST /api/v1/upstreams` (a server administrator) with a JSON body:
 
 ```json
 {
@@ -189,8 +193,8 @@ Over the API, the same record is `POST /api/v1/tenants/{t}/upstreams` with a JSO
 }
 ```
 
-The body takes no `channel` (`400`, an unknown member): a channel follows the upstream afterwards
-(`PUT …/channels/{c}/follows/upstream:core`).
+The body takes no `channel` or tenant (`400`, an unknown member): a tenant's channel follows the
+upstream afterwards (`PUT /api/v1/tenants/{t}/channels/{c}/follows/upstream:core`).
 
 For a `repository` upstream, kista reads the upstream's `.well-known/duckdb-extension-repo.json` when
 the upstream is added and at the start of every run (not in [bundle mode](#bundle-mode), which reads
@@ -213,10 +217,13 @@ rule (below); a channel's yanks and purges of the removed one's releases do not 
 An install made from a template can make its channels' upstreams on its first start: the
 `bootstrap` section's `upstreams` take the fields of `upstream add`, and are checked, made and
 recorded once, with the rest of the section
-([configuration](configuration.md#bootstrap), spec 0024): `channel:` is sugar for an upstream and
-that channel's `auto` follow of it (in a passthrough channel, its one follow), and
-`duckdb_versions:` its own list. An upstream that exists already and is the same is kept, and
-the section's channel, one that exists or one the section makes, follows it where it does not
+([configuration](configuration.md#bootstrap), spec 0024). They are sugar for a server upstream and
+its follow in the section's channel: `channel:` names the channel that follows it (`auto`; in a
+passthrough channel, its one follow), and `duckdb_versions:` its own list. An upstream of the name
+that exists already is reused when it is the same, whichever section made it, and refused at plan
+time when it differs (`its <field> differs: an upstream of the name exists on the server`); `credential:`
+names a server credential, a file entry checked at load or a credential row checked at plan time. The
+section's channel, one that exists or one the section makes, follows the upstream where it does not
 (planned as `follow <channel> upstream:<name>`, `create`, checked as `channel follow` checks it,
 and made). A new mirror is due at once. Upstreams wanted later are added here, as above:
 the bootstrap is not a reconciler, and a restart does not make a channel follow its upstream again
@@ -224,19 +231,22 @@ once the follow was removed (only an apply does, after `-rearm` and with `-adopt
 
 ## Changing an upstream
 
-| Route (under `/api/v1/tenants/{t}/upstreams`) | CLI |
+Every route is a server administrator's; the tenants' routes of upstreams (`/api/v1/tenants/{t}/upstreams…`)
+are `404`, and the CLI's form with a tenant exits `2`, naming the form without it.
+
+| Route (under `/api/v1/upstreams`) | CLI |
 | --- | --- |
-| `GET /`, `GET /{name}` | `upstream list <tenant>`, `upstream show <tenant> <name>` |
-| `DELETE /{name}` (`If-Match`) | `upstream remove <tenant> <name>` |
-| `POST /{name}/public`, `/private`, `/pause`, `/resume` (`If-Match`) | `upstream public\|private\|pause\|resume <tenant> <name>` |
-| `GET, POST /{name}/extensions`; `DELETE /{name}/extensions/{ext}` | `upstream extension add <tenant> <name> <ext> [-versions v1,v2] [-eager]`, `upstream extension remove …` |
-| `GET, POST /{name}/platforms`; `DELETE /{name}/platforms/{platform}` | `upstream platform add\|remove <tenant> <name> <platform>` |
-| `GET, POST /{name}/keys`; `DELETE /{name}/keys/{fingerprint}` | `upstream key add\|remove <tenant> <name> <fingerprint>` |
-| `POST /{name}/sync[?dry_run=true]` | `upstream sync <tenant> <name> [-dry-run]` |
-| `GET /{name}/cells[?outcome=…]` | `upstream cells <tenant> <name> [-outcome <outcome>]` |
-| `POST /{name}/credential {"credential": name or ""}` (`If-Match`) | `upstream credential <tenant> <name> <credential>\|-` |
-| `POST /{name}/duckdb-versions {"duckdb_versions": [...]}` (`If-Match`; `[]` for the server's) | `upstream duckdb-versions <tenant> <name> <v,...>\|-` ([What is fetched](#what-is-fetched)) |
-| `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <tenant> <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
+| `GET /`, `GET /{name}` | `upstream list`, `upstream show <name>` |
+| `DELETE /{name}` (`If-Match`) | `upstream remove <name>` |
+| `POST /{name}/public`, `/private`, `/pause`, `/resume` (`If-Match`) | `upstream public\|private\|pause\|resume <name>` |
+| `GET, POST /{name}/extensions`; `DELETE /{name}/extensions/{ext}` | `upstream extension add <name> <ext> [-versions v1,v2] [-eager]`, `upstream extension remove …` |
+| `GET, POST /{name}/platforms`; `DELETE /{name}/platforms/{platform}` | `upstream platform add\|remove <name> <platform>` |
+| `GET, POST /{name}/keys`; `DELETE /{name}/keys/{fingerprint}` | `upstream key add\|remove <name> <fingerprint>` |
+| `POST /{name}/sync[?dry_run=true]` | `upstream sync <name> [-dry-run]` |
+| `GET /{name}/cells[?outcome=…]` | `upstream cells <name> [-outcome <outcome>]` |
+| `POST /{name}/credential {"credential": name or ""}` (`If-Match`) | `upstream credential <name> <credential>\|-` |
+| `POST /{name}/duckdb-versions {"duckdb_versions": [...]}` (`If-Match`; `[]` for the server's) | `upstream duckdb-versions <name> <v,...>\|-` ([What is fetched](#what-is-fetched)) |
+| `POST /{name}/fetch {"fetch": "eager" or "lazy"}` (`If-Match`) | `upstream fetch <name> eager\|lazy` ([Lazy mirrors](#lazy-mirrors)) |
 
 `POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`). An
 upstream's answer, and `upstream list` and `upstream show`, carry its `id`, which names its source
@@ -244,7 +254,14 @@ once it is removed (`upstream-id:<id>`). The server's catalogue routes ([take-ba
 the [server licence rows](licensing.md#server-rows), the server's documents) name a live upstream
 `upstream:<name>` and a removed one `upstream-id:<id>`, and take either; a source they do not find
 is `404`, the detail naming the forms.
-The upstream's `ETag` moves with every change to it or its lists; a sync does not move it.
+The upstream's `ETag` moves with every change to it or its lists; a sync does not move it. A change
+takes the upstream's own lock (`kista/upstream/<id>`, which its intake and the inserts of its builds
+into channels take too; no lock spans the server's upstreams), is an `upstream.change` event at the
+server, and renews the snapshots of every channel that takes the upstream, of any tenant.
+
+An upstream's entry's **metadata** (summary, icon, links) is a server administrator's to write:
+`PUT /api/v1/catalogue/upstream:<name>/extensions/{ext}/meta[?type=]`, the body of the tenant's route
+([The catalogue](catalogue.md)); a tenant's write of it is `403` (`forbidden`).
 
 **Removing** an upstream keeps the releases its builds were placed as (they belong to the channels;
 yank them if you want them gone); the channels that follow it stop following it (`follow.clear`);
@@ -253,10 +270,10 @@ its id (spec 0053: removing a source keeps its licences): a tenant's import, und
 form, and the [server rows](licensing.md#server-rows) its relay or a bundle wrote, served nowhere,
 ended by the expiry pass, removable by a server administrator
 (see [Licensing](licensing.md#a-licences-entry)). Its source stays, removed: nothing arrives from it, a fetch in
-flight included, and the tenant still lists and purges its builds until the collector or the trim
-takes them. It brings no new release: no channel follows it again (`400`, "… was removed"), and a
-placement by hand of its build is `400` but in its own tenant's channels, whose administrators still
-place its leftovers (spec 0053 phase 5b-5). An upstream added again, under the same name or another, is another source and another
+flight included, and a server administrator still lists and purges its builds until the collector or
+the trim takes them. It brings no new release: no channel follows it again (`400`, "… was removed"),
+and a placement by hand of its build is `400` in every channel. An upstream added again, under the
+same name or another, is another source and another
 entry: it takes none of the removed one's rules or releases, and its relay supplies a name only once
 a build of it the upstream fetched itself is in the catalogue.
 
@@ -286,7 +303,9 @@ theirs; change them per release (see [Publishing](publishing.md#changing-a-relea
   whose build would land, `unchanged` for one the catalogue holds) and first 20 problems go to
   `last_run`.
 - Every replica polls every 30 seconds. One run at a time per upstream (a lease,
-  `kista/upstream/<id>`, renewed every 30 seconds). A replica runs at most
+  `kista/upstream/<id>`, renewed every 30 seconds). A run's actor is `system:upstream:<name>`, and its
+  events (`upstream.run`, `upstream.rejected`, a build's `catalogue.arrival`) are the server's. A
+  tenant's suspension or deletion does not stop a run: the upstream is the server's. A replica runs at most
   `upstreams.concurrency` upstreams and fetches at most that many cells at once (default 4), and
   at most `upstreams.max_per_host` at once per upstream host (default 2).
 - A run follows the record as it is: pausing or removing the upstream stops it after the cell in
@@ -338,11 +357,11 @@ upstreams:                   # file-only
   negative_max: 10000        # cells a replica remembers so; 1..10000000
   max_per_host: 2            # cells fetched at once per upstream host (runs, pull-through); 1..32
   pull_queue: 256            # pull-through misses and lazy first requests waiting on a replica; 1..65536 (about 120 bytes a slot, allocated at start)
-  pull_tenant_share: 32      # of them, one tenant's; a share above the queue is the queue; 1..65536
+  pull_tenant_share: 32      # of them, one asking tenant's; a share above the queue is the queue; 1..65536
   pull_caller_share: 8       # of them, one caller's; 1..65536
-  pull_max_per_tenant: 4     # a tenant's fetches at once; at most concurrency - 1, at least 1; 1..32
-  pull_tenant_per_minute: 60 # a tenant's fetches started a minute; 1..100000
-  pull_max_per_host: 1       # a lazy mirror's first requests at once per host and tenant; 1..32
+  pull_max_per_tenant: 4     # an asking tenant's fetches at once; at most concurrency - 1, at least 1; 1..32
+  pull_tenant_per_minute: 60 # an asking tenant's fetches started a minute; 1..100000
+  pull_max_per_host: 1       # a lazy mirror's first requests at once per host and asking tenant; 1..32
   credentials: []            # the file's credentials for private upstreams, below
   client_key: ""             # the server's client key: a signer reference; it signs every credential row's assertion
   token_max_size: 16KiB      # a credential row's token endpoint: a longer access_token is no token; 64B..1MiB
@@ -374,12 +393,12 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a full catalog
 
 | Outcome | Meaning |
 | --- | --- |
-| `landed` | a new build of the upstream is in the catalogue; the channels that take it placed it (or wait for their delay, or a manual rule) |
+| `landed` | a new build of the upstream is in the catalogue; the channels that take it place it (at the placement pass's next look, or wait for their delay, or a manual rule) |
 | `unchanged` | the catalogue holds this body of the upstream already: a channel's yank, retirement or choice stays as it is |
 | `conflict` | the upstream's slot holds another body; the version is immutable within its source |
 | `missing` | the upstream answered `404` (also a private upstream without the grant) |
 | `rejected` | a check failed: signature, footer, format or entry point |
-| `blocked` | the body is blocked in the tenant |
+| `blocked` | not recorded by an intake (a tenant's block acts at placement and serving); a filter for it lists nothing |
 | `taken_back` | the version, or this body, is [taken back](#take-backs) from the upstream's source here: nothing of it lands; recorded with the source's ETag, so the next run asks conditionally and downloads nothing while the source answers the same |
 | `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or the source's [full catalogue](#a-run-at-a-full-catalogue) refused it; retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
@@ -428,9 +447,8 @@ catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod
 - **A channel administrator switches it** (admin on the channel, or a tenant administrator):
   `kista admin channel source <tenant>/<channel> <name> -set <source>`, or `PUT
   /api/v1/tenants/{t}/channels/{c}/sources/{name}` with `{"source": "…"}`. Any tenant's own source
-  (`tenant:<tenant>`, the channel's tenant's or another's: spec 0053 phase 5b-5) or any upstream of
-  the channel's tenant, whether it has releases there yet or not; another tenant's upstream is `400`
-  until upstreams are the server's. The new
+  (`tenant:<tenant>`, the channel's tenant's or another's) or any upstream, whether it has releases
+  there yet or not. The new
   source's releases are served at once; with a mode, the rule places what the catalogue holds of it
   at the placement pass's next look, and a lazy or pull-through upstream is asked from then on. Switching back serves the first source's releases again. `-clear` (`DELETE`) removes the
   source: nothing serves the name until a rule names a source again (a follow takes it, an
@@ -472,7 +490,7 @@ catalogue, placed in `incoming` and then in `prod`, is the tenant's own in `prod
 
 Every build that arrives, mirrored or published, is a build of its source in the **catalogue** (spec
 0033), and channels may take it from there ([The catalogue](catalogue.md) walks through the common
-tasks and the console's screens). A version is immutable within its source, the tenant's own
+tasks and the console's screens). A version is immutable within its source, a tenant's own
 included: another body of a version a source has, or had (a purged build keeps its slot, below),
 is refused (`409`, for every tenant; a mirror's cell is `conflict`).
 
@@ -487,7 +505,7 @@ pass's hourly sweep leaves the others to the collector (spec 0016), which also t
 [taken-back](#take-backs) upstream build no release holds. The trim is the upstreams' only: their
 bodies can be fetched again. A body that leaves (the trim, the collector, an eviction or a purge)
 clears the ETag of the upstream's cells that held it, so their next run fetches it again; a cell
-that refused it (`taken_back`, `conflict`, `blocked`, `rejected`) keeps its ETag, so a taken-back
+that refused it (`taken_back`, `conflict`, `rejected`) keeps its ETag, so a taken-back
 body is downloaded once more at most, when the trim lets its landed build go.
 
 **Room.** `catalogue.max_bytes` bounds each source's backlog
@@ -525,9 +543,12 @@ Every rule has a mode.
 - **The placement pass** runs every minute on one replica per channel, for the rules whose source
   has builds it has not looked at, and every hour for all of them; adding a DuckDB version to a
   channel makes it look again. A failure (a slot holding another body, a block) is the rule's
-  last outcome. A passthrough channel's one follow is placed by it too. What an upstream brings is
-  placed at once besides (spec 0053 phase 4b), by the same rules, when its run or import ends or its
-  lazy or pull-through fetch lands; the pass's next look keeps its records.
+  last outcome. A passthrough channel's one follow is placed by it too. It skips suspended and
+  deleting tenants. What an upstream brings is placed at once besides, by the same rules, in the
+  passthrough channels that follow it (when its run or import ends) and in the channel a lazy or
+  pull-through fetch was asked from; the pass places it everywhere else, its next look keeping its
+  records. A tenant's own publication is placed at once in that tenant's channels, in the others by
+  the pass.
 - **A mirror under a `manual` rule** fetches a new version into the catalogue without placing it:
   the build waits there, kept as [its lifetime](#the-catalogue-and-a-channels-rules) says, for a
   placement by hand. A lazy or pull-through fetch under such a rule lands too, and the request
@@ -543,11 +564,10 @@ Every rule has a mode.
   the name from that source, private where it is private there.
 - **Following a whole source**: `kista admin channel follow <tenant>/<channel> <source> [-mode
   auto|manual]`, or `PUT …/channels/{c}/follows/{source}` with an optional `{"mode": "auto"}` or
-  `{"mode": "manual"}` (a channel administrator; an upstream of the tenant's, or any tenant's own
-  source, `tenant:<tenant>`, its own or another's: spec 0053 phase 5b-5; a passthrough channel's one
-  follow is its upstream's). An upstream is in no channel (spec 0053 phase 4d): any channel of its
-  tenant may follow it, each taking its builds as its own rules say; another tenant's channel is
-  refused (`400`) until upstreams are the server's. A follow has a
+  `{"mode": "manual"}` (a channel administrator; any upstream, or any tenant's own source,
+  `tenant:<tenant>`, its own or another's; a passthrough channel's one follow is its upstream's). An
+  upstream is in no channel (spec 0053 phase 4d): any channel of any tenant may follow it, each
+  taking its builds as its own rules say. A follow has a
   mode as a rule has
   (spec 0053): `auto` (a new follow's default) places each new version, `manual` takes the names and
   leaves their versions to be placed by hand. The same command or `PUT` with another mode changes it
@@ -578,8 +598,8 @@ Every rule has a mode.
   (a publisher key's signed request, or a tenant administrator's upload by hand; see
   [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.
   The build, the tenant's own source's, is placed at once by the tenant's channels whose rules or
-  follows take that source (spec 0053 phase 4c), as an upstream's arrivals are; the answer's
-  `placed` lists where (`catalogue add` prints it).
+  follows take that source (spec 0053 phase 4c), another tenant's at the placement pass's next look;
+  the answer's `placed` lists the tenant's channels (`catalogue add` prints it).
 - **Purging a build**: [below](#purging-a-build).
 
 ### Holds
@@ -613,7 +633,8 @@ hand never waits.
 A **take-back** (spec 0053 phase 5b-1) takes a version of a source out of the catalogue, with a
 reason: from then on every build of it is served nowhere and placed nowhere, in any channel of any
 tenant, and no build of the version arrives again from that source, for any platform or body, until
-a server administrator lifts it. Versions are immutable: a fix is a new version.
+a server administrator lifts it. Versions are immutable: a fix is a new version. An upstream's
+versions are the server's to take back.
 
 | Who | Which source | Route | CLI |
 | --- | --- | --- | --- |
@@ -641,9 +662,7 @@ administrator on a tenant's route acts as its administrators.
 **A take-back binds one source.** The same bytes brought by another source (another upstream of the
 same repository, or another tenant publishing them) are that source's and are not taken back. To
 keep a body out of a tenant's channels whatever brings it, the tenant's administrators
-[block](publishing.md#blocking-a-body) it. Until a later phase of spec 0053 makes upstreams the
-server's, a tenant's administrators can add a second upstream of the same repository, which a
-take-back of the first does not reach.
+[block](publishing.md#blocking-a-body) it.
 
 - **Rows.** A take-back writes one row per build of the version (its platform and body hash) and
   one for the version (platform and body hash empty), so no later build of it arrives, whether or
@@ -653,7 +672,8 @@ take-back of the first does not reach.
   the channels holding its releases, so they serve the new reason. A take-back the server wrote (a
   server administrator's or the CLI's) stays the server's: the tenant's route answers it
   `"already": true` with the server's reason, and changes nothing.
-- **Immediate.** In one transaction, under the lock every intake of the source takes, every build
+- **Immediate.** In one transaction, under the lock every intake of the source takes (an upstream's
+  own, `kista/upstream/<id>`; a tenant's own source's, its keys' lock), every build
   of the version is marked (`state` `withdrawn`, with `withdrawn_at`) and every channel holding a
   release of one, in any tenant not being deleted, gets its release version bumped: the next
   request serves it nowhere (DuckDB's `INSTALL` of it fails); bundles leave its body out, and the
@@ -668,8 +688,8 @@ take-back of the first does not reach.
   an older version by itself; the next newer version is placed as usual, or an administrator places
   an older one by hand.
 - **Who is told**: a `catalogue.withdrawn` event (the source, name, version, reason, who took it
-  back, the builds, the rows and how many channels it bumped) in the source's tenant and at the
-  server; every other tenant whose channels hold its builds gets one without who took it back
+  back, the builds, the rows and how many channels it bumped) at the server and, for a tenant's own
+  source, in that tenant; every other tenant whose channels hold its builds gets one without who took it back
   (actor `system:take-back`), written after the commit, at least once: the placement pass finishes
   what a crash interrupted, so a tenant may get it twice. Taken back again, the other tenants are
   told again only when the reason changed, and at most once in 10 seconds: a new reason told (or
@@ -704,9 +724,10 @@ version has no take-back.
 
 ### Purging a build
 
-A build no release holds may be purged, a once-released or taken-back one too: by its tenant's
-administrators (`DELETE /api/v1/tenants/{t}/catalogue/builds/{id}`; until a later phase its
-upstreams' builds too; another tenant's build is `404`) or a server administrator, any source's, a deleted tenant's included
+A build no release holds may be purged, a once-released or taken-back one too: by a tenant's
+administrators, its own source's (`DELETE /api/v1/tenants/{t}/catalogue/builds/{id}`; another
+source's build, an upstream's included, is `404`) or a server administrator, any source's, a deleted
+tenant's included
 (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). A build a
 release holds is `409`: "a release holds the build: yank and purge its releases first"; a tenant's
 build held only by another tenant's channel (spec 0053 phase 5b-5) is "a release holds the build,
@@ -716,7 +737,7 @@ releases first, their slots kept. The purge
 deletes the body and keeps the build's row as a tombstone, so the version stays immutable: another
 body of it is refused for every tenant (`409`), and the same body published again, or fetched again
 by the mirror that brought it, brings the build back. A take-back's rows survive it. Each purge is a
-`catalogue.purge` event, in the source's tenant and at the server.
+`catalogue.purge` event at the server and, for a tenant's own source, in that tenant.
 
 ## A remote's revocations {#revocations-from-a-kista}
 
@@ -750,14 +771,14 @@ and a bare `LOAD` trust DuckDB's core keys only; a re-signed file would not auto
 
 ```bash
 kista admin -config /etc/kista/kista.yaml version add v1.4.1 -kind release   # once per server
-kista admin -config /etc/kista/kista.yaml upstream add acme duckdb \
+kista admin -config /etc/kista/kista.yaml upstream add duckdb \
   -kind duckdb-core -platforms linux_amd64 -extensions httpfs,spatial,iceberg -public
 kista admin -config /etc/kista/kista.yaml channel create acme/core -kind passthrough -upstream duckdb
 kista admin -config /etc/kista/kista.yaml channel versions acme/core -add v1.4.1
 ```
 
-Another channel may follow the same upstream, a passthrough one or a signed one (spec 0053 phase
-4c): the upstream fills the catalogue once for all of them.
+Another channel may follow the same upstream, a passthrough one or a signed one, of any tenant: the
+upstream fills the catalogue once for all of them.
 
 ```bash
 kista admin -config /etc/kista/kista.yaml channel create acme/autoload -kind passthrough -upstream duckdb
@@ -765,11 +786,11 @@ kista admin -config /etc/kista/kista.yaml channel versions acme/autoload -add v1
 ```
 
 Over the API, `POST /api/v1/tenants/{t}/channels {"name": "autoload", "kind": "passthrough",
-"upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the tenant's own upstreams
-that fit, from the [sources list](catalogue.md#see-every-source) (`channel create -upstream` names one
-without reading it). The upstream is checked there:
-`duckdb-core`, an eager mirror or a bundle-mode one, public, the tenant's own until upstreams are the
-server's (`400` otherwise, another tenant's naming that, and for `upstream` on a signed channel).
+"upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the server's
+upstreams that fit, from the [sources list](catalogue.md#see-every-source) (`channel create -upstream`
+names one without reading it). The upstream is checked there: `duckdb-core`, an eager mirror or a
+bundle-mode one, public (`400` otherwise, and for `upstream` on a signed channel; one of no such name
+is "none of the server's").
 
 ```sql
 SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
@@ -783,8 +804,12 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
   once (it takes no delay). Community and repository binaries would never
   load from it; pull-through and a lazy mirror are refused (its callers carry no token), and so is
   another follow, removing its follow, or a rule naming another source.
-  Removing its upstream proceeds: the channel then follows nothing and serves nothing (fail
-  closed); the event `follow.clear` in the tenant says so. A passthrough channel with no follow
+  A server administrator's change of the upstream proceeds: made private or lazy, the upstream no
+  longer fits, the follow stays and the channel serves nothing (fail closed) while it does not fit,
+  each tenant whose passthrough channel follows it told `follow.unfit` (with the reason); made
+  public or eager again, the channel serves again by itself, told `follow.fit`. Removing its upstream
+  proceeds too: the channel then follows nothing and serves nothing; the event `follow.clear` in the
+  tenant says so. A passthrough channel with no follow
   (none chosen at its creation, or its upstream removed) serves once it follows a `duckdb-core`
   upstream (spec 0053 phase 4c: `channel follow <tenant>/<channel> upstream:<name>`, `PUT
   …/follows/{source}`, or its Sources tab in the console, with the checks of its creation; a tenant
@@ -792,8 +817,8 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
   once its new upstream brings a build of it, and the channel serves nothing of the name until then.
   A rule an administrator points at the followed upstream keeps mode `follow`: the follow places it.
 - Its releases are public and served without tokens, over `http` and `https`, `GET` and `HEAD`. A
-  token is never looked at, and a miss is `404`. It has no keys and no `.well-known` file. Setting an
-  upstream or a release of it private is refused.
+  token is never looked at, and a miss is `404`. It has no keys and no `.well-known` file. Setting a
+  release of it private is refused.
 - Nothing is placed into it by hand: its one follow fills it.
 - DuckDB's built-in client speaks plain `http` only and follows no redirects, so an offline autoload
   starts from an `http://` repository; the listener must accept plain http (see
@@ -827,20 +852,20 @@ every page, with the upstream's credential, and keeps a name when:
 - it is not one of the upstream's own entries.
 
 Every name the source serves is taken (spec 0053 phase 4d): one another upstream lists, or another
-source of the tenant holds (its own publications), is kept too: it lands in the
+source holds (a tenant's own publications), is kept too: it lands in the
 catalogue, and each channel's rule of the name decides what the channel serves (a rule naming a
 removed source counts as none: [A name's source in a channel](#a-names-source-in-a-channel)).
 
-The names kept fit a room: at most 1,000 by default (`limits.ceilings.discovered_names`), and no more than the [matrix limits](#what-is-fetched)
-hold beside the explicit entries and the tenant's other upstreams. The names already kept stay, new
-ones fill what is left by name, and the rest are a `names` problem. The room is decided when the
-names are read, and the run, the asks and the tenant's count of cells follow it. Discovered names
-take room first come and keep it: while they fill the caps, an explicit entry or a platform added to
-an upstream of the tenant is refused for the room. When the room shrinks (a DuckDB version added to
+The names kept fit a room: at most 1,000 by default (`limits.ceilings.discovered_names`), and no more
+than the upstream's [cells limit](#what-is-fetched) holds beside its explicit entries. The names
+already kept stay, new ones fill what is left by name, and the rest are a `names` problem. The room
+is decided when the names are read, and the run, the asks and the upstream's count of cells follow
+it. Discovered names take room first come and keep it: while they fill the cap, an explicit entry or
+a platform added to the upstream is refused for the room. When the room shrinks (a DuckDB version added to
 the upstream's matrix, say), the names last by name are forgotten, and their cells and asks deleted. Only a complete
 listing removes a name absent from it: a listing that failed or was cut keeps the names there are.
 A name that leaves the source keeps its releases, as a removed entry's do, and its cells go. A
-discovered name listed explicitly becomes that entry's, counted once. `GET …/upstreams/{name}/names` and `kista admin upstream names <tenant> <name>` list them; the
+discovered name listed explicitly becomes that entry's, counted once. `GET /api/v1/upstreams/{name}/names` and `kista admin upstream names <name>` list them; the
 upstream's record shows their number (`discovered`), and its `last_run` counts them `discovered`.
 
 **A discovered name is a listed name**: its cells join the matrix, a lazy mirror takes asks for it,
@@ -849,11 +874,11 @@ licences are supplied as any upstream's are.
 Removing `*` forgets the discovered names (their releases stay).
 
 ```bash
-kista admin -config /etc/kista/kista.yaml upstream add acme enterest \
+kista admin -config /etc/kista/kista.yaml upstream add enterest \
   -kind repository -prefix https://kista.example.com/acme-corp/prod -keys sha256:... \
   -platforms linux_amd64,osx_arm64 -extensions '*' -credential enterest
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:enterest
-kista admin -config /etc/kista/kista.yaml upstream names acme enterest
+kista admin -config /etc/kista/kista.yaml upstream names enterest
 ```
 
 ## Pull-through
@@ -885,14 +910,14 @@ versions, on an upstream of any kind. It never matches an alias, a name an upstr
 follows lists, or a name the channel has a rule of, unless that rule names this upstream; a name
 taken meanwhile is settled by the channel's rule, which the first follow to take it writes.
 Limits per replica, each a [setting](configuration.md#upstreams): `upstreams.pull_queue` queued
-misses (256), of them `upstreams.pull_tenant_share` a tenant's (32) and `upstreams.pull_caller_share`
-a caller's (8); `upstreams.pull_max_per_tenant` fetches at once per tenant (4, never all of
+misses (256), of them `upstreams.pull_tenant_share` an asking tenant's (32) and `upstreams.pull_caller_share`
+a caller's (8); `upstreams.pull_max_per_tenant` fetches at once per asking tenant (4, never all of
 `upstreams.concurrency`: at most one less, at least 1) and `upstreams.pull_tenant_per_minute` started
 a minute (60); `upstreams.concurrency` fetches at once, `upstreams.max_per_host` a host;
 `upstreams.negative_max` cells in the negative cache (10,000).
 
 ```bash
-kista admin -config /etc/kista/kista.yaml upstream add acme community-pt \
+kista admin -config /etc/kista/kista.yaml upstream add community-pt \
   -kind duckdb-community -platforms linux_amd64 -extensions '*' -mode pull-through
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community-pt
 ```
@@ -919,13 +944,13 @@ fetch holds at the time fails the export, to be run again.
 
 ```bash
 # DuckDB core extensions everyone may install, fetched when asked for; httpfs ahead of time
-kista admin -config /etc/kista/kista.yaml upstream add acme core -kind duckdb-core \
+kista admin -config /etc/kista/kista.yaml upstream add core -kind duckdb-core \
   -platforms linux_amd64,linux_arm64,osx_arm64,windows_amd64 -extensions httpfs,spatial,postgres_scanner -fetch lazy
-kista admin -config /etc/kista/kista.yaml upstream extension add acme core httpfs -eager
+kista admin -config /etc/kista/kista.yaml upstream extension add core httpfs -eager
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 ```
 
-- **Switching.** `upstream fetch <tenant> <name> lazy` keeps the releases there are and records an
+- **Switching.** `upstream fetch <name> lazy` keeps the releases there are and records an
   ask for each cell it fetched and found (a run in progress asks for its cells when it ends), so
   they stay current; `eager` makes the upstream due at once (its whole matrix).
 - **Asks go** with their entry, platform, or a DuckDB version leaving the upstream's matrix.
@@ -933,8 +958,10 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
   (`kista/upstream/<id>/<version>/<platform>/<name>`) and skips, counting it `busy`, a cell another
   fetch holds.
 - A channel with a [hold](#holds) asks nothing of its lazy mirrors: what they fetch would wait.
-- Only a mirror takes a fetch mode, and a passthrough channel takes no lazy mirror (its requests
-  carry no token, so no one could ask); a lazy mirror lists its names, or takes those its kista remote serves (`*`, as any mirror of a kista). The
+- Only a mirror takes a fetch mode, and a passthrough channel takes no lazy mirror at its creation
+  or its follow (its requests carry no token, so no one could ask; a server administrator's turning
+  a followed mirror lazy proceeds, the channel serving nothing until it is eager again:
+  [Passthrough channels](#passthrough-channels)); a lazy mirror lists its names, or takes those its kista remote serves (`*`, as any mirror of a kista). The
   matrix limits count the whole matrix, lazy or not. Everything else is a mirror's: intake into the
   catalogue, licence keys, the name's source in the channel, visibility, credentials, usage and
   events.
@@ -957,13 +984,13 @@ alike:
 | The cell | Answer on the plain path |
 | --- | --- |
 | a fetch holds its lease, or it was never fetched | `503` with `Retry-After: 5`: the build is coming |
-| fetched, and answered something else (the upstream has no such cell, it was rejected or blocked, the fetch failed or could not start, or it landed but the channel did not place it: its rule of the name `manual`) | `404`, as without the mirror |
+| fetched, and answered something else (the upstream has no such cell, it was rejected or taken back, the fetch failed or could not start, or it landed but the channel did not place it: its rule of the name `manual`) | `404`, as without the mirror |
 
 The cell is then offered to the same worker pull-through uses, which fetches it in the background
 under the cell's lease into the catalogue; the asking channel places it at once, so the retry is
 served (a channel whose rule of the name is `manual` does not: the retry misses; a channel with a
-delay asks nothing), and the other channels taking it place it at the placement pass's next look. A
-lazy run places a cell asked for as soon as it lands, before the run ends. DuckDB 2.0 retries a `503` by itself after its `Retry-After` (eight times at
+delay asks nothing), and the other channels taking it, of any tenant, place it at the placement
+pass's next look; so does a cell a lazy run fetches because it was asked for. DuckDB 2.0 retries a `503` by itself after its `Retry-After` (eight times at
 most, each answer awaited 30 seconds), so the first `INSTALL` usually succeeds within about 40
 seconds ([Using kista from DuckDB](duckdb.md#install-and-load)). A failed fetch is tried again by
 the next run, or by an ask after a minute; a refused or missing one, or one a
@@ -975,11 +1002,13 @@ repository serves its current build only) and answers as before. Anonymous calle
 without the grant ask nothing and get the answer they would get without the mirror.
 
 Limits: first requests share pull-through's (the queue, `upstreams.pull_queue`;
-`upstreams.pull_tenant_share` waiting misses a tenant; `upstreams.pull_max_per_tenant` fetches at
-once, never every worker; and `upstreams.pull_tenant_per_minute` a minute per tenant) and its
-caller's share, `upstreams.pull_caller_share` waiting misses a caller ([settings](configuration.md#upstreams)),
-so one downstream kista's run cannot starve the tenant's other callers, and a host gate of their own
-on each replica, `upstreams.pull_max_per_host` fetches a host per tenant (1), so a run holding the
+`upstreams.pull_tenant_share` waiting misses an asking tenant; `upstreams.pull_max_per_tenant`
+fetches at once, never every worker; and `upstreams.pull_tenant_per_minute` a minute per asking
+tenant) and its caller's share, `upstreams.pull_caller_share` waiting misses a caller
+([settings](configuration.md#upstreams)), so one downstream kista's run cannot starve the tenant's
+other callers, and a host gate of their own on each replica, `upstreams.pull_max_per_host` fetches a
+host per asking tenant (1): one tenant's asks never hold another's back, the upstream being shared,
+and a run holding the
 host's slots does not hold them back (the intake's slots are shared). An offer dropped by a limit
 keeps its ask: the next run fetches the cell.
 
@@ -1004,10 +1033,13 @@ pinned keys, platforms, allowlist, visibility, state), but kista never contacts 
 - a passthrough channel takes a `duckdb-core` one.
 
 An import fills the catalogue (spec 0053 phase 4b): each cell's build lands as the upstream's, and
-when the import ends the channels whose rule names the upstream, or that follow it, place what it
-brought, as the placement pass would.
+when the import ends the passthrough channels that follow the upstream place what it brought; every
+other channel whose rule names the upstream, or that follows it, of any tenant, at the placement
+pass's next look.
 
-The site writes a plan (`kista admin bundle plan`): its bundle-mode upstreams' cells. A bundle
+Bundles are the server's: a plan names no tenant, an import fills the server's bundle-mode
+upstreams, and an export takes no tenant. The site writes a plan (`kista admin bundle plan`): its
+bundle-mode upstreams' cells. A bundle
 carries no documents (spec 0053). A connected kista exports a bundle answering it
 ([Exporting a bundle](#exporting-a-bundle)), and the site imports it with
 `kista admin bundle import`. [Air-gapped sites](deployment/air-gapped.md) walks through the whole
@@ -1016,7 +1048,7 @@ imported (`bundle_id`, `bundle_created_at`), over the API, in the console and in
 `kista admin upstream show`.
 
 ```bash
-kista admin -config /etc/kista/kista.yaml upstream add acme core -mode bundle \
+kista admin -config /etc/kista/kista.yaml upstream add core -mode bundle \
   -kind duckdb-core -platforms linux_amd64 -extensions httpfs,spatial
 kista admin -config /etc/kista/kista.yaml channel follow acme/core upstream:core
 ```
@@ -1029,22 +1061,23 @@ already fetched and verified: it fetches no extension of its own (`-sync` runs i
 
 ```bash
 # at the site: what its bundle-mode upstreams ask for, and what they hold
-kista admin -config /etc/kista/kista.yaml bundle plan acme -o plan.json
+kista admin -config /etc/kista/kista.yaml bundle plan -o plan.json
 # on the gateway: unsigned, then signed on a machine that holds the bundle key (recommended)
-kista admin -config /etc/kista/kista.yaml bundle export gw -plan plan.json -unsigned -o acme.unsigned -sync
-kista bundle sign -key bundle-key.pem -plan plan.json -in acme.unsigned -o acme.kbundle
+kista admin -config /etc/kista/kista.yaml bundle export -plan plan.json -unsigned -o site.unsigned -sync
+kista bundle sign -key bundle-key.pem -plan plan.json -in site.unsigned -o site.kbundle
 # or signed as it is written, the key on the gateway
-kista admin -config /etc/kista/kista.yaml bundle export gw -plan plan.json -key bundle-key.pem -o acme.kbundle
+kista admin -config /etc/kista/kista.yaml bundle export -plan plan.json -key bundle-key.pem -o site.kbundle
 ```
 
-`<tenant>` is the gateway's tenant whose upstreams serve the plan; it need not be named as the
-site's. The plan is validated first, and `-key` must be among its bundle keys, before anything is
-read. For each of the plan's sources:
+The plan is validated first, and `-key` must be among its bundle keys, before anything is read. A
+plan names no tenant (one that does, written by an older kista, is read, and its tenant informs
+only). For each of the plan's sources:
 
-- **Where the files come from**: the tenant's active `mirror` or `pull-through` upstreams of the
+- **Where the files come from**: the gateway's active `mirror` or `pull-through` upstreams of the
   same source (the same kind and, for a repository, the same normalised prefix), the first by name
   whose build for a cell may leave; or, when none matches, for a repository prefix
-  `<serve.public_url>/<tenant>/<channel>` (an https `public_url`), the tenant's own signed channel. A source with neither fails as a whole ("not mirrored here"), and so does one
+  `<serve.public_url>/<tenant>/<channel>` (an https `public_url`), that tenant's signed channel on
+  the gateway. A source with neither fails as a whole ("not mirrored here"), and so does one
   whose `.well-known` file lists none of the plan's pinned keys (fetched through egress as a
   mirror's key check fetches it; an own channel's is its own). A passthrough channel is never a
   source.
@@ -1053,8 +1086,8 @@ read. For each of the plan's sources:
   holds, with the original bytes and the signature its source made, whether a channel places it or
   not; a `conflict` cell (the source rebuilt a version the catalogue holds) takes the newest build
   the catalogue kept for the cell that may leave. A private upstream's cells, and a private build, leave only with `-private`, and nothing else
-  of them is told without it; a build is not exported when it is taken back or its body is blocked
-  in the tenant.
+  of them is told without it; a build is not exported when it is taken back (no tenant's block
+  applies: the upstream is the server's).
 - **From an own channel, the release decides**: each cell takes the release DuckDB would install
   from the channel now, among the plan's versions for the cell.
 
@@ -1065,8 +1098,7 @@ read. For each of the plan's sources:
 | a private upstream's cell that has a record, or a private build, without `-private <prefix>` (checked first: nothing else of it is told) | `rejected`, "private on the exporting kista" |
 | an upstream's build taken back, or an own channel's release of a taken-back build | `rejected`, "taken back on the exporting kista: " and the take-back's reason |
 | an own channel's release yanked (a block too) or deprecated | `rejected`, "withdrawn on the exporting kista" |
-| an upstream's build whose body is blocked in the tenant | `rejected`, "blocked on the exporting kista" |
-| the mirror refused the cell (rejected, blocked) | `rejected`, with the mirror's reason |
+| the mirror refused the cell (rejected, taken back) | `rejected`, with the mirror's reason |
 | a `conflict` cell (the source rebuilt a version the catalogue holds) | the newest build the catalogue kept for the cell that may leave, as above |
 | the cell missing, or never asked by a pull-through upstream; its last fetch failed with no body held | `missing` |
 | a build of none of the plan's versions for the cell (an own channel: releases, but none of them) | `missing`, "no release of the plan's versions on the exporting kista" |
@@ -1088,7 +1120,7 @@ and never applies them.
 
 `-private <prefix>` (repeatable) names a repository source of the plan whose private builds and
 releases may leave: a credentialed or private mirror's, or an own channel's. DuckDB's kinds take no
-`-private`: their private builds stay. `-sync` first runs the tenant's matching mirror-mode upstreams (a lazy
+`-private`: their private builds stay. `-sync` first runs the gateway's matching mirror-mode upstreams (a lazy
 one over the cells the plan asks of its source) and waits for them; a run that fails or an upstream paused meanwhile stops the export, with no bundle. The bundle is written to a temporary file beside `-o` and linked into
 place when complete, never over an existing file, readable by its owner only (`0600`: it is as
 sensitive as the plan; the directory's file system must support hard links), so an interrupted export leaves nothing; it streams the stored files, read once to hash
@@ -1104,9 +1136,11 @@ gateway: its sources, allowlists, platforms, DuckDB versions and the bodies it h
 (`bundle export -licenses`). Without the flag none go, and the command says so; a plan that asks
 for none gets none, with the flag or without. For each repository source the bundle carries:
 
-- the licences the tenant serves for the names whose files are in the bundle (`fetched` cells) or
-  that the site holds already (`unchanged`): of each entry its own while it counts, else the server
-  row (spec 0053); a private release's name only under `-private`, as for its file;
+- the licences for the names whose files are in the bundle (`fetched` cells) or that the site holds
+  already (`unchanged`): from an upstream's source the [server rows](licensing.md#server-rows) whose
+  keys are live for the entry; from a channel's source, those the channel's tenant serves, of each
+  entry its own row while it counts, else the server row; a private release's name only under
+  `-private`, as for its file;
 - only those in force (valid, or in grace) whose key the server does not refuse
   (`licenses.refuse_keys`);
 - only those of the holder the plan names, when it names one;
@@ -1132,23 +1166,22 @@ not know is left out by itself, with a problem: nothing of it is read and the re
 ### Importing a bundle
 
 ```bash
-kista admin -config /etc/kista/kista.yaml bundle import acme acme.kbundle [-upstream core] [-dry-run]
+kista admin -config /etc/kista/kista.yaml bundle import site.kbundle [-upstream core] [-dry-run]
 # from standard input, in a pod without a shell:
-kubectl exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml bundle import acme - < acme.kbundle
+kubectl exec -i deploy/kista -- /kista admin -config /etc/kista/kista.yaml bundle import - < site.kbundle
 # from the object store, after uploading with the store's own tools (they resume a broken upload):
-kista admin -config /etc/kista/kista.yaml bundle import acme blob:default/imports/acme-2026-10-16.kbundle
+kista admin -config /etc/kista/kista.yaml bundle import blob:default/imports/site-2026-10-16.kbundle
 ```
 
 A bundle is read once, front to back, and never extracted. The import:
 
-1. **Checks the head.** The bundle's key must be pinned for the tenant in `upstreams.bundle_keys`,
-   the manifest's signature must verify, the manifest must be valid, and its plan must name the
-   tenant (`-any-tenant` imports a bundle planned for another). Any failure refuses the bundle
-   before anything is taken in, and leaves no record.
-2. **Selects the targets**: the tenant's active bundle-mode upstreams, or the `-upstream` ones,
+1. **Checks the head.** The bundle's key must be pinned in `upstreams.bundle_keys`, the manifest's
+   signature must verify and the manifest must be valid. Its plan's tenant, if any, informs only.
+   Any failure refuses the bundle before anything is taken in, and leaves no record.
+2. **Selects the targets**: the server's active bundle-mode upstreams, or the `-upstream` ones,
    each matched to a source of the bundle by kind or by prefix. Naming an upstream that is paused,
    not in bundle mode or without a source in the bundle refuses the import, and so does a bundle
-   that serves none of the tenant's upstreams. A bundle written before spec 0053 may carry
+   that serves none of the upstreams. A bundle written before spec 0053 may carry
    statements: they are read through, and nothing of them is taken. A target another import or run is
    holding is `busy`. A target refuses as `stale` a bundle ordered (by `created_at`, then id)
    before the last one it imported, the same id with another manifest, and a bundle whose plan is
@@ -1158,8 +1191,9 @@ A bundle is read once, front to back, and never extracted. The import:
    with the target's keys (DuckDB's for core and community; for a repository, those of the bundle's
    copy of the source's `.well-known` file whose fingerprints the target pinned), the footer, the
    file checks, the slot. The build lands in the catalogue (`landed`, or `unchanged`), as in a run;
-   when the files are in, the channels taking the target's builds place what landed (spec 0053
-   phase 4b), and a release placed `auto` becomes current.
+   when the files are in, the passthrough channels following the target place what landed, the other
+   channels taking its builds at the placement pass's next look, and a release placed `auto` becomes
+   current.
 4. **Records the cells without a file**: `missing`, `rejected` (with the exporter's reason after
    `bundle:`), `unchanged` (kept only when the site holds that body; otherwise `missing`), and a
    file that never came, `failed`. A cell in an outcome this kista does not know (a newer
@@ -1193,12 +1227,14 @@ SHA-256 (of every byte through the tar's end) and counts per target; a `running`
 expired shows as `failed (interrupted)`. Each target's run is recorded as a run's, with `bundle`
 naming the manifest; the command prints a line per target and exits `1` when a target failed, was
 busy or stale, or the import stopped early (the bundle truncated, malformed or stalled; a lost
-lease; the tenant's deletion). Importing and `bundle reset` are a server administrator's acts.
+lease). Importing and `bundle reset` are a server administrator's acts, and their events
+(`bundle.import`, `bundle.reset`, the targets' `upstream.run`) are the server's. The CLI's form with
+a tenant, and `-any-tenant`, exit `2`.
 
 ```bash
-kista admin -config /etc/kista/kista.yaml bundle list acme
-kista admin -config /etc/kista/kista.yaml bundle show acme <import id>
-kista admin -config /etc/kista/kista.yaml bundle reset acme core   # clears the last-bundle mark
+kista admin -config /etc/kista/kista.yaml bundle list
+kista admin -config /etc/kista/kista.yaml bundle show <import id>
+kista admin -config /etc/kista/kista.yaml bundle reset core   # clears the last-bundle mark
 ```
 
 `bundle reset` lets a target take bundles older than the last one it imported again: the recovery
@@ -1221,9 +1257,10 @@ each licence:
   Each target is checked on its own: one may take the licence while another refuses it.
   Licensing off at the site refuses each (`off`).
 - **Replacing**: the relay's rules ([Licensing](licensing.md#licences-in-a-tenant)). It is stored
-  as a [server row](licensing.md#server-rows) (spec 0053) with source `upstream`, naming the target,
-  and keeps the stored server row's visibility. An administrator's import at the site is the
-  tenant's own row: a bundle never replaces it, and it wins in its tenant while it counts.
+  as a [server row](licensing.md#server-rows) with source `upstream`, naming the target, and keeps
+  the stored server row's visibility; every tenant whose channels serve the entry serves it. An
+  administrator's import at the site is a tenant's own row: a bundle never replaces it, and it wins
+  in its tenant while it counts.
 - **No revocation.** A bundle may be partial: a licence it leaves out stays, and ends at its `exp`
   plus grace through the expiry pass. A bundle-mode upstream has no relay. Removing the upstream
   keeps its server rows, served nowhere.
@@ -1240,20 +1277,20 @@ ETag and fetch time, the verifying key, `bundle` (the manifest's id) and `import
 exporting side needed a credential for (`authenticated` in the manifest) is private, whatever the
 upstream's visibility, and its provenance records `credential: "bundle:<prefix>"`: it can be made
 public, or placed as public, only while the upstream is public now **and** `upstreams.bundle_sources`
-allows that source for the tenant ([Configuration](configuration.md); spec 0053: a mirror's build is
-as its upstream is now, and the bundle source's setting is a ceiling besides).
+allows that source ([Configuration](configuration.md); spec 0053: a mirror's build is as its
+upstream is now, and the bundle source's setting is a ceiling besides).
 
 ### Uploading a bundle
 
 A server administrator who cannot run `kista admin` beside the server, nor write to its object
-store, uploads a bundle over the API (or from the console: a tenant's Upstreams page in the server
-scope, see [Console](console.md#screens)), and the server imports it. The upload comes in chunks, each
+store, uploads a bundle over the API (or from the console: the server scope's **Bundle uploads**,
+see [Console](console.md#screens)), and the server imports it. The upload comes in chunks, each
 its own request, so an ingress's body limit and a broken connection are no obstacle; a broken
 upload resumes with the chunks the server lacks.
 
 ```bash
-T=https://kista.example.com/api/v1/tenants/acme
-F=acme.kbundle
+T=https://kista.example.com/api/v1
+F=site.kbundle
 # create: the size, optionally the SHA-256 the export printed, and the import's options
 ID=$(curl -sSf -X POST "$T/bundle-uploads" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d "{\"size\": $(wc -c < "$F"), \"sha256\": \"<hex>\", \"upstreams\": [\"core\"]}" | jq -r .id)
@@ -1275,8 +1312,8 @@ curl -sSf "$T/bundle-imports/<import_id>" -H "Authorization: Bearer $TOKEN"
 - **Creating** answers the upload's `id`, the chunk size it took (`bundles.chunk_size`, 16 MiB by
   default, or less if the request asks with `chunk_size`, from 1 MiB), the number of chunks and
   when it expires. Chunk `n` (from 0) is the bundle's bytes from `n × chunk_size`. `size` is at most
-  `bundles.max_size`. A tenant has at most `bundles.max_uploads` uploads not yet imported, and the
-  server `bundles.max_bytes` of uploads whose chunks it keeps (`409` past either).
+  `bundles.max_size`. The server has at most `bundles.max_uploads` uploads not yet imported, and
+  `bundles.max_bytes` of uploads whose chunks it keeps (`409` past either).
 - **A chunk** is exactly its bytes (`Content-Length` its size), with its `Content-Digest`. It is
   spooled, checked and stored once: the same chunk sent again is a no-op, another one for the same
   number is `409`. A replica takes at most 4 chunks of one upload at once, sharing the replica's
@@ -1286,32 +1323,34 @@ curl -sSf "$T/bundle-imports/<import_id>" -H "Authorization: Bearer $TOKEN"
   token: refresh it as the upload goes.
 - **Complete** queues the import (`202`) once every chunk is there; a second call changes nothing.
   The administrator who completes it is the import's actor. A replica imports it, as
-  `kista admin bundle import` does, with the bundle keys pinned for the tenant; the record is at
+  `kista admin bundle import` does, with the pinned bundle keys, one upload at a time on the server;
+  the record is at
   `bundle-imports/<import_id>` (`import_id` shows once the record exists). Given a `sha256`, the
   chunks are checked against it first, and a mismatch imports nothing. An import stopped by a
   shutdown, by a chunk the store could not read for now, or whose targets were all busy, is queued
   again, three times at most (then it fails, `interrupted` or `busy`); `complete` on a `failed`
   upload queues it again.
-- **A suspended tenant** takes no new upload, chunk or complete; its queued uploads wait until it is
-  resumed. A deleted tenant's uploads go with it, their chunks swept by the collector.
 - **Expiry**: an upload sending no chunk for `bundles.upload_ttl` (24 h) expires, at the latest
   `bundles.upload_max_age` (7 days) after its creation, and a failed one `upload_ttl` after its
   failure. `DELETE` aborts one not importing. The collector expires them, deletes the chunks of
   uploads imported, aborted or expired, and the objects under `uploads/` no chunk names.
-- Each act is audited: `bundle.upload`, `bundle.upload_complete`, `bundle.upload_abort`, and the
-  system's `bundle.upload_fail` and `bundle.upload_expire`; chunks are not.
+- Each act is audited at the server (subject `upload:<id>`): `bundle.upload`,
+  `bundle.upload_complete`, `bundle.upload_abort`, and the system's `bundle.upload_fail` and
+  `bundle.upload_expire`; chunks are not. The tenants' routes of uploads and imports
+  (`/api/v1/tenants/{t}/bundle-uploads…`, `…/bundle-imports…`) are `404`.
 
 ## Private upstreams
 
 A `repository` upstream whose channel serves private releases (another kista's private channel) needs
-a token that the upstream's tenant accepts: a JWT from one of its issuers, with its audience, for a
+a token that the remote channel's tenant accepts: a JWT from one of its issuers, with its audience, for a
 principal it grants `install` (see [Access](access.md)). kista obtains it without static secrets where
 the platform has an identity.
 
 The credential also reads the upstream's licences for this kista, at `<prefix>/-/licenses`, when
 licensing is on: the relay stores them as [server rows](licensing.md#server-rows), served by every
-tenant whose channel serves the upstream's entry (until upstreams are the server's, only the
-upstream's own tenant's channels take its builds) ([Licensing](licensing.md)).
+tenant whose channel serves the upstream's entry ([Licensing](licensing.md)). The relay's state is
+at `GET /api/v1/upstreams/{name}/licenses` and a run is asked with `POST …/licenses/sync`
+(`kista admin upstream licenses <name> [-sync]`); its `license.sync` event is the server's.
 
 A credential is **the server's**, one of two kinds in **one name space**: an upstream's `credential`
 is a bare name, `[a-z][a-z0-9-]{0,31}`, and names either.
@@ -1328,15 +1367,15 @@ not have it. `client-key` is no credential's name: it is the route of the server
 ### The file's credentials {#the-files-credentials}
 
 They are for what only the server's file can hold: the platform's identity, files mounted into the
-pod, a client secret, a credential shared by several tenants, a bootstrap's upstream. The operator
-names them in `upstreams.credentials`; a tenant administrator picks one by name. The database and the
-API hold the name only.
+pod, a client secret, a bootstrap's upstream. The operator names them in `upstreams.credentials`; a
+server administrator's upstream picks one by name. The database and the API hold the name only. An
+entry names no tenants (a `tenants` member is refused, an unknown key): every upstream is the
+server's.
 
 ```yaml title="kista.yaml"
 upstreams:
   credentials:
-    - name: hugr-acme                      # [a-z][a-z0-9-]{0,31}, unique
-      tenants: [acme]                      # who may use it, or ["*"]; required
+    - name: hugr                           # [a-z][a-z0-9-]{0,31}, unique
       prefixes: ["https://kista.hugr.example/hugr/"]   # https upstream prefixes it is sent to; required
       allow_public: false                  # releases it brings may be made public
       kind: client_credentials             # client_credentials | token_file
@@ -1345,7 +1384,6 @@ upstreams:
       scope: api://kista-hugr/.default     # or audience: …, as the IdP wants
       client_auth: azure                   # azure | file | key_file | secret
     - name: cluster-b
-      tenants: [acme]
       prefixes: ["https://kista-b.internal.example/acme/"]
       kind: token_file
       token_file: /var/run/secrets/kista-b/token   # read at each fetch (a projected ServiceAccount token)
@@ -1363,14 +1401,14 @@ upstreams:
 
 ```bash
 kista admin -config /etc/kista/kista.yaml upstream credentials       # the file's entries, then the rows
-kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repository \
+kista admin -config /etc/kista/kista.yaml upstream add hugr -kind repository \
   -prefix https://kista.hugr.example/hugr/prod -keys sha256:3f9a… \
-  -platforms linux_amd64 -extensions tresor -credential hugr-acme
+  -platforms linux_amd64 -extensions tresor -credential hugr
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
 ```
 
-- An upstream may name a file entry only when its tenant is listed and its prefix starts with one of
-  the entry's prefixes. `duckdb-core` and `duckdb-community` upstreams refuse a credential.
+- An upstream may name a file entry only when its prefix starts with one of the entry's prefixes.
+  `duckdb-core` and `duckdb-community` upstreams refuse a credential.
 - The token is sent in `Authorization: Bearer` to that prefix only, never on a redirect, never in a
   log line, a cell, an event or an answer.
 - A token is cached until a minute before it expires (or half its life when that is shorter), and
@@ -1412,7 +1450,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
   "prefix": "https://enterest.example/acme"
 }'
 curl -X POST -H "Authorization: Bearer $TOKEN" $A/credentials/enterest/check     # one token request, now
-kista admin -config /etc/kista/kista.yaml upstream add acme hugr -kind repository \
+kista admin -config /etc/kista/kista.yaml upstream add hugr -kind repository \
   -prefix https://enterest.example/acme/prod -keys sha256:3f9a… \
   -platforms linux_amd64 -extensions tresor -credential enterest
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
@@ -1433,15 +1471,8 @@ member is refused. The server holds at most `limits.ceilings.credentials` rows (
 start warns when it holds more (a ceiling lowered under them).
 
 - **No adoption.** A row is not added while an upstream names its name already (a file entry, or a
-  row, removed since): `409` naming the upstreams, `<tenant>/<upstream>`. Clear their credential
-  first, then name the row; a start warns about upstreams whose credential names neither a file
-  entry nor a row.
-
-- **Who names a row.** Until upstreams are the server's (spec 0053's phase 5b-6), an upstream is a
-  tenant's: its add or credential change names a row only on a server administrator's request (a
-  server administrator's token, or `kista admin` as the operating system's user). To a tenant's
-  administrator a row's name is `400`, "not one this upstream may use", the answer for an unknown
-  name; it names a file entry whose `tenants` list the tenant, as before.
+  row, removed since): `409` naming the upstreams. Clear their credential first, then name the row;
+  a start warns about upstreams whose credential names neither a file entry nor a row.
 - **The assertion** is RS256, `iss` and `sub` the client id, a minute's life, a fresh `jti`, `kid`
   the 64 hex digits of the client key's fingerprint. **`aud` is always `token_url`**: one key signs
   for every row, so an endpoint that receives an assertion cannot use it at another.
@@ -1484,12 +1515,11 @@ start warns when it holds more (a ceiling lowered under them).
   out is cleared, `allow_public` false). What a `GET` adds (`origin`, `kind`, `used_by`, the
   `created_*` and `changed_*` members, `etag`) is not sent back. A change of `allow_public` alone
   needs no client key. **A removal** is refused, `409`
-  naming them (`<tenant>/<upstream>`), while an upstream names the row. A file entry's name is read
+  naming them, while an upstream names the row. A file entry's name is read
   at `GET …/credentials/{name}`; a `PUT`, a `DELETE` or a check of it is `409`: it is the file's.
 - Each write is a server event: `credential.add`, `credential.change` (with `changed`, the members
-  that moved) and `credential.remove` ([Observability](observability.md)). A change is also told in
-  each tenant whose upstreams name the row, once: its name, `changed` and `allow_public`, no other
-  tenant and no upstream.
+  that moved) and `credential.remove` ([Observability](observability.md)); no tenant is told: the
+  upstreams that name a row are the server's.
 
 **Check now.** `POST /api/v1/credentials/{name}/check` answers what a token request for a row
 brought, `200` whatever the outcome; a token it obtains is cached for use. It asks the endpoint now,
@@ -1541,15 +1571,15 @@ failed read of the database behind a credential is none of these: the cell, or t
 credential could not be read` and the cause is in the server's log.
 
 **What the operator sees.** `GET /api/v1/credentials`, for server administrators, lists the file's
-entries (their name, kind, tenants, prefixes and `allow_public`, never their settings; `origin:
-file`) and the rows (every member, none a secret, and `used_by`, the upstreams that name each;
-`origin: row`), by name. `kista admin upstream credentials` prints the same in two tables, each row
-with its prefix, its token endpoint's host, `allow_public` and the upstreams that name it. A tenant in
-deletion is left out of `used_by`.
+entries (their name, kind, prefixes and `allow_public`, never their settings; `origin: file`) and
+the rows (every member, none a secret, and `used_by`, the upstreams that name each, `[{"upstream":
+"<name>"}]`; `origin: row`), by name. `kista admin upstream credentials` prints the same in two
+tables, each row with its prefix, its token endpoint's host, `allow_public` and the upstreams that
+name it.
 
 ## Egress
 
-Every outbound request kista makes on a tenant's behalf (upstream fetches, issuer discovery and JWKS,
+Every outbound request kista makes for its upstreams and tenants (upstream fetches, issuer discovery and JWKS,
 token endpoints) goes through one client with an SSRF guard:
 
 - Only global unicast addresses are dialed, checked on the connection actually made, so DNS

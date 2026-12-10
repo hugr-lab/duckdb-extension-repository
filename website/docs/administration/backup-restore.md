@@ -13,7 +13,7 @@ backup.
 
 | State | Where | What it holds | Backed up with |
 | --- | --- | --- | --- |
-| The database | PostgreSQL, SQL Server or SQLite (`store`) | the catalogue, the server's rows (`sources`, `builds`, `build_license_keys`, `entry_meta`); tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publisher keys, upstreams, attachments' records, events, statistics, the deployment id and its storage domain's pin | the engine's own backups; `kista admin backup` for SQLite |
+| The database | PostgreSQL, SQL Server or SQLite (`store`) | the catalogue, the server's rows (`sources`, `builds`, `build_license_keys`, `entry_meta`); tenants, channels, DuckDB versions, keys (public keys and signer references), key history, releases and their signatures, blob records (body length and chunk digests), issuers, grants, publisher keys, the server's upstreams and bundle imports, attachments' records, events, statistics, the deployment id and its storage domain's pin | the engine's own backups; `kista admin backup` for SQLite |
 | Blob storage | the storage domain's store (`blob.domains`: `fs`, `s3`, `azureblob`, `gcs`) | extension bodies (`streams/`), attachment contents (`attachments/`), the domain marker `kista-domain.json` | the object store's own backup, snapshots or versioning |
 | Private keys | each key source (`signers.sources`; key files in `signers.file_dir`) | the channel signing keys, and the server's client key (`upstreams.client_key`: a lost client key means every token endpoint refuses the credential rows until a new key's public key is registered there) | the key source's own backup; kista never sees private keys |
 

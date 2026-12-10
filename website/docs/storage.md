@@ -461,7 +461,7 @@ so a deleted tenant's entries keep their icons. An icon counts toward its source
 
 An operator may upload a bundle for an air-gapped site into the domain's `imports/<name>` (inside
 its configured prefix) with the store's own tools, and import it with
-`kista admin bundle import <tenant> blob:default/imports/<name>`
+`kista admin bundle import blob:default/imports/<name>`
 ([Importing a bundle](upstreams.md#importing-a-bundle)). kista only reads `imports/`: every backend
 refuses to write, delete or list it, and the collector never touches it. Remove the object after
 the import.

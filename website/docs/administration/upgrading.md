@@ -126,6 +126,7 @@ Readiness follows the same rule. `/readyz` is recomputed every 5 seconds and fai
 | `0072_server_licences` | 72 | a licence is a tenant's row or a server row (no tenant: relayed or brought by a bundle), keyed by an id, one per entry and level: an older replica reads a licence by its tenant alone; it refuses a store holding an upstream, a build or a row naming a source, a licence or a document's visibility among them (start from a fresh store) |
 | `0073_server_credentials` | 73 | credentials are the server's rows (`credentials`), signed by one client key, a setting; `tenant_credentials` and `client_keys` go: an older replica reads the dropped tables; it refuses a store holding an upstream, a build, a row naming a source or a tenant's credential (start from a fresh store) |
 | `0074_upstream_names` | 74 | an upstream's name is unique among the server's live upstreams, and every tenant reads every source: an older replica resolves `upstream:<name>` within a tenant and reads a tenant's own sources only; it refuses a store holding an upstream, a build or a row naming a source, a licence and a document among them (start from a fresh store) |
+| `0075_server_upstreams` | 75 | upstreams, a bundle's uploads and imports, and the sources name no tenant: an older replica reads an upstream, an upload or an import by its tenant; it refuses a store holding an upstream, a build, a row naming a source, or a bundle's upload or import (start from a fresh store) |
 
 Migrations 0002, 0004, 0007, 0009, 0011, 0015, 0016, 0017, 0023 (the bootstrap's record), 0024
 (licences), 0025 (usage reports) and 0026 (usage forwarding) are additive and keep the previous value. During a rolling
@@ -190,7 +191,81 @@ so the operator declares it:
   reaper runs only on a replica whose binary matches the database's schema level exactly. See
   [Deleting a tenant](tenants-and-channels.md#deleting-a-tenant).
 
-## Upgrading to the next release (schema 74)
+## Upgrading to the next release (schema 75)
+
+### Upstreams and bundles at the server (spec 0053, phase 5b-6)
+
+An upstream is the server's: a server administrator adds and changes it at `/api/v1/upstreams…`,
+and any tenant's channel follows it, takes a name from it by a rule, or places its builds
+([Upstreams](../upstreams.md)). A bundle's uploads and imports are the server's too.
+
+- **Check before the upgrade, with the old binary**: migration `0075_server_upstreams` refuses what
+  `0074_upstream_names` refuses (an upstream, a build, or a row naming a source, a licence and a
+  document among them) and a bundle's upload or import (`SELECT COUNT(*) FROM bundle_uploads`,
+  `… FROM bundle_imports`), naming the first and ending "start from a fresh store"; it applies
+  nothing. A freshly bootstrapped store passes, its tenants, channels, keys, issuers, grants and
+  credential rows with it; one whose bootstrap made upstreams does not.
+- **Migration `0075_server_upstreams`** drops the tenant from `upstreams` (a name unique on the
+  server), `bundle_uploads`, `bundle_imports`, `license_syncs` and `sources` (a tenant's source is
+  its tenant by its id, an upstream's no tenant's). It raises **`min_reader` to 75**: stop every
+  older replica first.
+- **Before the upgrade, change the configuration** (each is refused as an unknown key):
+  - `upstreams.credentials[].tenants`: a file entry is the server's, sent to its prefixes;
+  - `upstreams.bundle_keys[].tenants`: a pinned key signs for the server's bundle-mode upstreams;
+  - `upstreams.bundle_sources[].tenants`: an entry covers its prefixes;
+  - `limits.ceilings.tenant_cells`: `limits.ceilings.upstream_cells` bounds each upstream's matrix,
+    and `limits.ceilings.upstreams` counts the server's upstreams.
+
+  The bootstrap's tenant `upstreams` stay: each is sugar for an upstream of the server's (made when
+  none of its name exists, reused when one is the same, refused when its spec differs) and its
+  `channel`'s follow; its `credential` names a file entry or a credential row.
+- **Before the upgrade, change what you run:**
+  - The upstream routes move: `/api/v1/tenants/{t}/upstreams…` is `404`, and every one of them is at
+    `/api/v1/upstreams…`, a server administrator's (the relay's `…/licenses` and `…/licenses/sync`,
+    `…/names`, `…/cells` included). So do a bundle's: `/api/v1/tenants/{t}/bundle-uploads…` and
+    `…/bundle-imports…` are `404`, at `/api/v1/bundle-uploads…` and `/api/v1/bundle-imports…`; an
+    upload's body takes no `any_tenant`.
+  - Every `kista admin upstream …` and `kista admin bundle …` command takes no tenant: `upstream add
+    <name> …`, `bundle import <file>`, `bundle plan`, `bundle export -plan …`. The old form, and
+    `bundle import -any-tenant`, exit `2`, naming the new one. A channel still follows with
+    `kista admin channel follow <tenant>/<channel> upstream:<name>`.
+  - An upstream's entry's metadata is written at `PUT /api/v1/catalogue/{source}/extensions/{ext}/meta`;
+    a tenant's administrator writing it on the tenant's route gets `403`.
+  - A bundle plan names no tenant; one written by an older kista still imports (its tenant informs
+    only). An export reads the server's upstreams, or the signed channel a plan source's prefix
+    names (`<public_url>/<tenant>/<channel>`).
+- **What changes:**
+  - A run's actor is `system:upstream:<name>`. An upstream's events (`upstream.*`, a run's
+    `catalogue.arrival`, `upstream.rejected`), a bundle's (`bundle.*`, subjects `import:<id>`,
+    `upload:<id>`, `manifest:<id>`) and the relay's `license.sync` are server events. A change of an
+    upstream renews the snapshots of every channel taking it.
+  - An upstream's arrivals are placed at once in the passthrough channels following it and, for a
+    lazy or pull-through fetch, the channel asked; every other channel, of any tenant, at the
+    placement pass's next look (it skips suspended and deleting tenants). A tenant's publication is
+    placed at once in its own channels, in the others by the pass.
+  - A lazy or pull-through fetch is admitted per asking tenant: the `upstreams.pull_*` shares and the
+    lazy gate per host are the asking tenant's.
+  - A server administrator making a followed `duckdb-core` upstream private or lazy proceeds: the
+    passthrough channels following it keep the follow and serve nothing until it fits again, and each
+    of their tenants is told (`follow.unfit`, then `follow.fit`). Removing it drops its follows
+    (`follow.clear`).
+  - Another tenant's upstream is no longer refused: any upstream may be followed, ruled, placed by
+    hand, named as a passthrough channel's `upstream` and named in a licence import.
+  - Licences: a relay's or a bundle's server rows are every tenant's to serve, their keys read
+    server-wide; their changes are told at the server and in every tenant whose channels serve the
+    entry. The server's licence views carry no `upstream_tenant`.
+  - Credentials: `GET /api/v1/credentials` lists no `tenants`, and a row's `used_by` is
+    `[{"upstream"}]`; `credential.change` is told at the server only.
+  - `bundles.max_uploads` counts the server's uploads not yet imported, and the server imports one
+    upload at a time.
+  - A tenant's catalogue sources list every live upstream; `own` marks its own source only. A
+    tenant purges builds of its own source only (an upstream's `404`); a server administrator purges
+    any.
+  - Intake consults no tenant's block, and no cell is recorded `blocked`.
+  - Deleting a tenant marks its own source removed and leaves upstreams, bundles and the upstreams'
+    entries' metadata.
+  - The console: **Upstreams** and **Bundle uploads** are in the server area; the tenant's
+    Upstreams tab goes.
 
 ### Every tenant reads every source (spec 0053, phase 5b-5)
 
@@ -224,7 +299,7 @@ own source as it takes its own.
     the sources its channels take).
   - A rule, a follow, a placement by hand take any tenant's own source; another tenant's upstream is
     `400` until upstreams are the server's (and as a passthrough channel's `upstream`, and as a
-    licence import's entry).
+    licence import's entry): phase 5b-6, above, lifts it.
   - A removed source brings no new release: a follow of it (a removed upstream, a deleted tenant) and
     a placement by hand of its build are `400` ("… was removed"), but a leftover of the channel's
     tenant's own removed upstream.
@@ -296,9 +371,8 @@ its `private_key_jwt` assertion with the server's one **client key**, the settin
     a server administrator reads and writes rows at `GET`, `POST /api/v1/credentials`,
     `GET|PUT|DELETE …/credentials/{name}` and `POST …/{name}/check`, and the client key's public
     key at `GET /api/v1/credentials/client-key`.
-  - `tenant:<name>` as an upstream's credential: a row is named by its bare name, and until upstreams
-    are the server's, only on a server administrator's request (a tenant's administrator naming a row
-    gets `400`, "not one this upstream may use").
+  - `tenant:<name>` as an upstream's credential: a row is named by its bare name (an upstream is a
+    server administrator's from phase 5b-6, above).
   - `kista admin client-key add|list|retire`: it exits `2`, naming `upstreams.client_key`.
   - The event kinds `client_key.add` and `client_key.retire` (a `kind` filter naming them is `400`);
     `credential.add`, `credential.change` and `credential.remove` are server events, with
@@ -363,9 +437,9 @@ channel serves the entry, a tenant's own row of the entry winning there while it
     the licence chosen.
   - **`older` is per level**: a licence is compared with its entry's rows of its own level only (a
     tenant's, or the server's).
-  - **Until upstreams are the server's**, an upstream is a tenant's, so its server rows are served
-    by that tenant alone (no other tenant's channel takes its builds), and they verify against the
-    keys live for its entry in that tenant.
+  - **Until upstreams are the server's** (phase 5b-6, above), an upstream is a tenant's, so its
+    server rows are served by that tenant alone (no other tenant's channel takes its builds), and
+    they verify against the keys live for its entry in that tenant.
   - **Events**: a server row's changes (`license.remove` by the relay, the expiry pass or a server
     administrator; `license.change`) are told at the server and in the tenant whose sources hold the
     entry, naming it `upstream:<name>` (phase 5b-5; a removed upstream's `upstream-id:<id>`); `license.sync`, the relay's run, stays

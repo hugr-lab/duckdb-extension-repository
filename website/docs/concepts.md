@@ -10,10 +10,10 @@ that explains how to operate it.
 ```mermaid
 flowchart TB
   server[kista server] --> tenant[Tenant]
+  server --> upstreams[Upstreams]
   tenant --> issuers[Issuers]
   tenant --> channels[Channels]
   tenant --> builds[Builds]
-  tenant --> upstreams[Upstreams]
   tenant --> grants[Grants]
   tenant --> groups[Extension groups]
   tenant --> pkeys[Publisher keys]
@@ -28,7 +28,7 @@ flowchart TB
 
 ## Tenants
 
-A **tenant** is a namespace, the unit of isolation: its own channels, issuers, grants, upstreams and
+A **tenant** is a namespace, the unit of isolation: its own channels, issuers, grants and
 publisher keys (every tenant's bodies are kept in the server's one storage domain). A tenant
 publishes as itself: its builds are its own source, `tenant:<tenant>`. A self-hosted
 organisation usually has one tenant; a public service has many. Server administrators create
@@ -121,8 +121,8 @@ Every build that arrives, published or mirrored, lands in the **catalogue** as a
 **source** (an upstream, or a tenant itself), so two sources may bring the same name side by side.
 The catalogue is the server's: a tenant has channels, rules, follows, licences, grants and keys,
 and is a source itself when it publishes; every tenant reads every source's entries, and a channel
-may take another tenant's own source as it takes its own (spec 0053 phase 5b-5; another tenant's
-upstream only once upstreams are the server's). A channel serves each name from one source, and takes that source's
+may take another tenant's own source, or any upstream, as it takes its own (spec 0053 phase 5b-5).
+A channel serves each name from one source, and takes that source's
 versions from the catalogue by a **rule**: automatically, each new version (`auto`), or the versions
 an administrator places (`manual`; a placement by hand is the manual rule); a channel may also
 **follow** a whole source, in either mode. A rule of a name stays, whoever wrote it, and between two
@@ -134,9 +134,9 @@ never arriving again from that source until a server administrator lifts it (spe
 
 ## Upstreams
 
-An **upstream** is a source a tenant adds, bringing builds into the catalogue (spec 0053: it is made
-in no channel, and a channel takes its builds by a rule or a follow; until upstreams are the
-server's, only its tenant's channels do), its name unique among the server's live upstreams: `duckdb-core`
+An **upstream** is a source of the server's, added by a server administrator, bringing builds into
+the catalogue (spec 0053: it is made in no channel, and a channel of any tenant takes its builds by
+a rule or a follow), its name unique on the server: `duckdb-core`
 (`extensions.duckdb.org`), `duckdb-community` (`community-extensions.duckdb.org`), or `repository`
 (any DuckDB repository, such as another kista, with its keys pinned by fingerprint). It has an
 allowlist of names and platforms, and a mode:
@@ -238,5 +238,5 @@ See [Licensing](licensing.md).
 ## Events
 
 kista records what happens as **events**: installs, publications, placements, key, grant and
-upstream changes. A tenant reads its own events with `audit`; download statistics are counted per
+upstream changes (an upstream's are the server's). A tenant reads its own events with `audit`; download statistics are counted per
 tenant. See [Observability](observability.md).

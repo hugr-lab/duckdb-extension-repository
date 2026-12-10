@@ -79,7 +79,8 @@ flowchart LR
 - **Key sources** hold the channel signing keys; a private key in a vault or HSM never leaves it
   (a key file, for development, is read by kista itself).
   Signing happens when a release is made, never per request. See [Signing keys](signing-keys.md).
-- **Upstreams** are the sources a tenant mirrors from. See [Upstreams](upstreams.md).
+- **Upstreams** are the server's sources it mirrors from; any tenant's channel follows one. See
+  [Upstreams](upstreams.md).
 - **Issuers** are the identity providers whose tokens a tenant accepts. See [Access](access.md).
 
 ## Where to go next
