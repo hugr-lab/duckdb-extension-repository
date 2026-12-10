@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Console gaps (K4): the tenant's publisher keys and an upstream with no hold (spec 0053 phase 4d: a
-// channel's is the one delay); a build added to the catalogue, its footer read in the browser; the server's
+// channel's is the one delay; phase 5b-6: an upstream is the server's, in the server area only); a
+// build added to the catalogue, its footer read in the browser; the server's
 // credentials (run.sh configures one); a new channel's first key, active at once; a tenant's
 // navigation in sections and the scope switch. The promotion dialog is distribution.spec.ts's (it
 // needs a channel's active key).
@@ -28,7 +29,12 @@ test("no source's hold; the tenant's sections and the switch", async ({ page }) 
   await nav(page, 'Publisher keys').click()
   await expect(page.getByRole('heading', { name: 'Publisher keys', exact: true })).toBeVisible()
   await expect(page.getByRole('group', { name: 'publisher hold' })).toHaveCount(0)
+  // spec 0053 phase 5b-6 (P28): no Upstreams in a tenant's navigation, the server's
+  await expect(nav(page, 'Upstreams')).toHaveCount(0)
+})
 
+test("a server administrator: an upstream with no hold, credentials, a build added to the catalogue", async ({ page }) => {
+  await signIn(page, '/ui/server/', 'root')
   // a mirror made in no channel, fetching eagerly: no hold on its page
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
@@ -41,16 +47,12 @@ test("no source's hold; the tenant's sections and the switch", async ({ page }) 
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
-})
 
-test("a server administrator: credentials, a build added to the catalogue", async ({ page }) => {
-  await signIn(page, '/ui/server/', 'root')
   await expect(nav(page, 'Reserved names')).toHaveCount(0) // spec 0052
   await nav(page, 'Credentials').click()
   await expect(page.getByRole('heading', { name: 'Upstream credentials' })).toBeVisible()
   const cred = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'k4-cred', exact: true }) })
   await expect(cred.getByText('token_file')).toBeVisible()
-  await expect(cred.getByText('every tenant')).toBeVisible()
   await expect(cred.getByText('https://ext.example/acme/')).toBeVisible()
   await expect(cred.getByText('the file')).toBeVisible()
   await expect(page.getByText('e2e-only')).toHaveCount(0)

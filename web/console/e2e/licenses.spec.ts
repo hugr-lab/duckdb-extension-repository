@@ -28,7 +28,8 @@ async function pickInto(page: Page, entry: string) {
 test('a licence: imported from a file into an entry, its claims read, made public, removed', async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Licences').click()
-  await expect(page.getByText('No upstream relays licences.')).toBeVisible()
+  // spec 0053 phase 5b-6: an upstream's licence relay is on its page, the server's
+  await expect(page.getByRole('heading', { name: 'Relay from upstreams' })).toHaveCount(0)
   const inEntry = (entry: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: entry, exact: true }) })
   await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(0)
   // spec 0035: the key, live for the tenant's own entry, by its two builds released in a channel
@@ -99,8 +100,8 @@ test('a licence: imported from a file into an entry, its claims read, made publi
   await expect(page.getByRole('row', { name: /^vault pro/ })).toHaveCount(0)
 })
 
-test('a repository upstream added and removed; the Usage tab', async ({ page }) => {
-  await signIn(page, '/ui/t/acme/', 'tom')
+test("a repository upstream added and removed: the server's", async ({ page }) => {
+  await signIn(page, '/ui/server/', 'root')
   await nav(page, 'Upstreams').click()
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByRole('group', { name: 'source' }).getByRole('button', { name: 'Another repository' }).click()
@@ -115,7 +116,10 @@ test('a repository upstream added and removed; the Usage tab', async ({ page }) 
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
   await confirm(page, 'Remove')
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
+})
 
+test('the Usage tab', async ({ page }) => {
+  await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Statistics').click()
   await page.getByRole('group', { name: 'statistics' }).getByRole('button', { name: 'Usage' }).click()
   await expect(page.getByText('No usage reported in this range.')).toBeVisible()

@@ -211,10 +211,10 @@ function api(r: HomeReads, deleted = 204) {
       return new Response(null, { status: 204 })
     }
     // spec 0053 phase 5b-5: the sources the tenant reads, its own marked (the home reads the catalogue
-    // by its own and those its channels rule or follow)
+    // by its own and those its channels rule or follow); phase 5b-6: an upstream is the server's
     if (c.path === '/catalogue/sources') {
       return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
-        { source: 'upstream:ci', kind: 'upstream', name: 'ci', own: true }, { source: 'upstream:community', kind: 'upstream', name: 'community', own: true }] })
+        { source: 'upstream:ci', kind: 'upstream', name: 'ci' }, { source: 'upstream:community', kind: 'upstream', name: 'community' }] })
     }
     if (c.path === '/catalogue') return json({ entries: r.entries })
     if (c.path === '/licenses') return json({ licenses: [] })

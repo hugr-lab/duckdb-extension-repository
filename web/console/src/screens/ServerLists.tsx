@@ -14,7 +14,6 @@ export interface FileCredential {
   name: string
   origin: 'file'
   kind: string
-  tenants: string[]
   prefixes: string[]
   allow_public: boolean
 }
@@ -31,7 +30,8 @@ export interface CredentialRow {
   audience?: string
   prefix: string
   allow_public: boolean
-  used_by: { tenant: string; upstream: string }[]
+  /** the upstreams that name it (spec 0053 phase 5b-6: the server's) */
+  used_by: { upstream: string }[]
   created_at: string
   changed_at: string
   etag: string
@@ -62,18 +62,15 @@ export function Credentials({ client }: { client: Client }) {
             ['Name', (c) => <Mono>{c.name}</Mono>],
             ['Defined in', (c) => <Badge>{c.origin === 'row' ? 'a row' : 'the file'}</Badge>],
             ['Kind', (c) => <Badge>{c.kind}</Badge>],
-            ['Tenants', (c) => (c.origin === 'row' ? <span className="text-ink-muted">named by a server administrator</span>
-              : c.tenants.includes('*') ? <span className="text-ink-muted">every tenant</span> : c.tenants.join(', '))],
             ['Prefixes', (c) => <span className="flex flex-col">{(c.origin === 'row' ? [c.prefix] : c.prefixes).map((p) => <Mono key={p}>{p}</Mono>)}</span>],
             ['Public releases', (c) => (c.allow_public ? 'allowed' : 'no')],
             ['Used by', (c) => (c.origin !== 'row' ? <span className="text-ink-muted">-</span> : c.used_by.length === 0 ? <span className="text-ink-muted">none</span>
-              : <span className="flex flex-col">{c.used_by.map((u) => <Mono key={`${u.tenant}/${u.upstream}`}>{`${u.tenant}/${u.upstream}`}</Mono>)}</span>)],
+              : <span className="flex flex-col">{c.used_by.map((u) => <Mono key={u.upstream}>{u.upstream}</Mono>)}</span>)],
           ]}
         />
       )}
-      <Note>A credential is sent only to its prefixes; a repository upstream names it. A file entry is used by the tenants it lists and its secret
-        stays in the server's configuration; a row is named only on a server administrator's request, and its assertion is signed by the
-        server's client key.</Note>
+      <Note>A credential is sent only to its prefixes; a repository upstream, the server's, names it. A file entry's secret stays in the
+        server's configuration; a row's assertion is signed by the server's client key.</Note>
       <ServerClientKey client={client} />
     </>
   )
@@ -167,7 +164,7 @@ export function ServerLicenses({ client }: { client: Client }) {
           rowKey={(l) => `${l.package_type ?? ''}|${l.name}|${l.entry}`}
           columns={[
             ['Extension', (l) => <><Mono>{l.name}</Mono>{l.package_type && <div className="text-[13px] text-ink-muted">{l.package_type}</div>}</>],
-            ['Entry', (l) => <><Mono>{l.entry}</Mono>{l.upstream && <div className="text-[13px] text-ink-muted">upstream {l.upstream}{l.upstream_tenant ? ` of ${l.upstream_tenant}` : ''}</div>}</>],
+            ['Entry', (l) => <><Mono>{l.entry}</Mono>{l.upstream && <div className="text-[13px] text-ink-muted">upstream {l.upstream}</div>}</>],
             ['Plan', (l) => l.plan],
             ['Holder', (l) => l.holder || <Mono>{l.holder_id}</Mono>],
             ['Visibility', (l) => <Badge>{l.visibility}</Badge>],

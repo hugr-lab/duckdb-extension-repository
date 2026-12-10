@@ -12,7 +12,7 @@ export interface BundleUpload {
   chunks: number
   received?: number[]
   state: 'uploading' | 'queued' | 'importing' | 'imported' | 'failed' | 'aborted' | 'expired'
-  options: { dry_run?: boolean; upstreams?: string[]; any_tenant?: boolean }
+  options: { dry_run?: boolean; upstreams?: string[] }
   import_id?: string
   input_sha256?: string
   attempts: number
@@ -122,8 +122,9 @@ export interface Resume {
   modified: number
 }
 
-/** The storage key of a tenant's upload, per API base: two kista servers in one shell keep theirs apart. */
-export const resumeKey = (base: string, tenant: string) => `kista.bundle-upload.${base}.${tenant}`
+/** The storage key of an upload, per API base: two kista servers in one shell keep theirs apart (spec
+ * 0053 phase 5b-6: an upload is the server's, no tenant's). */
+export const resumeKey = (base: string) => `kista.bundle-upload.${base}`
 
 /** The upload this browser kept for a key, if any. */
 export function loadResume(key: string): Resume | null {
@@ -152,7 +153,7 @@ export const sameFile = (r: Resume, f: File) => r.name === f.name && r.size === 
 
 export interface UploadRun {
   client: Client
-  /** The tenant's API path, "/tenants/acme". */
+  /** The API path the uploads are under: "" (the server's, spec 0053 phase 5b-6: /bundle-uploads). */
   api: string
   file: File
   sha256: string

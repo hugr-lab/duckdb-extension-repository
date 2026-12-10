@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { ApiError } from '../lib/http'
-import { anotherTenant, base64Of, codePoints, EntryLinks, EntrySummary, foreignUpstream, iconBlob, linkOf, linkProblem, type MetaAnswer, MetaDialog, type MetaLimits, mayEditMeta, metaBody } from './Catalogue'
+import { anotherTenant, base64Of, codePoints, EntryLinks, EntrySummary, iconBlob, linkOf, linkProblem, type MetaAnswer, MetaDialog, type MetaLimits, mayEditMeta, metaBody } from './Catalogue'
 
 // Spec 0036: an entry's icon and summary in the console. Spec 0050: its links and licence text, and
 // the bounds read from the API.
@@ -90,27 +90,22 @@ describe('entry metadata', () => {
     expect(atob(base64Of(big)).length).toBe(200_000)
   })
   it("never offers to edit a removed source's entry, nor to a caller who is no tenant administrator", () => {
-    const own = ['tenant:acme', 'upstream:core']
+    // spec 0053 phase 5b-6: the tenant's own source is its one own; an upstream is the server's
+    const own = ['tenant:acme']
     expect(mayEditMeta({ source: 'tenant:acme' }, true, own)).toBe(true)
     expect(mayEditMeta({ source: 'tenant:acme' }, false, own)).toBe(false)
     expect(mayEditMeta({ source: 'upstream:(removed)' }, true, own)).toBe(false)
-    expect(mayEditMeta({ source: 'upstream:core' }, true, own)).toBe(true)
-    // spec 0053 phase 5b-5: another tenant's own source and its upstream are read, not written (the
-    // owner's, 2026-12-10: an upstream not among the tenant's own is another tenant's)
+    // another tenant's own source and any upstream are read, not written here
+    expect(mayEditMeta({ source: 'upstream:core' }, true, own)).toBe(false)
     expect(mayEditMeta({ source: 'tenant:beta' }, true, own)).toBe(false)
-    expect(mayEditMeta({ source: 'upstream:theirs' }, true, own)).toBe(false)
     expect(mayEditMeta(undefined, true, own)).toBe(false)
   })
-  it("takes another tenant's own source, not its upstream, until upstreams are the server's", () => {
-    const own = ['tenant:acme', 'upstream:core']
+  it("tells the tenant's own source from another's and the server's upstreams (what it edits and purges)", () => {
+    const own = ['tenant:acme']
     expect(anotherTenant('tenant:beta', own)).toBe(true)
-    expect(anotherTenant('upstream:theirs', own)).toBe(true)
-    expect(anotherTenant('upstream:core', own)).toBe(false)
+    expect(anotherTenant('upstream:core', own)).toBe(true)
+    expect(anotherTenant('tenant:acme', own)).toBe(false)
     expect(anotherTenant('upstream:(removed)', own)).toBe(false)
-    expect(foreignUpstream('tenant:beta', own)).toBe(false)
-    expect(foreignUpstream('upstream:theirs', own)).toBe(true)
-    expect(foreignUpstream('upstream:core', own)).toBe(false)
-    expect(foreignUpstream('upstream:(removed)', own)).toBe(false)
   })
   it('counts a summary as the server does: code points after NFC', () => {
     expect(codePoints('Cafe' + String.fromCharCode(0x301))).toBe(4)

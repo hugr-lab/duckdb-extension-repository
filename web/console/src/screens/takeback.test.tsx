@@ -49,7 +49,7 @@ function api() {
     calls.push(c)
     if (c.method !== 'GET') return json({})
     if (c.path === '/catalogue/sources') {
-      return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }, { source: 'upstream:ci', kind: 'upstream', name: 'ci', own: true }] })
+      return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }, { source: 'upstream:ci', kind: 'upstream', name: 'ci' }] })
     }
     if (c.path === '/catalogue') {
       return json({ entries: [

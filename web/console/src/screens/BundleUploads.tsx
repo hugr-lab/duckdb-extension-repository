@@ -1,17 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, Table, when } from '../components/ui'
+import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, useTenant } from '../lib/context'
-import { ApiError, seg } from '../lib/http'
+import { useLoad } from '../lib/context'
+import { ApiError, type Client, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
 import { sizeText } from '../lib/size'
 import {
   type BundleImport, type BundleUpload, completedStates, finalStates, loadResume, normalSHA, type Resume, resumeKey, sameFile, saveResume, uploadBundle,
 } from '../lib/upload'
 
-// Uploading a bundle (spec 0014 phase 2), on a tenant's Upstreams page in the server
-// administrator's scope: a file sent in chunks, the import a serving replica makes of it, and the
-// tenant's recent uploads.
+// Uploading a bundle (spec 0014 phase 2), in the server area (spec 0053 phase 5b-6, P28: an upload
+// and its import are the server's, filling its bundle-mode upstreams): a file sent in chunks, the
+// import a serving replica makes of it, and the recent uploads.
 
 /** An upload's state in words, with why it failed or was aborted. */
 export function uploadStatus(u: Pick<BundleUpload, 'state' | 'error' | 'attempts'>): string {
@@ -48,10 +48,9 @@ export function importLines(i?: Pick<BundleImport, 'counts'>): string[] {
 /** Why an import stopped, if it did. */
 export const importProblem = (i?: Pick<BundleImport, 'counts'>) => i?.counts?.problem || ''
 
-export function BundleUploads() {
-  const { client, api, tenant } = useTenant()
-  const base = `${api}/bundle-uploads`
-  const key = resumeKey(client.base, tenant)
+export function BundleUploads({ client }: { client: Client }) {
+  const base = '/bundle-uploads'
+  const key = resumeKey(client.base)
   const [file, setFile] = useState<File | null>(null)
   const [sha, setSha] = useState('')
   const [upstreams, setUpstreams] = useState('')
@@ -120,7 +119,7 @@ export function BundleUploads() {
     if (!current || !finalStates.has(current.state)) return
     list.reload()
     if (!current.import_id) return
-    client.get<BundleImport>(`${api}/bundle-imports/${seg(current.import_id)}`).then((r) => setImp(r.data), (e) => setFollowErr(e))
+    client.get<BundleImport>(`/bundle-imports/${seg(current.import_id)}`).then((r) => setImp(r.data), (e) => setFollowErr(e))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.id, current?.state, current?.import_id])
 
@@ -143,7 +142,7 @@ export function BundleUploads() {
     await act(async () => {
       try {
         const u = await uploadBundle({
-          client, api, file: f, sha256: shaOk, options: { upstreams: entryNames(upstreams), dry_run: dry },
+          client, api: '', file: f, sha256: shaOk, options: { upstreams: entryNames(upstreams), dry_run: dry },
           resumeId: resuming ? resume!.id : undefined, signal: ctl.signal,
           onCreated: (u) => {
             const r = { id: u.id, name: f.name, size: f.size, modified: f.lastModified }
@@ -194,11 +193,15 @@ export function BundleUploads() {
   const progressText = progress ? `${pct}% · ${sizeText(progress[0])} of ${sizeText(progress[1])}` : ''
   const replacing = resume !== null && kept !== null && file !== null && !sameFile(resume, file)
   return (
+    <>
+    <PageTitle title="Bundle uploads">
+      <span className="pb-1 text-ink-muted">Bundles for the server's bundle-mode upstreams, imported as <Mono>kista admin bundle import</Mono> does.</span>
+    </PageTitle>
     <Card title="Upload a bundle">
       <div className="flex flex-col gap-4">
         <Note>
-          A bundle exported for this tenant, sent in chunks and imported by the server as <Mono>kista admin bundle import</Mono> does, with the
-          bundle keys pinned for the tenant. An upload broken off resumes in this browser: pick the same file again.
+          A bundle answering this server's plan, sent in chunks and imported into its bundle-mode upstreams as <Mono>kista admin bundle import</Mono> does,
+          with the server's pinned bundle keys. An upload broken off resumes in this browser: pick the same file again.
         </Note>
         {resume && kept && !busy && (
           <div className="flex flex-wrap items-center gap-3 rounded border border-line px-3 py-2 text-[13px]">
@@ -211,7 +214,7 @@ export function BundleUploads() {
         )}
         <form className="flex flex-col gap-4" onSubmit={start}>
           <div className="grid grid-cols-2 gap-4">
-            <Field label="Bundle file" hint={replacing ? 'another file: the earlier upload stays until aborted or expired, and counts against the tenant’s uploads' : undefined}>
+            <Field label="Bundle file" hint={replacing ? 'another file: the earlier upload stays until aborted or expired, and counts against the server’s uploads' : undefined}>
               <input className="field" type="file" required disabled={busy} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setFailure(null); setStopped(false) }} />
             </Field>
             <Field label="SHA-256" hint={resuming ? 'the upload’s own, given when it started' : shaOk === null ? 'not a SHA-256: the 64 hex digits the export printed' : 'optional: the one the export printed; a bundle that differs is not imported'}>
@@ -271,5 +274,6 @@ export function BundleUploads() {
         <p>It is not imported (again); what an interrupted import of it already landed stays in the catalogue. Its chunks are deleted by the collector.</p>
       </Confirm>
     </Card>
+    </>
   )
 }

@@ -44,7 +44,7 @@ function fakeServer(o: { chunkSize: number; existing?: BundleUpload; fail?: Reco
 
 const file = (n: number) => new File([new Uint8Array(n).map((_, i) => i % 251)], 'acme.kbundle', { lastModified: 7 })
 const noSleep = async () => {}
-const key = resumeKey('/api/v1', 'acme')
+const key = resumeKey('/api/v1')
 
 afterEach(() => localStorage.clear())
 
@@ -66,20 +66,20 @@ describe('bundle uploads', () => {
   it('sends every chunk with its digest, retries what is transient, then completes', async () => {
     const s = fakeServer({ chunkSize: 1000, fail: { 1: [429, 503, -1] } })
     const progress: number[] = []
-    const u = await uploadBundle({ client: s.client, api: '/tenants/acme', file: file(2500), sha256: 'ab'.repeat(32),
+    const u = await uploadBundle({ client: s.client, api: '', file: file(2500), sha256: 'ab'.repeat(32),
       options: { upstreams: ['core'], dry_run: false }, sleep: noSleep, onProgress: (sent) => progress.push(sent) })
     expect(u.state).toBe('queued')
     const puts = s.calls.filter((c) => c.method === 'PUT')
     expect(puts.filter((c) => c.path.endsWith('/chunks/1'))).toHaveLength(4)
     expect(puts.map((c) => c.size).sort()).toEqual([1000, 1000, 1000, 1000, 1000, 500].sort())
     expect(puts.every((c) => c.digest?.startsWith('sha-256=:'))).toBe(true)
-    expect(s.calls.at(-1)).toEqual({ method: 'POST', path: '/tenants/acme/bundle-uploads/u-new/complete' })
+    expect(s.calls.at(-1)).toEqual({ method: 'POST', path: '/bundle-uploads/u-new/complete' })
     expect(progress.at(-1)).toBe(2500)
   })
 
   it('stops at a refusal, never completing', async () => {
     const s = fakeServer({ chunkSize: 1000, fail: { 0: [409] } })
-    await expect(uploadBundle({ client: s.client, api: '/tenants/acme', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
+    await expect(uploadBundle({ client: s.client, api: '', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
       sleep: noSleep, parallel: 1 })).rejects.toMatchObject({ status: 409 })
     expect(s.calls.some((c) => c.path.endsWith('/complete'))).toBe(false)
     expect(transient(new ApiError(400, ''))).toBe(false)
@@ -91,23 +91,22 @@ describe('bundle uploads', () => {
       attempts: 0, created_by: 'x', created_at: '', updated_at: '' }
     const s = fakeServer({ chunkSize: 1000, existing })
     const progress: number[] = []
-    await uploadBundle({ client: s.client, api: '/tenants/acme', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
+    await uploadBundle({ client: s.client, api: '', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
       resumeId: 'u-old', sleep: noSleep, onProgress: (sent) => progress.push(sent) })
-    expect(s.calls.filter((c) => c.method === 'PUT').map((c) => c.path)).toEqual(['/tenants/acme/bundle-uploads/u-old/chunks/1'])
+    expect(s.calls.filter((c) => c.method === 'PUT').map((c) => c.path)).toEqual(['/bundle-uploads/u-old/chunks/1'])
     expect(progress[0]).toBe(1500)
     const t = fakeServer({ chunkSize: 1000, existing })
-    await uploadBundle({ client: t.client, api: '/tenants/acme', file: file(3000), sha256: '', options: { upstreams: [], dry_run: false },
+    await uploadBundle({ client: t.client, api: '', file: file(3000), sha256: '', options: { upstreams: [], dry_run: false },
       resumeId: 'u-old', sleep: noSleep })
     expect(t.calls.filter((c) => c.method === 'PUT')).toHaveLength(3)
-    expect(t.calls.at(-1)?.path).toBe('/tenants/acme/bundle-uploads/u-new/complete')
+    expect(t.calls.at(-1)?.path).toBe('/bundle-uploads/u-new/complete')
   })
 
-  it('keeps an upload to resume per tenant, for the same file only', () => {
+  it('keeps an upload to resume per server, for the same file only', () => {
     const f = file(10)
     saveResume(key, { id: 'u1', name: f.name, size: f.size, modified: f.lastModified })
     expect(loadResume(key)?.id).toBe('u1')
-    expect(loadResume(resumeKey('/api/v1', 'other'))).toBeNull()
-    expect(loadResume(resumeKey('https://other.example/api/v1', 'acme'))).toBeNull()
+    expect(loadResume(resumeKey('https://other.example/api/v1'))).toBeNull()
     expect(sameFile(loadResume(key)!, f)).toBe(true)
     expect(sameFile(loadResume(key)!, file(11))).toBe(false)
     localStorage.setItem(key, JSON.stringify({ id: '..', name: 'x', size: 1, modified: 1 }))
@@ -142,7 +141,7 @@ describe('bundle uploads', () => {
       const existing: BundleUpload = { id: 'u-old', size: 2500, chunk_size: 1000, chunks: 3, state, options: {}, attempts: 1, created_by: 'x',
         created_at: '', updated_at: '' }
       const s = fakeServer({ chunkSize: 1000, existing })
-      const u = await uploadBundle({ client: s.client, api: '/tenants/acme', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
+      const u = await uploadBundle({ client: s.client, api: '', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
         resumeId: 'u-old', sleep: noSleep })
       expect(u.id).toBe('u-old')
       expect(s.calls.map((c) => c.method)).toEqual(['GET'])
@@ -152,7 +151,7 @@ describe('bundle uploads', () => {
   it('refuses a server answer that does not match the file', async () => {
     for (const answer of [{ chunk_size: 0 }, { chunk_size: -1000 }, { chunks: 1e12 }, { size: 1 }, { id: '..' }, { received: [7] }]) {
       const s = fakeServer({ chunkSize: 1000, answer })
-      await expect(uploadBundle({ client: s.client, api: '/tenants/acme', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
+      await expect(uploadBundle({ client: s.client, api: '', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
         sleep: noSleep })).rejects.toThrow(/does not match the file/)
       expect(s.calls.some((c) => c.method === 'PUT')).toBe(false)
     }
@@ -162,19 +161,19 @@ describe('bundle uploads', () => {
   it('waits for a busy server as long as it says, beyond the tries for failures', async () => {
     const waits: number[] = []
     const s = fakeServer({ chunkSize: 1000, fail: { 0: Array.from({ length: 8 }, () => new ApiError(429, 'busy', 3)) } })
-    await uploadBundle({ client: s.client, api: '/tenants/acme', file: file(1000), sha256: '', options: { upstreams: [], dry_run: false },
+    await uploadBundle({ client: s.client, api: '', file: file(1000), sha256: '', options: { upstreams: [], dry_run: false },
       tries: 2, sleep: async (ms) => { waits.push(ms) } })
     expect(waits).toHaveLength(8)
     expect(waits.every((w) => w >= 3000 && w < 3500)).toBe(true)
     const t = fakeServer({ chunkSize: 1000, fail: { 0: [503, 503, 503] } })
-    await expect(uploadBundle({ client: t.client, api: '/tenants/acme', file: file(1000), sha256: '', options: { upstreams: [], dry_run: false },
+    await expect(uploadBundle({ client: t.client, api: '', file: file(1000), sha256: '', options: { upstreams: [], dry_run: false },
       tries: 2, sleep: noSleep })).rejects.toMatchObject({ status: 503 })
   })
 
   it('stops at once, a chunk in flight too; never completes', async () => {
     const s = fakeServer({ chunkSize: 1000, hang: 1 })
     const ctl = new AbortController()
-    const run = uploadBundle({ client: s.client, api: '/tenants/acme', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
+    const run = uploadBundle({ client: s.client, api: '', file: file(2500), sha256: '', options: { upstreams: [], dry_run: false },
       signal: ctl.signal, sleep: noSleep, parallel: 3 })
     await new Promise((r) => setTimeout(r, 20))
     ctl.abort(new Error('stopped'))

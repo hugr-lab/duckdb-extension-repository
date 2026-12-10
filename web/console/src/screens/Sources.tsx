@@ -10,7 +10,7 @@ import { passthroughUpstreams, upstreamCandidates } from './Channels'
 import { HoldForm } from './Holds'
 
 // A channel's rules (specs 0031, 0033): the channel serves each extension name from one source (any
-// tenant's own source, tenant:<name>, or one of the tenant's upstreams until upstreams are the
+// tenant's own source, tenant:<name>, or any upstream, upstream:<name>: spec 0053 phase 5b-6, the
 // server's), and takes that source's versions from the catalogue (spec 0053 phase 5b-5: every
 // source's) by the rule's mode: auto, each new version once the channel's hold (its delay) has
 // passed; manual, the versions placed by hand (a placement by hand writes it); follow, a rule a
@@ -89,13 +89,13 @@ export function followBody(mode: string) {
 /** The sources a tenant administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
  * channel, a channel follows it; phase 5b-5: the live sources it reads, GET …/catalogue/sources): the
  * tenants listed, as tenant:<name> (its own: its keys' publications and its administrators' builds;
- * another's own), and its own upstreams, as upstream:<name> (until upstreams are the server's, 5b-6,
- * another tenant's is refused); a passthrough channel's, its own upstreams it may follow. A source not
- * listed (another tenant's with no build yet) is followed by typing its name. */
+ * another's own), and every live upstream, as upstream:<name> (phase 5b-6: the server's); a
+ * passthrough channel's, the upstreams it may follow. A source not listed (another tenant's with no
+ * build yet) is followed by typing its name. */
 export async function followChoices(client: Client, api: string, passthrough: boolean): Promise<string[]> {
   const srcs = await catalogueSources(client, api)
   if (passthrough) return passthroughUpstreams(upstreamCandidates(srcs)).map((n) => `upstream:${n}`)
-  return srcs.filter((s) => !s.removed && (s.kind === 'tenant' || s.own)).map((s) => s.source).sort()
+  return srcs.filter((s) => !s.removed).map((s) => s.source).sort()
 }
 
 /** A hold as the API answers it (a Go duration) in words: "24h0m0s" is 24h, "0s" none. */
@@ -150,8 +150,8 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   return (
     <>
       <Note>
-        The channel serves each extension from one source: the tenant's own (<Mono>{own}</Mono>), another tenant's own, or one of the tenant's
-        upstreams (another tenant's once upstreams are the server's). Its rule takes that source's versions
+        The channel serves each extension from one source: the tenant's own (<Mono>{own}</Mono>), another tenant's own, or an upstream (the
+        server's). Its rule takes that source's versions
         from the catalogue: <b>auto</b> each new version once the channel's hold (its delay) has passed, <b>manual</b> the versions placed by hand
         (and their later builds; a placement by hand writes it), <b>follow</b> as its follow's mode while the channel follows the source.
         Other sources' releases stay stored and unserved; switching serves the new source's at once.
@@ -221,7 +221,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
         onClose={() => setChanging(null)}>
         <p>Only the chosen source's releases of <Mono>{changing?.name}</Mono> are served in <Mono>{channel}</Mono>. A source without
           releases here yet is named as <Mono>{own}</Mono> for the tenant's own, <Mono>tenant:&lt;name&gt;</Mono> for another tenant's own,
-          or <Mono>upstream:&lt;name&gt;</Mono> for one of the tenant's upstreams.</p>
+          or <Mono>upstream:&lt;name&gt;</Mono> for an upstream, the server's.</p>
         <Field label="Source">
           <input className="field font-mono" list="source-choices" value={to} onChange={(e) => setTo(e.target.value.trim())} data-autofocus
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); doChange() } }} />
@@ -318,8 +318,9 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
       <div className="flex flex-col gap-4">
         {fixed ? (
           <Note>A passthrough channel has at most one follow, of its DuckDB core upstream: everything the upstream brings, byte-identical,
-            never changed here. Removing the upstream ends it, and the channel serves nothing until it follows a public DuckDB core upstream
-            again (an eager mirror or a bundle-mode one).</Note>
+            never changed here. The upstream is the server's: while a server administrator's change leaves it private or lazy the channel
+            serves nothing, and serves again once it fits; removing it ends the follow, and the channel serves nothing until it follows a
+            public DuckDB core upstream again (an eager mirror or a bundle-mode one).</Note>
         ) : (
           <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
             (fitting its DuckDB versions or C API, not taken back or blocked): <b>auto</b> places each new version once the

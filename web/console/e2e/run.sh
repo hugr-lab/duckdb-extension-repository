@@ -9,7 +9,7 @@ root="$(cd "$console/../.." && pwd)"
 kc_port="${E2E_KC_PORT:-18790}"
 kista_port="${E2E_KISTA_PORT:-18743}"
 host_port="${E2E_HOST_PORT:-18444}"
-# another repository a tenant adds as an upstream (spec 0012 phase 1d): its .well-known only
+# another repository the server adds as an upstream (spec 0012 phase 1d; spec 0053 phase 5b-6: an upstream is the server's): its .well-known only
 repo_port="${E2E_REPO_PORT:-18791}"
 # the micro-frontend's test platform (mfe-host), on another origin than kista
 host="http://127.0.0.1:$host_port"
@@ -155,7 +155,7 @@ bundles: { chunk_size: 1MiB }  # spec 0014: an upload of a few MiB in several ch
 upstreams:
   client_key: file:client.pem  # spec 0053 phase 5b-4: its public key on the server's Credentials page
   credentials:
-    - { name: k4-cred, tenants: ["*"], prefixes: ["https://ext.example/acme/"], kind: token_file, token_file: $work/upstream.token }
+    - { name: k4-cred, prefixes: ["https://ext.example/acme/"], kind: token_file, token_file: $work/upstream.token }
 ui:
   environment: e2e
   allowed_origins: [ $host ]

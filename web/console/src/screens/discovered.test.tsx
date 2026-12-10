@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
-import { Discovered, type Upstream } from './Upstreams'
+import { Discovered, type Upstream, UpstreamsAreaProvider } from './Upstreams'
 
 // Spec 0039 PR 2: a mirror with "*" shows the names it took from its kista source.
 
@@ -15,18 +14,19 @@ afterEach(() => {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
 const upstream = (over: Partial<Upstream>): Upstream => ({
-  name: 'enterest', kind: 'repository', channel: 'prod', mode: 'mirror', visibility: 'private', state: 'active', run: 'idle', keys: [],
+  name: 'enterest', kind: 'repository', mode: 'mirror', visibility: 'private', state: 'active', run: 'idle', keys: [],
   platforms: ['linux_amd64'], extensions: [{ name: '*', versions: [] }], created_at: '', created_by: '',
   etag: '"v1"', discovered: 2, ...over,
 } as Upstream)
 
+// spec 0053 phase 5b-6: an upstream is the server's, its page in the server area
 function show(u: Upstream) {
-  const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+  const client = new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
   render(
     <MemoryRouter>
-      <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false), api: '/tenants/acme', base: '/t/acme' }}>
-        <Discovered u={u} path="/tenants/acme/upstreams/enterest" />
-      </TenantContext.Provider>
+      <UpstreamsAreaProvider value={{ client, base: '/server' }}>
+        <Discovered u={u} path="/upstreams/enterest" />
+      </UpstreamsAreaProvider>
     </MemoryRouter>)
 }
 

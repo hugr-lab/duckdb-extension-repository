@@ -31,7 +31,7 @@ export async function allDecisions(client: Client, api: string): Promise<Decisio
 }
 
 /** The sources the home reads the catalogue of (spec 0053 phase 5b-5, the coordinator's review; until
- * 5c): the tenant's own (its source and its upstreams), and those its signed channels rule or follow,
+ * 5c): the tenant's own source, and those its signed channels rule or follow,
  * not every source the server has. A removed source a rule still names is read by none of its forms. */
 export function homeSources(own: string[], channels: Pick<ChannelReads, 'sources' | 'follows'>[]): string[] {
   const out = new Set(own)

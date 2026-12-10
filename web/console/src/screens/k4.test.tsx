@@ -475,19 +475,20 @@ describe('credentials', () => {
   it("lists the file's entries and the rows, without their settings", async () => {
     api((c) => (c.path.endsWith('/client-key') ? problem(404, 'no client key') : json({ credentials: [
       { origin: 'row', name: 'enterest', kind: 'client_credentials', token_url: 'https://idp.example/oauth2/token', client_id: 'client-1',
-        prefix: 'https://enterest.example/acme', allow_public: false, used_by: [{ tenant: 'acme', upstream: 'paid' }],
+        prefix: 'https://enterest.example/acme', allow_public: false, used_by: [{ upstream: 'paid' }],
         created_at: '2026-12-09T10:00:00Z', changed_at: '2026-12-09T10:00:00Z', etag: '"v1"' },
-      { origin: 'file', name: 'gh', kind: 'token_file', tenants: ['*'], prefixes: ['https://ext.example/acme/prod'], allow_public: false },
+      { origin: 'file', name: 'gh', kind: 'token_file', prefixes: ['https://ext.example/acme/prod'], allow_public: false },
     ] })))
     render(<Credentials client={server()} />)
     const row = (await screen.findByText('enterest')).closest('tr')!
     expect(within(row).getByText('a row')).toBeTruthy()
     expect(within(row).getByText('https://enterest.example/acme')).toBeTruthy()
-    expect(within(row).getByText('acme/paid')).toBeTruthy()
-    expect(within(row).getByText('named by a server administrator')).toBeTruthy()
+    // spec 0053 phase 5b-6: the upstreams that name it are the server's, by name
+    expect(within(row).getByText('paid')).toBeTruthy()
     const file = screen.getByText('gh').closest('tr')!
     expect(within(file).getByText('the file')).toBeTruthy()
-    expect(within(file).getByText('every tenant')).toBeTruthy()
+    expect(within(file).getByText('https://ext.example/acme/prod')).toBeTruthy()
+    expect(screen.queryByText('every tenant')).toBeNull()
     // the token endpoint and the client id are a row's settings: not listed
     expect(screen.queryByText(/idp\.example/)).toBeNull()
     expect(screen.queryByText('client-1')).toBeNull()

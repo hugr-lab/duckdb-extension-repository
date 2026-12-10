@@ -16,12 +16,17 @@ async function signIn(page: Page, path: string, user: string) {
 
 // Each test stands alone: none reads what another made (the server's test makes its own channel).
 
+/** The server's Upstreams page (spec 0053 phase 5b-6: an upstream is the server's). */
+async function upstreams(page: Page) {
+  await signIn(page, '/ui/server/', 'root')
+  await nav(page, 'Upstreams').click()
+}
+
 const nav = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true })
 const confirm = (page: Page, name: string) => page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
 
 test('an upstream: added, an allowlist entry, a dry run requested, removed', async ({ page }) => {
-  await signIn(page, '/ui/t/acme/', 'tom')
-  await nav(page, 'Upstreams').click()
+  await upstreams(page)
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('core')
   await page.getByLabel('Extensions').fill('json')
@@ -50,8 +55,7 @@ test('an upstream: added, an allowlist entry, a dry run requested, removed', asy
 })
 
 test('a lazy mirror (spec 0032): an eager entry, the cells not asked for, made eager and lazy again', async ({ page }) => {
-  await signIn(page, '/ui/t/acme/', 'tom')
-  await nav(page, 'Upstreams').click()
+  await upstreams(page)
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('lazycore')
   await page.getByLabel('Fetch', { exact: true }).selectOption('lazy')
@@ -88,8 +92,7 @@ test('a lazy mirror (spec 0032): an eager entry, the cells not asked for, made e
 })
 
 test("no revocations (spec 0053 phase 5b-1): a remote's are never read or applied; a cell refused as taken back is listed", async ({ page }) => {
-  await signIn(page, '/ui/t/acme/', 'tom')
-  await nav(page, 'Upstreams').click()
+  await upstreams(page)
   await page.getByRole('button', { name: 'New upstream' }).click()
   await page.getByLabel('Name', { exact: true }).fill('air')
   await page.getByLabel('Mode').selectOption('bundle')
