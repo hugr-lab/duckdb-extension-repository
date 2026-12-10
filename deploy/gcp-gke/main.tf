@@ -470,6 +470,8 @@ locals {
       # the load balancer appends its own address to X-Forwarded-For: without its /32 every client
       # would appear as the load balancer
       trusted_proxies = concat(local.gfe, ["${google_compute_global_address.ip.address}/32"])
+      # spec 0051: false is a single-tenant server, its one tenant main
+      multi_tenant = var.multi_tenant
     }
     signers = {
       sources = [{

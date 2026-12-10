@@ -51,6 +51,21 @@ run "own_vpc" {
     condition     = aws_db_instance.db.iam_database_authentication_enabled && !aws_db_instance.db.publicly_accessible
     error_message = "the database: IAM authentication, private"
   }
+  assert {
+    condition     = yamldecode(local.config).serve.multi_tenant == false
+    error_message = "a single-tenant server by default (spec 0051)"
+  }
+}
+
+run "multi_tenant" {
+  command = plan
+  variables {
+    multi_tenant = true
+  }
+  assert {
+    condition     = yamldecode(local.config).serve.multi_tenant == true
+    error_message = "serve.multi_tenant (spec 0051)"
+  }
 }
 
 run "endpoints_in_a_given_vpc" {

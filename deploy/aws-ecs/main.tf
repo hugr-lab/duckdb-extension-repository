@@ -457,6 +457,8 @@ locals {
         { addr = ":8443", scheme = "https", behind_proxy = true },
         { addr = ":8081", scheme = "health" },
       ]
+      # spec 0051: false is a single-tenant server, its one tenant main
+      multi_tenant = var.multi_tenant
     }
     signers = {
       sources = [{

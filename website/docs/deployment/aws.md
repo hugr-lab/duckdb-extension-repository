@@ -63,6 +63,10 @@ terraform output url
 - **`server_issuers`** and **`server_admins`** are `auth.server_issuers` and `auth.server_admins`
   ([Configuration](../configuration.md#auth)), as YAML in a string: the identity provider whose
   people administer kista. A server issuer needs `required_claims`.
+- **`multi_tenant`** is `serve.multi_tenant`: the trial's is `true`, a server of several tenants
+  (`acme` below), each channel at `https://<domain>/<tenant>/<channel>`; `false` (the default) is a
+  single-tenant server, its one tenant `main` made at the first start
+  ([The server's flavour](../configuration.md#the-servers-flavour)).
 
 ## The first administration
 

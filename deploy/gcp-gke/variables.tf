@@ -89,6 +89,12 @@ variable "client_key" {
   description = "upstreams.client_key: the server's client key, a signer reference (gcp:<key>/<version> of a key in the recipe's key ring labelled kista-purpose=client-assertion), which signs the credential rows' assertions; empty: none."
 }
 
+variable "multi_tenant" {
+  type        = bool
+  default     = false
+  description = "serve.multi_tenant: a server of several tenants, each channel at https://<domain>/<tenant>/<channel> alone; false: a single-tenant server, its one tenant main, its channels also at https://<domain>/<channel> (spec 0051)."
+}
+
 variable "replicas" {
   type    = number
   default = 2

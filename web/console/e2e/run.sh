@@ -137,6 +137,7 @@ store: { kind: sqlite, sqlite: { path: $work/k.db } }
 signers: { file_dir: $work/keys }
 serve:
   public_url: $kista
+  multi_tenant: true  # the suite's tenants (acme, scratch) and their long addresses (spec 0051)
   # every page of the suite comes from one address: a browser's bursts, not a client to throttle
   api_rate: 100
   api_burst: 200

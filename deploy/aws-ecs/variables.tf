@@ -102,6 +102,12 @@ variable "client_key" {
   description = "upstreams.client_key: the server's client key, a signer reference (aws:<key id> of a KMS key tagged kista-purpose=client-assertion and kista-deployment=<prefix>), which signs the credential rows' assertions; empty: none."
 }
 
+variable "multi_tenant" {
+  type        = bool
+  default     = false
+  description = "serve.multi_tenant: a server of several tenants, each channel at https://<domain>/<tenant>/<channel> alone; false: a single-tenant server, its one tenant main, its channels also at https://<domain>/<channel> (spec 0051)."
+}
+
 variable "desired_count" {
   type    = number
   default = 2

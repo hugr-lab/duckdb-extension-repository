@@ -67,7 +67,10 @@ az deployment group show -g kista -n main --query properties.outputs.address.val
 - **`bootstrap`** makes the first tenant at the first start (see
   [bootstrap](../configuration.md#bootstrap)), as
   `{ versions, tenant, channel: { name, versions }, issuer, grants }`. The template registers its
-  channel key for the channel, so no key version is ever typed.
+  channel key for the channel, so no key version is ever typed. The server is single-tenant: the
+  template sets `serve.default_tenant` to the section's tenant, whose channels also answer at
+  `https://<host>/<channel>`; without a `bootstrap`, its one tenant is `main`
+  ([The server's flavour](../configuration.md#the-servers-flavour)).
 - **The client key** of the server ([The client key](../signing-keys.md#the-client-key)) is not
   made by the template. Create it in the recipe's vault with the tag `kista-purpose=client-assertion`
   (the tag names the key's one role: `channel-signing` or `client-assertion`, and kista opens a key
