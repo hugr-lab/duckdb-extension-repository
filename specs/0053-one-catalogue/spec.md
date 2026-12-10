@@ -3421,101 +3421,148 @@ to four times the first estimates *(coordinator, review)*.
    - **Enterest**: `internal/worker/counts.go` and `internal/kista/distributorstats.go` are
      rewritten on this read in place of `DistributorDownloads`: days summed to ISO weeks, public as
      `count − authenticated`, its own anonymity floor *(owner, 2026-12-10)*.
-   - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*;
-     about 440 lines of Go written and 60 removed, 610 in tests, 90 in the docs: under the plan's
-     estimate, no console):
+   - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*, the
+     three reviews' decisions *(coordinator, review)*; about 560 lines of Go written and 90 removed,
+     900 in tests, 140 in the docs, the reviews' included: under the plan's estimate, no console):
      - **Downloads by source (P33)**: `GET /api/v1/stats/downloads`, `serverAdmin` over the API
-       only (no command, no console page). `source` resolves by `ResolveAnySource`, repeated sources
-       deduplicated, summed unless `group` holds `source`; a value no form resolves is `404` with the
-       server's routes' "no such source" detail naming the forms *(drafting: as the server's
-       catalogue routes, not `400`)*. Omitted, every source is read and `source` joins `group`;
-       `channel` brings `tenant` (the answer's `group` lists both), `version` brings `extension`, as
-       the tenant's read. The answer is the tenant's read's shape, `{from, to, group, rows}`, a row
-       gaining `tenant` (a name); `source` a label (`unknown` for `''`); `installers` absent by
-       `duckdb_version` *(drafting: the tenant's read's members, so one reader parses both)*. `from`,
-       `to` and `type` are read as the tenant's (`statsRange`, `statsGroup`: one parser now);
-       `stats/downloads` joins `takesType`, its rows those of the type's channels.
-     - **`store.SourceDownloads`**: per chunk of at most `MaxNamesIn` sources, one `GROUP BY` read of
-       `download_counts` (`SUM(count)`, `SUM(CASE WHEN authenticated = ? THEN count ELSE 0 END)`) and
-       one of `download_installers` (none by `duckdb_version`), joined to `channels` (the type, a
-       channel's name) and `tenants` (`deleting_at IS NULL`, a tenant's name), merged in Go by the
-       row's dimensions (a key two chunks bring is summed, saturating at `MaxCount`). The bound
-       counts the merged rows: the first row past it is `ErrInvalid` (`400`, "more than N rows").
-       **Every source is named** *(drafting, the EXPLAIN below)*: with no `source`, the sources'
-       rows (removed ones too; every stored source has one, 5c-1) and `''` are the list, so the read
-       takes the `(source, day)` index too: no index leads with the day, and unnamed the read was a
-       sequential scan of the whole table, growing with the retention, not the range.
+       only (no command, no console page). It takes `source`, `from`, `to`, `type` and `group`, any
+       other parameter `400` (a filter is never ignored) *(coordinator, review)*. `source` resolves by
+       `ResolveAnySource`; an empty value is none, as the take-backs list reads it, and the labels are
+       deduplicated before they resolve; one no form resolves is `404`, its detail naming it (quoted,
+       at most 80 bytes) and the forms *(coordinator, review)*; repeated sources are summed unless
+       `group` holds `source`. Omitted, every source is read and `source` joins `group`; `channel`
+       brings `tenant` (the answer's `group` lists both), `version` brings `extension`, as the
+       tenant's read; a dimension named twice is read once, in both reads *(coordinator, review)*.
+       The answer is the tenant's read's shape, `{from, to, group, rows}`, a row gaining `tenant` (a
+       name); `source` a label; `installers` absent by `duckdb_version` *(drafting: the tenant's
+       read's members, so one reader parses both)*. `from`, `to` and `type` are read as the tenant's
+       (`statsRange`, `statsGroup`: one parser now); `stats/downloads` joins `takesType`, its rows
+       those of the type's channels.
+     - **No `unknown`** *(coordinator, review)*: the legacy `''` → `unknown` label goes from both
+       reads (and from the every-source list): since 4a a clean store holds no count without its
+       source.
+     - **`too-many-rows`** *(coordinator, review)*: the three statistics reads (a tenant's downloads
+       and usage, the server's) answer the row bound with a problem type of their own, `400`
+       `too-many-rows`, the detail "more than 100,000 rows: narrow the range" (the server's: "…, the
+       sources or the group"), the bound written with thousands separators (`thousands`).
+     - **`store.SourceDownloads`**: per chunk of at most `sourceStatsChunk` (`MaxNamesIn`) sources,
+       one `GROUP BY` read of `download_counts` (`SUM(count)`, `SUM(CASE WHEN authenticated = ?
+       THEN count ELSE 0 END)`) and one of `download_installers` (none by `duckdb_version`), joined to
+       `channels` (the type, a channel's name) and `tenants` (`deleting_at IS NULL`, a tenant's
+       name), merged in Go by the row's dimensions (a key two chunks bring is summed, saturating at
+       `MaxCount`; the sources compacted first, so one named twice across a chunk's end is read once).
+       The bound counts the merged rows: the first row past it is `ErrInvalid`. **Every source**: the
+       sources' rows (removed ones too; every stored source has one, 5c-1) are named when they fit
+       one chunk, so the read takes the `(source, day)` index too; past one chunk, one read without a
+       source condition, the planner choosing *(coordinator, review: one statement, not hundreds;
+       the first build named them in as many chunks as it took)*.
      - **The bounds** *(owner, 2026-12-10)*: `maxStatsDays` (366) and `maxStatsRows` (100,000) stay
        constants, the API's bounds on one answer; the rows' bound is read through a handler field
-       (`statsRows`) a test lowers (`SetStatsRows`), the tenant's reads' text formatted from it.
+       (`statsRows`) a test lowers (`SetStatsRows`).
      - **EXPLAIN on PostgreSQL 17** (300 tenants with a channel each, 90 days; 4,320,000 count rows
        and 2,160,000 installer rows; 20 upstreams and 10 tenants' own sources, every tenant
        downloading from five upstreams and the ten): one tenant's source over 90 days by `day`,
        `tenant`, `source`, `extension`: a Bitmap Index Scan on `ix_download_counts_source` with the
        source and both days in its condition, 108,000 rows into 54,000 groups, 142 ms; its installers
        on `ix_download_installers_source`, 104 ms; two upstreams over 30 days by `day`, 26 ms. Every
-       source over 30 days by `day` and `source`: unnamed, a parallel sequential scan (356 ms; 207 ms
-       for 7 days); named from the sources' rows (321 and `''`), the Bitmap Index Scan again (228 ms;
-       51 ms for 7 days), its cost following the range. `channels` and `tenants` are hashed (300 rows
-       each).
-     - **An upstream's followers (P35)**: `GET /api/v1/upstreams/{name}/followers?cursor=&limit=`,
-       `serverAdmin`, `{"followers": [{"tenant", "channel", "follow"?, "rules", "releases"}],
-       "next"}`; the cursor the last channel id, `limit` the lists' (1..500, 100). `upstream.Service.
-       Followers` resolves `{name}` by `ResolveAnySource` (`upstream-id:<id>` as given, any other as
-       `upstream:<name>`), an unresolved one `404` as every upstream route's unknown name;
-       `store.UpstreamFollowers` is `ChannelsTaking`'s three clauses (now one constant,
-       `takingSource`, for both) with the follow's mode and two counts: `rules`, every rule of the
-       channel naming the source (a follow's mode `follow` included), and `releases`, its release
-       rows of the source in any state *(drafting)*; a deleting tenant's channels left out. `takesType`
-       answers `false` for the route before the upstream routes' prefix: `?type=` is `400`.
-     - **CLI**: `upstream followers <name|upstream-id:<id>>` (`TENANT CHANNEL FOLLOW RULES RELEASES`,
+       source over 30 days by `day` and `source`: without a source condition, a parallel sequential
+       scan (356 ms; 207 ms for 7 days): no index leads with the day, so its cost follows the table
+       (the retention), not the range; named (321 sources), the Bitmap Index Scan again (228 ms; 51 ms
+       for 7 days). So every source is named while it fits one chunk (500); past that the read is the
+       sequential one, which a server of more than 500 sources accepts *(coordinator, review)*.
+       `channels` and `tenants` are hashed (300 rows each).
+     - **The channels taking an upstream (P35)**, renamed from "followers" *(coordinator, review:
+       the list is of channels, which take an upstream by a follow, a rule or a release)*: `GET
+       /api/v1/upstreams/{name}/channels?cursor=&limit=`, `serverAdmin`, `{"channels": [{"tenant",
+       "channel", "follow"?, "rules", "releases"}], "next"}`; the cursor the last channel id, `limit`
+       the lists' (1..500, 100). `upstream.Service.Channels` resolves `{name}` by `ResolveAnySource`
+       (`upstream-id:<id>` as given, any other as `upstream:<name>`), an unresolved one `404` as every
+       upstream route's unknown name; `store.UpstreamChannels` is `ChannelsTaking`'s three clauses
+       (now one constant, `takingSource`, for both) with the follow's mode and two counts: `rules`,
+       the channel's rules naming the source with a mode of their own (`mode <> 'follow'`: not the
+       rules a follow wrote) *(coordinator, review)*, and `releases`, its release rows of the source
+       in any state *(drafting)*; a deleting tenant's channels left out. `takesType` answers `false`
+       for the route before the upstream routes' prefix: `?type=` is `400`.
+     - **Cursors** *(coordinator, review)*: `page()` refuses a cursor that does not decode to valid
+       UTF-8 without NUL, on every paged route, `400` "the cursor is not one this server returned";
+       the four cursors that joined their parts with NUL join them with `\n`: an upstream's cells
+       (`listCells`), a group's members of several types (`\n` sorts below every character of a name,
+       as NUL did), a channel's pins (`store.PinKey`) and its retention plan (`planKey`).
+     - **CLI**: `upstream channels <name|upstream-id:<id>>` (`TENANT CHANNEL FOLLOW RULES RELEASES`,
        `-` for no follow), paged by 500 as `upstream cells`, the first page before the table (an
        unknown upstream exits `1`); the usage lists it.
-     - **Docs**: `api.md` (the two routes; a source's forms reaching statistics and followers; the
-       `?type=` list; the bounds), `observability.md` ("Downloads by source"), `upstreams.md` ("Who
-       takes an upstream", the table's row, the removal's pointer), `administration/commands.md`,
-       `upgrading.md` (the section of 5c-2, mapping the removed distributor statistics to the read).
-       Specs 0009, 0010 and 0036 have their "Changed by 0053 (phase 5c-2)" lines.
-     - **Tests**: the store's `TestSourceDownloads` (every engine: every source by `source` with
-       `''`; one source by `tenant`; a channel with its tenant; two sources by `day`; `version`,
-       `platform`, `duckdb_version` without installers; every type and another type; a source with no
-       rows; 2,102 sources in chunks (past SQL Server's 2,100 parameters), a key of two chunks summed,
-       downloads and installers; more stored rows than the bound answered under it, one more row past
-       it, an unknown dimension and none `ErrInvalid`; a deleting tenant and a day out of range left
-       out) and `TestUpstreamFollowers`
-       (every engine: each clause alone and together with the counts, a channel taking another
-       source or none unlisted, a deleting tenant, pages of three); the API's `TestDownloadsBySource`
-       (two tenants' downloads of two sources; `source` omitted, once and repeated, each form, the id
-       form's answer byte for byte the name's; by `tenant`, `channel` with its tenant, `version`,
-       `duckdb_version`; a range with nothing; the bound at three on five stored rows answered, four
-       rows refused; a removed upstream by its id, its name `404`, four more unresolved forms; a
-       deleting tenant; the day bounds and the grammar `400`; six callers refused; the tenant's
-       read unchanged) and `TestUpstreamFollowers` (a follow and a placement, a rule, a manual follow,
-       another upstream's follow unlisted; pages of one; the id form's answer the name's; `?type=`,
-       the limits and a bad cursor `400`; four unknown names `404`; five callers refused; a deleting
-       tenant; a removed upstream by its id, its follow gone); `TestAuditReads` (the two reads `404`
-       to an auditor and a tenant administrator); the CLI's `upstream followers` in `TestAdminCLI`
-       (the table, a rule and a follow, the id form, a removed upstream's rule, the usage errors);
-       the audit registry lists `upstream.Service.Followers` as a read *(drafting: the statistics
-       read is the store's, as the tenant's, so the registry has one method)*.
-     - **Mutation-checked** (SQLite; the store, API and CLI suites): each fails an assertion: the
-       `deleting_at` filter dropped (either read), `channel` without its tenant (store or API),
-       `authenticated` summing every count, the chunks' merge overwriting (downloads, installers),
-       the bound one row later, the type filter dropped, the sources' `IN` matching any, the
-       every-source list without `''` or of bare ids, the chunks dropped (on SQL Server: one query
-       past its parameters), a repeated `source` read once, the every-source case not grouped by
-       `source`, installers answered by `duckdb_version`,
-       `ResolveSource` in place of `ResolveAnySource` (a deleting tenant's source `404`), the id form
-       read as a name, `takesType` taking the followers' `?type=` or refusing the statistics',
-       each count of the followers matching another source, and the cursor taken inclusively.
+     - **Docs**: `api.md` (the two routes; a source's forms reaching statistics and the channels; the
+       `?type=` list; the bounds; `too-many-rows` in the errors' table; the cursors), `observability.md`
+       ("Downloads by source", the tenant's read without `unknown`), `upstreams.md` ("Who takes an
+       upstream", the table's row, the removal's pointer), `administration/commands.md`,
+       `upgrading.md` (the section of 5c-2: the removed distributor statistics mapped to the read, a
+       tenant's statistics and the cursors as they change). Specs 0009, 0010 and 0036 have their
+       "Changed by 0053 (phase 5c-2)" lines.
+     - **Tests**: the store's `TestSourceDownloads` (every engine: every source by `source`; one
+       source by `tenant`; a channel with its tenant; two sources by `day`; `version`, `platform`,
+       `duckdb_version` without installers; every type and another type; a source with no rows;
+       2,102 sources in chunks (past SQL Server's 2,100 parameters), a key of two chunks summed,
+       downloads and installers; chunks of two: a source named twice across a chunk's end read once,
+       every source past one chunk read without a source condition; more stored rows than the bound
+       answered under it, one more row past it, an unknown dimension and none `ErrInvalid`; a
+       deleting tenant and a day out of range left out) and `TestUpstreamChannels` (every engine:
+       each clause alone and together with the counts, a follow's rules not counted, a channel
+       taking another source or none unlisted, a deleting tenant, pages of three, the pages capped);
+       the upstream service's `TestUpstreamReaders` (the channels read by its name and its id: a
+       tenant's auditor, administrator and anyone else `ErrDenied`, a server administrator
+       `ErrNotFound`) *(coordinator, review)*; the API's `TestDownloadsBySource` (two tenants'
+       downloads of two sources and a channel of another package type; `source` omitted, empty, once
+       and repeated, each form, the id form's answer byte for byte the name's, a source twice read
+       once; by `tenant`, `channel` with its tenant, `version`, `duckdb_version`, a dimension twice;
+       the package type's channels only; a range with nothing; the bound at two on five stored rows
+       answered, three rows `too-many-rows`, the tenant's read too; a removed upstream by its id, its
+       name and three more unresolved forms `404` naming each beside a source that resolves; a
+       deleting tenant; the day bounds and the grammar `400`; six parameters it does not take `400`;
+       six callers refused; the tenant's read, its group deduplicated), `TestUpstreamChannels` (a
+       follow and a placement, a rule, a manual follow, another upstream's follow unlisted; pages of
+       one, two and a hundred, each line once, the pages capped; the id form's answer the name's;
+       `?type=`, the limits and a bad cursor `400`; four unknown names `404`; five callers refused;
+       a deleting tenant; a removed upstream by its id, its follow gone), `TestCursorsHoldNoNUL`
+       (three cursors with NUL or invalid UTF-8 `400` on six paged routes; a lazy upstream's eight
+       cells by three as at once; a group's members of two types by one), `TestRetentionRoutes`
+       (the plan's next page by its cursor), `TestUsageStatistics` (`too-many-rows`),
+       `TestTooManyRows` (the separators, the problem), `TestAuditReads` (the two reads `404` to an
+       auditor and a tenant administrator); the CLI's `upstream channels` in `TestAdminCLI` (the
+       table, a rule and a follow, the id form, a removed upstream's rule, the usage errors); the
+       audit registry lists `upstream.Service.Channels` as a read *(drafting: the statistics read is
+       the store's, as the tenant's, so the registry has one method)*.
+     - **Mutation-checked** (SQLite; the store, API, upstream and CLI suites): each fails an
+       assertion: the `deleting_at` filter dropped (either read), `channel` without its tenant (store
+       or API), `authenticated` summing every count, the chunks' merge overwriting (downloads,
+       installers), the bound one row later, the type filter dropped (the store) or the API passing no
+       type *(coordinator, review: M7)*, the sources' `IN` matching any, the every-source list of bare
+       ids, the chunks dropped (on SQL Server: one query past its parameters), the sources not
+       compacted (chunks of two), a repeated `source` read once, the every-source case not grouped by
+       `source`, installers answered by `duckdb_version`, `ResolveSource` in place of
+       `ResolveAnySource` (a deleting tenant's source `404`), the id form read as a name, `takesType`
+       taking the channels' `?type=` or refusing the statistics', each count matching another source,
+       a follow's rules counted, the cursor taken inclusively or the next one from the page's first
+       channel (pages of two) *(coordinator, review: M8)*, the service's server check dropped (the
+       service test) *(coordinator, review: M1)*, `page()` without its UTF-8 check or its NUL check,
+       each of the four lists' cursors joined by NUL again (cells, members, pins, the plan), and the route admitting any server token for the statistics (a
+       server token that is no administrator's reads them). Equivalent, as expected: the channels'
+       route admitting any server token (M2), its service refusing such a caller all the same; every
+       source named past one chunk, or never named (the same rows: the choice is the read's cost).
      - **Enterest** (its repository's, after this pull request): `internal/worker/counts.go` and
        `internal/kista/distributorstats.go` read `GET /api/v1/stats/downloads?source=tenant:<organisation>`
-       (repeated, with `group=source,…`, for several organisations) with `group=day,tenant,extension`
-       (`version` for versions), at most 366 days an answer and 100,000 rows (`400` beyond: a shorter
-       range); it sums the days into ISO weeks, reads `count − authenticated` as the anonymous
-       downloads and `installers` as installer-days (summed, never distinct people), and applies its
-       anonymity floor by the `tenant` dimension before a developer sees anything; its server token's
-       principal is a kista server administrator (the route is `404` to anyone else).
+       with its server token, whose principal is a kista server administrator (the route is `404` to
+       anyone else), in place of `DistributorDownloads`. *(coordinator, review)*: the read is live, not
+       frozen weekly snapshots: there is no `not-computed`, a tenant whose deletion starts drops out
+       of a week already answered, and `statistics.retention` prunes old days; the organisations are
+       read one at a time or in batches (repeated `source`, `group=source,…`), a URL's length bounding
+       a request; one request per ISO week (`from` its Monday, `to` its Sunday) with
+       `group=tenant,extension` keeps an answer small, under its 4 MiB `MaxAnswer`. It reads
+       `count − authenticated` as the anonymous downloads and `installers` as the daily installers
+       summed over every row the group merges: channels, extensions, versions, platforms, tenants
+       and days; never distinct people. The old `public` (the public tenants' part) is the sum over
+       the rows whose `tenant` is a public tenant; Enterest decides its label. It applies its
+       anonymity floor by the `tenant` dimension before a developer sees anything. At most 366 days
+       and 100,000 rows an answer (`400` `too-many-rows` beyond).
 3. **5c-3, the catalogue for a channel's administrators** (about 1,700 written, 250 removed).
    - **Routes changed** (P34) *(coordinator, review)*: `GET tenants/{t}/catalogue`,
      `…/catalogue/sources` and `…/catalogue/{source}/extensions/{ext}` admit a channel's
@@ -3763,7 +3810,8 @@ to four times the first estimates *(coordinator, review)*.
      **Take back…** (source, name, version, reason: `POST
      /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back`, a second one's reason
      replacing the first).
-   - **An upstream's page** (`UpstreamView`, `:313`): **Followed by** (`GET …/followers`: tenant,
+   - **An upstream's page** (`UpstreamView`, `:313`): **Followed by** (`GET …/channels`, as 5c-2
+     built it *(coordinator, review of 5c-2)*: tenant,
      channel, follow mode, rules and releases, each linking to the channel's Sources tab in the
      server's view of its tenant); the confirmations of its removal and of making it private or lazy
      count them (`Upstreams.tsx:15`'s "not read here until 5c" goes). Its embedded uploads stay gone
@@ -3920,7 +3968,8 @@ as `count − authenticated`, its own anonymity floor) *(5c-2, owner)*; a build 
 server token on the tenant route, `POST /api/v1/tenants/{organisation}/catalogue/extensions/{ext}/builds`,
 when Enterest does not sign with the organisation's key (no second route: P32, owner), and such a
 build carries no key fingerprint, so a key's `take_back_since` never takes it back; an upstream's
-followers at `GET /api/v1/upstreams/{name}/followers` *(5c-2)*; a customer's channel administrator
+channels (its followers and the channels ruling or holding it) at `GET
+/api/v1/upstreams/{name}/channels` *(5c-2; renamed from `…/followers` in its review)*; a customer's channel administrator
 reads the catalogue with its own channels' rules, and entries' metadata and icons *(5c-3)*; its
 "Connect your own kista" prints the paste block's syntax (5c-7) and may print a bootstrap section
 *(5c-6, 5c-7)*; the twelve sections its menu draws after spec 0047, `publisher-keys` listed only while
@@ -3964,7 +4013,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
     channel's administrators (`manage: true` kept), the `404`s of an install-only principal and an
     extension's administrator mutation-tested, and the Follow choices gated as **+ Rule** is.
 35. **P35** *(coordinator, review)* As proposed, a removed upstream's followers by `upstream-id:<id>`,
-    no `?type=`.
+    no `?type=`; built as `GET /api/v1/upstreams/{name}/channels` *(coordinator, review of 5c-2)*.
 36. **P36** *(coordinator, review)* As proposed; `credential set` keeps what a flag left out names;
     `documents <tenant>` in spec 0051's grammar table.
 37. **P37** *(coordinator, review)* As proposed; holds before follows and rules, tested; the
@@ -4098,7 +4147,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0005 | One storage domain |
 | 0006 | `publish` and `feed` go; a publisher key holds no grant |
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
-| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); its followers, the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/followers` and `upstream followers` (phase 5c-2) |
+| 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/channels` and `upstream channels` (phase 5c-2) |
 | 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1); the daily pass keys installers by the release's stored source, and every event of a source names it as resolved, `follow.*` and `source.set` included, an upstream's removal with `upstream-id:<id>` (phase 5c-1); the read by source, a server administrator's `GET /api/v1/stats/downloads` across tenants, aggregated before the row bound (phase 5c-2) |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
