@@ -24,6 +24,8 @@ config:
         kv: {mount: kista-kv, path: db, field: password}
   serve:
     public_url: https://kista.localhost
+    # tenants acme and others, addressed <tenant>/<channel>: a multi-tenant server (spec 0051)
+    multi_tenant: true
     # the pod CIDR; the NetworkPolicy lets only Traefik's pods reach 8443
     trusted_proxies: [10.244.0.0/16]
     drain_timeout: 3s

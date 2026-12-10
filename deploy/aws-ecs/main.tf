@@ -440,8 +440,9 @@ resource "aws_iam_role_policy" "db_init" {
 # ---- the configuration: one document, the service's and the commands', read with -config env:
 
 locals {
+  config = yamlencode(local.settings)
   # upstreams.client_key only when set (spec 0053 phase 5b-4)
-  config = yamlencode(merge({
+  settings = merge({
     aws = { region = var.region, identity = { kind = "ecs" } }
     store = {
       kind   = "postgres"
@@ -449,7 +450,9 @@ locals {
       login  = { kind = "aws" }
       ca_pem = local.rds_ca
     }
-    serve = {
+    # spec 0051: serve.multi_tenant only when set, so a deployment that leaves it out keeps its
+    # configuration (a single-tenant server, its one tenant main)
+    serve = merge({
       public_url = "https://${var.domain}"
       # the load balancer's nodes take addresses in its subnets
       trusted_proxies = data.aws_subnet.public[*].cidr_block
@@ -457,7 +460,7 @@ locals {
         { addr = ":8443", scheme = "https", behind_proxy = true },
         { addr = ":8081", scheme = "health" },
       ]
-    }
+    }, { for k, v in { multi_tenant = true } : k => v if var.multi_tenant })
     signers = {
       sources = [{
         name     = "aws"
@@ -486,7 +489,7 @@ locals {
       }]
     }
     auth = local.auth
-  }, { for k, v in { upstreams = { client_key = var.client_key } } : k => v if var.client_key != "" }))
+  }, { for k, v in { upstreams = { client_key = var.client_key } } : k => v if var.client_key != "" })
   auth = { server_issuers = yamldecode(var.server_issuers), server_admins = yamldecode(var.server_admins) }
 
   container = {

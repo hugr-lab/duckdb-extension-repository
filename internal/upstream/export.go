@@ -37,9 +37,13 @@ type ExportOptions struct {
 	Holder  string // the runs' leases' holder, with Sync
 	// Licenses agrees to carry the licences the plan asks for (spec 0021); without it none go.
 	Licenses bool
-	// PublicURL is serve.public_url: a repository source at <PublicURL>/<tenant>/<channel> is that
-	// tenant's channel on this server (spec 0053 phase 5b-6: the plan's prefix names it). Version is the exporter's version. Both go to the manifest, for the record.
+	// PublicURL is serve.public_url and Version the exporter's version: both go to the manifest, for
+	// the record.
 	PublicURL, Version string
+	// Layout reads a plan's repository source as this server's own channel (spec 0053 phase 5b-6: the
+	// plan's prefix names it; spec 0051: in either form on a single-tenant server); its zero value
+	// is the layout of PublicURL.
+	Layout layout.Server
 }
 
 // ExportSource is one plan source's part of an export.
@@ -227,7 +231,10 @@ func (s *Service) Export(ctx context.Context, a authz.Actor, w io.Writer, o Expo
 	now := s.Store.Now().UTC()
 	snaps := &release.Snapshots{Store: s.Store}
 	x := &exporter{s: s, now: now, snaps: snaps, ups: map[string]*xupstream{}, files: map[string]*xfile{}}
-	own := layout.New(o.PublicURL)
+	own := o.Layout
+	if own.Base() == "" {
+		own = layout.New(o.PublicURL)
+	}
 	var srcs []*xsource
 	for i := range plan.Sources {
 		ps := &plan.Sources[i]

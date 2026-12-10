@@ -73,6 +73,14 @@ version, the Go version and the platform; with `profile: dev` it also logs a war
 a usage error, and the signal's status after a second signal (below). What it serves is in
 [Configuration](../configuration.md) and [Using kista from DuckDB](../duckdb.md).
 
+A single-tenant server (one that does not say `serve.multi_tenant: true`) exits `1` before it binds,
+naming the tenants and the settings, when its store holds another tenant that is active or
+suspended, when its tenant is being deleted or was deleted, when another tenant holds the host's
+short prefixes, when it cannot make its tenant on a fresh store (it is started again), and when the
+store holds deleting or deleted tenants and no row of its tenant, unless the bootstrap section is
+the tenant's ([The server's flavour](../configuration.md#the-servers-flavour)). `kista admin` runs
+whatever the store holds.
+
 On `SIGTERM` or `SIGINT`:
 
 1. `/readyz` fails, and kista waits `serve.drain_timeout` (5 seconds by default), so load
@@ -223,7 +231,7 @@ See [A static repository](../static-repository.md) for the formats and the uploa
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `migrate` | applies pending migrations, whatever `store.migrate` says | `schema ok` |
+| `migrate` | applies pending migrations, whatever `store.migrate` says; on a single-tenant server, a store holding no tenant gets the server's tenant (`tenant.create` by `system:bootstrap`) unless the bootstrap section is that tenant's ([The server's flavour](../configuration.md#the-servers-flavour)) | `schema ok` |
 | `check` | checks the schema without changing it: fails if migrations are pending or the database needs a newer binary | `schema ok` |
 | `backup <file>` | SQLite only: a consistent copy (`VACUUM INTO`) into a new file with mode `0600`; refuses an existing file | none |
 
@@ -264,13 +272,13 @@ kista admin -config kista.yaml version add v2.0.0 -kind release -c-api v1.5.6 -c
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `tenant create <name> [-display-name <text>]` | creates a tenant, in the one storage domain; a deleted tenant's name is refused | the tenant id |
+| `tenant create <name> [-display-name <text>]` | creates a tenant, in the one storage domain; a deleted tenant's name is refused, and so are `livez`, `v2`, `auth`, `oauth`, `login` and `assets`; on a single-tenant server, any name but the server's tenant's (`serve.default_tenant`, or `main`) | the tenant id |
 | `tenant list [-state <s>,…]` | the tenants in the given states (`active`, `suspended`, `deleting`, `deleted`); by default every state but `deleted` | `NAME`, `STATE`, `DISPLAY NAME`, `CREATED` |
-| `tenant show <name>` | a tenant in any state: its record, and when a suspended one becomes deletable; for a deleting or deleted one, who started the deletion and when, its progress, the last error and the keys to retire | `name:`, `state:`, `deletable from:`, `deletion by:`, … one per line |
+| `tenant show <name>` | a tenant in any state: its record (`short prefixes:` when it holds the host's short prefixes), and when a suspended one becomes deletable; for a deleting or deleted one, who started the deletion and when, its progress, the last error and the keys to retire | `name:`, `state:`, `deletable from:`, `deletion by:`, … one per line |
 | `tenant limits <name> [-channels …]` | the tenant's [limit](tenants-and-channels.md#limits) (spec 0038): `-channels` sets it (a number; `0` for none; `unlimited`; `default`, the configuration's `limits:`), an empty value is refused; a change is a `tenant.limits` event | the limit: what is set, in force and used |
 | `tenant retention <name> [-keep N\|none] [-grace <duration>\|none]` | the tenant's default [retention](tenants-and-channels.md#retention) (spec 0042) for its signed channels without their own: it reads the rule, applies the flags given (`none` clears that field: no retention by default) and sends the whole rule; a change is a `retention.set` event | the rule: `keep 3, grace 720h` (`unset` for a field not set); `default` is refused here |
 | `tenant suspend <name>`, `tenant resume <name>` | a suspended tenant is served nothing and its API answers `404` except to server administrators; both are refused once a deletion started | |
-| `tenant delete <name> -confirm <name>` | deletes a tenant suspended for at least `tenants.min_suspended`; the name is given twice; cannot be undone; warns when `gc.interval` is `0` | the keys to retire in their key sources (`KIND`, `ID`, `FINGERPRINT`, `SIGNER`) |
+| `tenant delete <name> -confirm <name>` | deletes a tenant suspended for at least `tenants.min_suspended`, but a single-tenant server's tenant; the name is given twice; cannot be undone; warns when `gc.interval` is `0` | the keys to retire in their key sources (`KIND`, `ID`, `FINGERPRINT`, `SIGNER`) |
 | `tenant reap <name> [-force]` | removes a deleting tenant's rows in this process and writes its tombstone; refused before the settle period (2 hours after the delete) ends, saying how long remains; `-force` skips the wait, only when no `kista serve` and no other command runs | `tenant <name> deleted` |
 | `tenant audience add <tenant> <audience>` | assigns an extra token audience; unique across tenants; needs `serve.public_url` | |
 | `tenant audience remove <tenant> <audience>` | removes one | |
@@ -283,7 +291,7 @@ See [Tenants and channels](tenants-and-channels.md) and
 
 | Command | What it does | Output |
 | --- | --- | --- |
-| `channel create <tenant>/<channel> -kind signed` or `-kind passthrough [-upstream <name>]` `[-type <package type>]` | creates a channel; its kind and its [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; a passthrough channel's) never change; `channel list` shows a type that is not the default after the kind (`signed/<type>`). `-upstream` (spec 0053 phase 4c): a passthrough channel created following an existing `duckdb-core` upstream, an eager mirror or a bundle-mode one, public, any of the server's ([Passthrough channels](../upstreams.md#passthrough-channels)) | |
+| `channel create <tenant>/<channel> -kind signed` or `-kind passthrough [-upstream <name>]` `[-type <package type>]` | creates a channel; its kind and its [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default; a passthrough channel's) never change; `channel list` shows a type that is not the default after the kind (`signed/<type>`). `-upstream` (spec 0053 phase 4c): a passthrough channel created following an existing `duckdb-core` upstream, an eager mirror or a bundle-mode one, public, any of the server's ([Passthrough channels](../upstreams.md#passthrough-channels)). A new channel's name is none of `livez`, `v2`, `auth`, `oauth`, `login`, `assets`, and on a single-tenant server no tenant's name ([Names](tenants-and-channels.md#names)) | |
 | `channel versions <tenant>/<channel> [-add <v>]... [-remove <v>]...` | changes the DuckDB versions the channel serves; without flags, lists them | the channel's versions, one per line |
 | `channel source <tenant>/<channel> [<name> [-set <source>] [-mode auto\|manual] \| -clear]` | a name's source in the channel ([spec 0031](../upstreams.md#a-names-source-in-a-channel)): `tenant:<tenant>` (any tenant's own) or `upstream:<name>` (any upstream: upstreams are the server's), and its rule's mode ([spec 0033](../upstreams.md#the-catalogue-and-a-channels-rules)); `-mode` alone changes the mode; a new rule set without `-mode` is `manual` (spec 0053 phase 4d: every rule has a mode; in a passthrough channel `follow`); `-clear` removes it | each name, its source, mode, the version held and the newest in the catalogue, who set it and when, the sources with releases of it, the last outcome, and `SERVING` (the last column): the removed source the rule replaced while its releases are served (spec 0053 phase 4d) |
 | `channel follow <tenant>/<channel> [<source> [-mode auto\|manual]]` | follows a whole source ([spec 0033](../upstreams.md#the-catalogue-and-a-channels-rules): any tenant's own, or any upstream): its names the channel has no rule for (or one naming a removed source) are taken, each new version placed (`auto`, a new follow's default) or left to be placed by hand (`manual`); `-mode` on a source followed already changes its mode (spec 0053 phase 4c), none keeps it; a passthrough channel's one follow is never changed, but a passthrough channel with no follow (none chosen at its creation, or its upstream removed) follows a fit `duckdb-core` upstream (without `-mode`), taking each name once that upstream brings a build of it; without a source, lists the follows; a channel follows an upstream this way (an upstream is made in no channel) | `SOURCE`, `MODE`, `SET BY`, `SET AT` (a name a follow loses is the event `follow.skip`, `events list -kind follow.skip`) |
@@ -439,7 +447,7 @@ See [Publishing](../publishing.md).
 | `upstream platform add` or `remove` `<name> <platform>` | |
 | `upstream key add` or `remove` `<name> <fingerprint>` | a `repository` upstream's pinned keys |
 | `bundle plan [-upstream <name,...>] [-licenses [-license-holder <sub>]] [-o <plan.json>]` | the plan of the server's active bundle-mode upstreams (all, or the named ones), with the pinned bundle keys (`upstreams.bundle_keys`); it names no tenant; to standard output without `-o`. `-licenses` asks for the licences of the names whose files come, of the holder `-license-holder` names (a licence's `sub`) when given |
-| `bundle export -plan <plan.json> (-key <key.pem> \| -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]` | exports a bundle answering a site's plan from the server's mirrors, or from the signed channel a plan source's prefix names (`<public_url>/<tenant>/<channel>`); prints `KIND`, `PREFIX`, `FROM`, `COUNTS`, `BYTES`, `ERROR` per source, the listed key fingerprints, the first 20 cells not exported, each licence carried (name, holder, expiry) and the bundle's SHA-256, and exits `1` when a source failed as a whole. `-licenses` carries the licences the plan asks for; without it none go, and it says so ([Exporting a bundle](../upstreams.md#exporting-a-bundle)) |
+| `bundle export -plan <plan.json> (-key <key.pem> \| -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]` | exports a bundle answering a site's plan from the server's mirrors, or from the signed channel a plan source's prefix names (`<public_url>/<tenant>/<channel>`, or on a single-tenant server `<public_url>/<channel>`); prints `KIND`, `PREFIX`, `FROM`, `COUNTS`, `BYTES`, `ERROR` per source, the listed key fingerprints, the first 20 cells not exported, each licence carried (name, holder, expiry) and the bundle's SHA-256, and exits `1` when a source failed as a whole. `-licenses` carries the licences the plan asks for; without it none go, and it says so ([Exporting a bundle](../upstreams.md#exporting-a-bundle)) |
 | `bundle import <file\|-\|blob:default/imports/<name>> [-upstream <name,...>] [-dry-run]` | imports a signed bundle into the server's bundle-mode upstreams; prints `TARGET`, `STATUS`, `COUNTS`, `DETAIL`, the licences' counts and refusals, and exits `1` unless every target was imported, the bundle read whole and the licences could be stored ([Importing a bundle](../upstreams.md#importing-a-bundle)) |
 | `bundle list [-limit <n>]` | the server's imports, newest first (`-limit` 50 by default): `ID`, `STARTED`, `STATE`, `DRY RUN`, `MANIFEST`, `CREATED` |
 | `bundle show <import id>` | one import: its manifest, exporter, bundle key, input SHA-256, counts per target and the licences it took |

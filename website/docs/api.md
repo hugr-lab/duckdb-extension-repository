@@ -210,7 +210,7 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
 | --- | --- |
 | `GET info` | public |
 | `GET whoami` | a server token |
-| `GET console`, `GET tenants/{t}/console` | public: the console's sign-in configuration |
+| `GET console`, `GET tenants/{t}/console` | public: the console's sign-in configuration; `GET console` names a single-tenant server's tenant as `default_tenant` (absent on a multi-tenant server; [the server's flavour](configuration.md#the-servers-flavour)) |
 | `GET duckdb-versions`, `GET duckdb-versions/{v}` | public |
 | `POST duckdb-versions`, `POST duckdb-versions/{v}/c-apis` | server: [DuckDB versions](#duckdb-versions) |
 | `GET tenants[?state=]`, `POST tenants`; `POST tenants/{t}/suspend`, `/resume` | server |
@@ -238,6 +238,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   while only a server administrator adds and removes the tenant's publisher keys and no tenant
   principal uploads a build by hand (the console hides those controls then).
 - `suspended_at` is set while the tenant is suspended (it stays set once its deletion started).
+- `short_prefix_at` is set on the tenant that holds the host's short prefixes: when a single-tenant
+  server made it or first started with it ([the server's flavour](configuration.md#the-servers-flavour)).
 - Server administrators only: `deletable_at`, when a suspended tenant may be
   deleted (`suspended_at` plus `tenants.min_suspended`; absent for a tenant suspended by an older
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,
@@ -249,7 +251,10 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   Without `state`, every state but `deleted` is listed.
 - `POST tenants` takes `name`, and optionally `display_name` and `limits` (the limits' `PUT` body:
   [the tenant's limits](#the-tenants-limits)), applied in the creating transaction and recorded as
-  `tenant.limits` beside `tenant.create`. Another member is `400`.
+  `tenant.limits` beside `tenant.create`. Another member is `400`. A name a later route at the root
+  may take (`livez`, `v2`, `auth`, `oauth`, `login`, `assets`) is `400`. On a single-tenant server
+  any name but the server's tenant's is `409 conflict`, naming `serve.default_tenant`
+  ([The server's flavour](configuration.md#the-servers-flavour)).
 
 #### The tenant's limits
 
@@ -280,8 +285,9 @@ is kept.
 - It answers `409 conflict`, with the reason in `detail`, when the tenant is active ("only a
   suspended tenant can be deleted"), when it has been suspended for less than the minimum (the
   `detail` says from when it may be deleted), when an older kista suspended it ("resume it and
-  suspend it again"), and when its deletion already started ("the tenant is being deleted", "the
-  tenant was deleted").
+  suspend it again"), when its deletion already started ("the tenant is being deleted", "the
+  tenant was deleted"), and for a single-tenant server's tenant ("it is not deleted while it is the
+  default").
 - From then on the tenant answers as unknown on every route except its `GET`, this `DELETE` and its
   events, for server administrators. Suspend and resume answer `404`.
 
@@ -319,7 +325,7 @@ channel. See [Using kista from DuckDB](duckdb.md).
 
 | Route | Who |
 | --- | --- |
-| `POST tenants/{t}/channels` | tenant admin: `{"name", "kind": "signed" \| "passthrough", "package_type"}`; a passthrough channel's optional `"upstream"` names the existing `duckdb-core` upstream it follows (spec 0053 phase 4c: an eager mirror or a bundle-mode one, public, any of the server's; `400` otherwise, and on a signed channel), echoed in the answer |
+| `POST tenants/{t}/channels` | tenant admin: `{"name", "kind": "signed" \| "passthrough", "package_type"}`; a passthrough channel's optional `"upstream"` names the existing `duckdb-core` upstream it follows (spec 0053 phase 4c: an eager mirror or a bundle-mode one, public, any of the server's; `400` otherwise, and on a signed channel), echoed in the answer. A name a later route at the root may take is `400`; on a single-tenant server a tenant's name (a deleted one's too) is `409` ([Names](administration/tenants-and-channels.md#names)) |
 | `GET, POST tenants/{t}/channels/{c}/duckdb-versions`; `DELETE …/duckdb-versions/{v}` | channel admin |
 | `GET tenants/{t}/channels/{c}/sources`; `GET, PUT, DELETE …/sources/{name}` | channel admin: [a name's source in the channel](upstreams.md#a-names-source-in-a-channel) and its [rule](upstreams.md#the-catalogue-and-a-channels-rules) (`PUT` takes `{"source": "tenant:<tenant>" \| "upstream:<name>", "mode": "auto" \| "manual"}`, any tenant's own source or any upstream, `mode` optional: an existing rule keeps its mode, a new one is `manual` (spec 0053 phase 4d: every rule has a mode; in a passthrough channel `follow`); a follow's rules have mode `follow`; each answer is `{"name", "source", "mode", "current", "newest" (the newest available in the catalogue: a taken-back version is not), "waiting" (spec 0041: the newest version the rule could take that the channel has not had, as the placement pass reads its candidates; omitted for none), "waits_until" (a rule placing automatically, while its next placement waits for the channel's hold; omitted otherwise) and "waits_for" (the version it is of), "outcome", "outcome_at", "set_by", "set_at", "available": {"<source>": <releases>}, "serving" (spec 0053 phase 4d: the removed source the rule replaced, whose releases are served until the rule's source has a current release of the name; `current` is its; omitted otherwise)}`, `source` `""` when none; a list is `{"sources": [...]}`). A release's management answer carries `source` and `selected` (whether it is the source the channel serves the name from: the rule's, or the removed source the rule replaced; only those are served) |
 | `GET tenants/{t}/channels/{c}/follows`; `GET, PUT, DELETE …/follows/{source}` | channel admin: the channel's [follows](upstreams.md#the-catalogue-and-a-channels-rules) of any tenant's own source or any upstream (a removed source, a removed upstream by `upstream-id:<id>`, `400` "… was removed"; a deleted tenant's name answers as an unknown one, `400` "… is no source") (`PUT` takes an optional `{"mode": "auto" \| "manual"}`, spec 0053 phase 4c: without a body or a mode a new follow is `auto` and an existing one keeps its mode; a passthrough channel's one follow is never changed, but a passthrough channel with no follow (none chosen at its creation, or its upstream removed) follows a public eager or bundle-mode `duckdb-core` upstream, `auto`, a tenant administrator's choice, and takes each name once that upstream brings a build of it (a rule naming a removed source counts as none); each answer is `{"source", "mode", "set_by", "set_at"}` (no `skips`: a name a follow loses is the event `follow.skip`); a list is `{"follows": [...]}`) |

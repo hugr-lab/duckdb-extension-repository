@@ -337,8 +337,9 @@ func SubjectForm(k Kind) string {
 		return "sink:<name>"
 	case "auth.failure", "authz.refused", "request.failed":
 		return "route:<route>"
-	case "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm",
-		"publisher.key.add", "publisher.key.remove": // spec 0053 phase 5a-3: the tenant's keys
+	case "bootstrap.apply", "bootstrap.accept", "bootstrap.rearm": // spec 0051: a section without a tenant is the server's
+		return "tenant:<name> or server"
+	case "publisher.key.add", "publisher.key.remove": // spec 0053 phase 5a-3: the tenant's keys
 		return "tenant:<name>"
 	// spec 0053 phase 5b-6: a bundle's import, upload and export are the server's
 	case "bundle.import":

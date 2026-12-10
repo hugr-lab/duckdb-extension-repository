@@ -3626,7 +3626,10 @@ PR 5, and its PR 6 last. CI stays green after each: no 5c pull request touches `
 5c-6 change no member the Bicep template, the Marketplace form or `managed-app-live.sh` writes, and
 `TestTemplateBootstraps` holds them to it; no chart value or Terraform recipe has a bootstrap until
 0051's PRs 3 and 6); the kind job and the live recipes run commands until 0051's PR 3, none of which
-5c-1 or 5c-4 changes; the air-gapped page's `ci=` blocks name no changed command, and 0051's PR 6
+5c-1 or 5c-4 changes, and from 0051's PR 2 say `multi_tenant` (the kind job's values, the AWS and GCP
+live recipes' values and tfvars) but the Azure live recipe, whose template takes a `multiTenant`
+parameter in 0051's PR 6: until then it fails at its tenant (`POST tenants` of `acme`, `409`)
+*(coordinator, review of 0051's PR 2)*; the air-gapped page's `ci=` blocks name no changed command, and 0051's PR 6
 keeps them and `publishing.md`'s CI recipe (`TestPublishRecipe`) runnable; the docs build refuses a
 broken anchor (`onBrokenAnchors: 'throw'`), so a pull request renaming a section moves its links; the
 console's Playwright suite moves with each console change.
@@ -3658,7 +3661,10 @@ reads the catalogue with its own channels' rules, and entries' metadata and icon
 *(5c-6, 5c-7)*; the twelve sections its menu draws after spec 0047, `publisher-keys` listed only while
 `tenant_keys` is on or the organisation holds a key *(5c-9, owner)*. In its repository besides:
 `e2e/orgplans_test.go:18`'s limits pattern (the limits' answer names `channels` only); its kista pin is
-487 commits behind `1845e6fc`, so the move reads `upgrading.md` from the pin on.
+487 commits behind `1845e6fc`, so the move reads `upgrading.md` from the pin on. From spec 0051's PR 2
+*(coordinator, review)*: `serve.multi_tenant: true` in its kista's configuration, in the same change
+that moves the image (the older loader refuses the key), and its organisation form refusing `livez`,
+`v2`, `auth`, `oauth`, `login` and `assets` as kista refuses them (`400`).
 
 **For the developer kit**: nothing changes; `kista_publish.py`'s routes and answers stay.
 

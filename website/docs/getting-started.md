@@ -5,8 +5,8 @@ title: Getting started
 # Getting started
 
 This page runs kista on your machine with the smallest setup: SQLite for the metadata, a local
-directory for extension bodies and a signing key in a file. You create a tenant and a signed
-channel, put an extension into it (your own build, or one mirrored from DuckDB), start the server,
+directory for extension bodies and a signing key in a file. You create a signed channel in the
+server's one tenant, put an extension into it (your own build, or one mirrored from DuckDB), start the server,
 and install the extension from DuckDB.
 
 The setup uses `profile: dev`, which is meant for development only. For a real deployment, read
@@ -91,7 +91,7 @@ A few settings (the store, `azure.cloud` and the Azure identity's ids, the rotat
 `serve.public_url`) can also be given as `KISTA_` environment variables; the rest are file-only.
 See [Configuration](configuration.md).
 
-## Create the schema, a tenant and a channel
+## Create the schema and a channel
 
 `kista admin` is the server administrator's command line. It runs with the server's configuration
 and talks to the database directly; the server does not need to be running.
@@ -101,13 +101,17 @@ alias ka='kista admin -config /tmp/kista/kista.yaml'
 
 ka migrate                                   # apply the schema; prints "schema ok"
 ka key check -signer file:prod.pem           # open the key, sign a probe; prints its fingerprint
-ka tenant create acme                        # prints the tenant id
-ka channel create acme/prod -kind signed
+ka channel create main/prod -kind signed
 ```
+
+The server is single-tenant, as a configuration that says nothing is: its one tenant is `main`,
+which `migrate` makes on a fresh store, and its channels answer at `http://127.0.0.1:8080/<channel>`
+([The server's flavour](configuration.md#the-servers-flavour)). A server of several tenants says
+`serve.multi_tenant: true` and creates each with `ka tenant create <name>`.
 
 With `profile: dev` every command prints `WARNING: profile dev` on stderr first. Each change is also
 logged on stderr with the operating-system user that made it, for example
-`admin tenant create acme by os:501:alice`.
+`admin channel create main/prod (signed) by os:501:alice`.
 
 ## Tell kista which DuckDB versions the channel serves
 
@@ -130,7 +134,7 @@ The DuckDB version is the release tag (`v2.0.0`) for a release, or the source id
 
 ```bash
 ka version add v2.0.0 -kind release   # -kind dev for a source id
-ka channel versions acme/prod -add v2.0.0
+ka channel versions main/prod -add v2.0.0
 ```
 
 An extension built against the C API (`abi: C_STRUCT`) shows a `c api version` instead. It is served
@@ -141,14 +145,14 @@ version each major accepts: `ka version add v2.0.0 -kind release -c-api v1.5.6`,
 ## Add the key to the channel
 
 ```bash
-ka key add acme/prod -signer file:prod.pem -active
+ka key add main/prod -signer file:prod.pem -active
 ```
 
 It prints the key id and its fingerprint (`sha256:…`). The channel's `.well-known` file now lists the
 key:
 
 ```bash
-ka wellknown acme/prod
+ka wellknown main/prod
 ```
 
 ```json
@@ -184,13 +188,13 @@ Do one of the two.
 ### Publish your own build
 
 ```bash
-ka catalogue add acme my_ext.duckdb_extension -name my_ext
-ka release place acme/prod -name my_ext -source tenant:acme -version v0.1.0   # the version its footer names
+ka catalogue add main my_ext.duckdb_extension -name my_ext
+ka release place main/prod -name my_ext -source tenant:main -version v0.1.0   # the version its footer names
 ```
 
 `catalogue add` reads the footer (platform, DuckDB or C API version, extension version), checks
 that the binary exports the entry point DuckDB calls for `my_ext`, stores the body once in the
-[catalogue](catalogue.md) as the tenant's own build (source `tenant:acme`) and prints the
+[catalogue](catalogue.md) as the tenant's own build (source `tenant:main`) and prints the
 build's id: a build reaches a channel only by the channel's rule, a follow or a placement by hand
 (spec 0053). `release
 place` releases that version in the channel, signed with the channel's active key, and prints the
@@ -200,7 +204,7 @@ The release is public; add `-private` to `catalogue add` for a private one (see
 [Access](access.md)). Running the same commands again prints the same ids.
 
 ```bash
-ka release list acme/prod
+ka release list main/prod
 ```
 
 People and CI publish through the HTTP API instead; see [Publishing](publishing.md).
@@ -214,7 +218,7 @@ for one core extension and the platforms you need, and make the channel follow i
 
 ```bash
 ka upstream add core -kind duckdb-core -platforms osx_arm64,linux_amd64 -extensions json -public
-ka channel follow acme/prod upstream:core
+ka channel follow main/prod upstream:core
 ka upstream sync core
 ```
 
@@ -252,12 +256,13 @@ default). Check it:
 ```bash
 curl http://127.0.0.1:8080/healthz      # ok
 curl http://127.0.0.1:8080/readyz       # ready
-curl http://127.0.0.1:8080/acme/prod/.well-known/duckdb-extension-repo.json
+curl http://127.0.0.1:8080/prod/.well-known/duckdb-extension-repo.json
 ```
 
 ## Install from DuckDB
 
-The channel's prefix is `http://127.0.0.1:8080/acme/prod`. DuckDB reads `.well-known` only through
+The channel's prefix is `http://127.0.0.1:8080/prod` (its long form, `http://127.0.0.1:8080/main/prod`,
+answers the same). DuckDB reads `.well-known` only through
 httpfs, so over plain `http` without httpfs you give the key yourself. Take the PEM string from the
 `.well-known` file (`signature_keys[0]`) and paste it as one quoted string, line breaks included:
 
@@ -265,7 +270,7 @@ httpfs, so over plain `http` without httpfs you give the key yourself. Take the 
 SET allow_extension_repositories = 'allowed';
 
 CREATE EXTENSION REPOSITORY local
-  WITH PREFIX 'http://127.0.0.1:8080/acme/prod'
+  WITH PREFIX 'http://127.0.0.1:8080/prod'
   USING PUBLIC KEY '-----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3M1S9qzEr2GXQauaUIZz
 ...
@@ -288,7 +293,7 @@ its `extension_repository_directory`) for later sessions.
   not answer.
 
 You can watch the requests in the server's log: one `GET` of
-`/acme/prod/<duckdb_version>/<platform>/my_ext.duckdb_extension.gz`.
+`/prod/<duckdb_version>/<platform>/my_ext.duckdb_extension.gz`.
 
 ## Next steps
 

@@ -25,6 +25,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/infoindex"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/stats"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -42,6 +43,9 @@ type Options struct {
 	Log                   *slog.Logger
 	// PublicURL gives each tenant's canonical audience, <public_url>/<tenant> (phase 2).
 	PublicURL string
+	// Layout reads a request's channel from its path (spec 0051): the zero value is a multi-tenant
+	// server's long form; a single-tenant server's also takes its tenant's channels in the short form.
+	Layout layout.Server
 	// Verifier verifies Bearer tokens; nil: every caller is anonymous.
 	Verifier *auth.Verifier
 	// Server recognises server tokens (spec 0007), which the DuckDB routes treat as no token.
@@ -200,7 +204,7 @@ func (h *Handler) Health() http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		switch rt := parseRoute(r); {
+		switch rt := parseRoute(r, h.o.Layout); {
 		case r.ContentLength > 0 || len(r.TransferEncoding) > 0:
 			plain(w, http.StatusBadRequest, body400)
 		case rt.kind == routeHealthz:
@@ -322,7 +326,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.o.Console.ServeHTTP(cw, r)
 		return
 	}
-	rt := parseRoute(r)
+	rt := parseRoute(r, h.o.Layout)
 	route = rt.kind.String()
 	if rt.kind == routeNone {
 		notFound(lw)

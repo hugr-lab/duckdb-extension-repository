@@ -84,6 +84,10 @@ run "own_vpc" {
     error_message = "the configuration: the static IP among the trusted proxies, the gcp login"
   }
   assert {
+    condition     = !contains(keys(local.config.serve), "multi_tenant")
+    error_message = "a single-tenant server by default, serve.multi_tenant not rendered (spec 0051)"
+  }
+  assert {
     condition     = local.image_repo == "ghcr.io/hugr-lab/kista" && local.image_tag == "v0.1.0" && local.image_digest == ""
     error_message = "the image by tag"
   }
@@ -94,6 +98,17 @@ run "own_vpc" {
   assert {
     condition     = length(google_dns_record_set.domain) == 0
     error_message = "no DNS record without dns_zone"
+  }
+}
+
+run "multi_tenant" {
+  command = plan
+  variables {
+    multi_tenant = true
+  }
+  assert {
+    condition     = local.config.serve.multi_tenant == true
+    error_message = "serve.multi_tenant (spec 0051)"
   }
 }
 

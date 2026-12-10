@@ -167,7 +167,7 @@ func TestSkew(t *testing.T) {
 	cfg := filepath.Join(dir, "kista.yaml")
 	os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
 		"rotation: { min_trusted: 0s, min_demoted: 0s }\nsigners: { file_dir: "+keys+" }\n"+
-		"serve: { public_url: 'https://kista.example' }\n"+
+		"serve: { public_url: 'https://kista.example', multi_tenant: true }\n"+
 		"upstreams: { bundle_keys: [{ fingerprint: '"+fp+"' }] }\n"), 0o600)
 	admin := func(want int, args ...string) string {
 		t.Helper()

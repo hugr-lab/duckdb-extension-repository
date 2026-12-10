@@ -189,8 +189,16 @@
             "toolTip": "The path segment of the tenant's repositories: https://<host>/<tenant>/<channel>/.",
             "constraints": {
               "required": true,
-              "regex": "^[a-z0-9][a-z0-9-]{0,62}$",
-              "validationMessage": "Lower-case letters, digits and hyphens."
+              "validations": [
+                {
+                  "regex": "^[a-z0-9][a-z0-9-]{0,62}$",
+                  "message": "Lower-case letters, digits and hyphens."
+                },
+                {
+                  "regex": "^(?!(?:api|admin|healthz|readyz|metrics|static|ui|livez|v2|auth|oauth|login|assets)$)[a-z0-9-]*$",
+                  "message": "A reserved name: kista keeps it for a route at the server's root."
+                }
+              ]
             }
           },
           {
@@ -200,8 +208,20 @@
             "defaultValue": "prod",
             "constraints": {
               "required": true,
-              "regex": "^[a-z0-9][a-z0-9-]{0,62}$",
-              "validationMessage": "Lower-case letters, digits and hyphens."
+              "validations": [
+                {
+                  "regex": "^[a-z0-9][a-z0-9-]{0,62}$",
+                  "message": "Lower-case letters, digits and hyphens."
+                },
+                {
+                  "regex": "^(?!(?:api|admin|healthz|readyz|metrics|static|ui|livez|v2|auth|oauth|login|assets)$)[a-z0-9-]*$",
+                  "message": "A reserved name: kista keeps it for a route at the server's root."
+                },
+                {
+                  "isValid": "[not(equals(steps('tenant').name, steps('tenant').channel))]",
+                  "message": "Another name than the tenant's: https://<host>/<tenant>/ is the tenant's address."
+                }
+              ]
             },
             "toolTip": "The tenant's first channel: a DuckDB repository signed with the channel key."
           },

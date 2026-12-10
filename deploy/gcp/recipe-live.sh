@@ -102,6 +102,7 @@ chart               = "$repo/deploy/helm/kista"
 server_issuers      = "[{name: gke, url: '$issuer', required_claims: {sub: 'system:serviceaccount:$ns:ops'}}]"
 server_admins       = "['subject:gke|system:serviceaccount:$ns:ops']"
 deletion_protection = false
+multi_tenant        = true
 EOF
 	step "the GKE recipe (deploy/gcp-gke): the cluster, Cloud SQL, KMS, GCS, the chart; about 30 minutes"
 	GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud config config-helper --force-auth-refresh --format='value(credential.access_token)')

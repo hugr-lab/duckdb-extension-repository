@@ -20,6 +20,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/layout"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -615,6 +616,20 @@ func TestExportSources(t *testing.T) {
 			if len(m.Sources) != 1 || m.Sources[0].Prefix != own+"/prod" {
 				t.Fatalf("the bundle's sources: %+v", m.Sources)
 			}
+			// spec 0051: on a single-tenant server (acme's) the short form of an own channel is its own
+			// too; a multi-tenant server's layout takes no short string as its own
+			shortProd := "https://kista.example/prod"
+			short := bundle.Plan{Format: bundle.PlanFormat, CreatedAt: time.Now().UTC(), Tenant: "site", BundleKeys: []string{g.fp},
+				Sources: []bundle.PlanSource{{Kind: store.UpstreamRepo, Prefix: shortProd, Keys: []string{prodFP}, Cells: cell}}}
+			for lay, want := range map[*layout.Server]string{
+				ptr(layout.New("https://kista.example").SingleTenant("acme", []string{"site"})): "",
+				ptr(layout.New("https://kista.example")):                                        "not mirrored here",
+			} {
+				sres, _ := g.export(t, short, upstream.ExportOptions{PublicURL: "https://kista.example", Layout: *lay, Private: []string{shortProd}})
+				if len(sres.Sources) != 1 || sres.Sources[0].Error != want {
+					t.Fatalf("the short form, single-tenant %v: %+v", lay.DefaultTenant() != "", sres.Sources)
+				}
+			}
 			c := cells["tresor"]
 			rel := g.releases(t, "tresor")[0]
 			if c.Outcome != bundle.Fetched || !c.Authenticated || !c.FetchedAt.Equal(rel.CreatedAt.UTC()) {
@@ -795,3 +810,5 @@ func TestExportConflictKeptBody(t *testing.T) {
 		})
 	}
 }
+
+func ptr[T any](v T) *T { return &v }

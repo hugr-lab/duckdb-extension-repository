@@ -386,3 +386,103 @@ func FuzzParsePrefix(f *testing.F) {
 		sameOwn(t, publicURL, tenant, raw)
 	})
 }
+
+// TestSingleTenant is a single-tenant server's layout (spec 0051): its tenant's channels printed in
+// the short form, both forms parsed as its own, a first segment that is a tenant's name (a deleted
+// one's too) the long form, and a multi-tenant server's layout unchanged.
+func TestSingleTenant(t *testing.T) {
+	const base = "https://kista.example"
+	s := New(base+"/").SingleTenant("main", []string{"main", "acme"}) // acme: a deleted tenant's tombstone
+	if s.DefaultTenant() != "main" || New(base).DefaultTenant() != "" || New(base).SingleTenant("", []string{"acme"}).DefaultTenant() != "" {
+		t.Fatal("the default tenant")
+	}
+	for _, c := range []struct{ tenant, channel, want string }{
+		{"main", "prod", base + "/prod"},
+		{"main", "main", base + "/main/main"}, // a channel named as a tenant has the long form alone
+		{"main", "acme", base + "/main/acme"},
+		{"acme", "prod", base + "/acme/prod"},
+	} {
+		if got, ok := s.Prefix(c.tenant, c.channel); !ok || got != c.want {
+			t.Errorf("Prefix(%q, %q) = %q, want %q", c.tenant, c.channel, got, c.want)
+		}
+		// what is printed parses back
+		if tenant, channel, ok := s.ParsePrefix(c.want); !ok || tenant != c.tenant || channel != c.channel {
+			t.Errorf("ParsePrefix(%q) = %q, %q, %v", c.want, tenant, channel, ok)
+		}
+	}
+	// a tenant the server did not read at its start has no address on it
+	if p, ok := s.Prefix("other", "prod"); ok {
+		t.Errorf("another tenant's prefix: %q", p)
+	}
+	// the long form of the tenant's channel is its own too, and parses to the same channel
+	if tenant, channel, ok := s.ParsePrefix(base + "/main/prod"); !ok || tenant != "main" || channel != "prod" {
+		t.Errorf("the long form: %q %q %v", tenant, channel, ok)
+	}
+	for _, raw := range []string{
+		base, base + "/", base + "/prod/", base + "/prod/x", base + "/prod/-/licenses", // a path under a channel
+		base + "/acme", base + "/main", // a tenant's name alone is no channel: the long form needs two segments
+		base + "/api", base + "/ui", base + "/-", base + "/.well-known", base + "/Prod", base + "/pr%6Fd",
+		base + "/api/v1/tenants", base + "/main/prod/x", base + "/other/prod/x",
+		"https://kista.example:443/prod", "HTTPS://kista.example/prod", "https://kista.example.evil.test/prod", "http://kista.example/prod",
+	} {
+		if tenant, channel, ok := s.ParsePrefix(raw); ok {
+			t.Errorf("ParsePrefix(%q) = %q, %q: want a refusal", raw, tenant, channel)
+		}
+	}
+	// a multi-tenant server's layout takes no short string as its own
+	if _, _, ok := New(base).ParsePrefix(base + "/prod"); ok {
+		t.Error("a multi-tenant server takes a short prefix")
+	}
+	// the path step
+	for _, c := range []struct {
+		segs            []string
+		tenant, channel string
+		rest            []string
+		ok              bool
+	}{
+		{[]string{"prod", "-", "licenses"}, "main", "prod", []string{"-", "licenses"}, true},
+		{[]string{"prod"}, "main", "prod", []string{}, true},
+		{[]string{"main", "prod", "-", "names"}, "main", "prod", []string{"-", "names"}, true},
+		{[]string{"acme", "prod", "-", "names"}, "acme", "prod", []string{"-", "names"}, true},
+		{[]string{"acme"}, "", "", nil, false},
+		{[]string{"api", "v1"}, "", "", nil, false},
+		{[]string{"-", "x"}, "", "", nil, false},
+		{[]string{"Prod", "x"}, "", "", nil, false},
+		{[]string{"assets", "x"}, "main", "assets", []string{"x"}, true}, // a creation rule only: an existing channel is served
+	} {
+		tenant, channel, rest, ok := s.Split(c.segs)
+		if ok != c.ok || tenant != c.tenant || channel != c.channel || ok && !slices.Equal(rest, c.rest) {
+			t.Errorf("Split(%q) = %q, %q, %q, %v", c.segs, tenant, channel, rest, ok)
+		}
+	}
+	// without a public URL the path step still reads the short form: serving needs no public URL
+	if tenant, channel, _, ok := (Server{}).SingleTenant("main", nil).Split([]string{"prod", "x"}); !ok || tenant != "main" || channel != "prod" {
+		t.Error("a single-tenant layout without a public URL")
+	}
+}
+
+// FuzzSingleTenant holds the single-tenant parser's contract on any string: what it accepts is what
+// the builder prints for the channel, or the channel's long form; and what the builder prints for two
+// names parses back.
+func FuzzSingleTenant(f *testing.F) {
+	for _, s := range []string{"https://kista.example/prod", "https://kista.example/main/prod", "https://kista.example/acme/prod",
+		"https://kista.example/acme", "https://kista.example/prod/x", "https://kista.example/main/main", "https://kista.example/api"} {
+		f.Add(s, "prod")
+	}
+	f.Fuzz(func(t *testing.T, raw, channel string) {
+		s := New("https://kista.example").SingleTenant("main", []string{"acme"})
+		tenant, ch, ok := s.ParsePrefix(raw)
+		if ok {
+			printed, _ := s.Prefix(tenant, ch)
+			if raw != printed && raw != s.Base()+"/"+tenant+"/"+ch || store.ValidName(tenant) != nil || store.ValidName(ch) != nil {
+				t.Fatalf("ParsePrefix(%q) = %q, %q: the builder prints %q", raw, tenant, ch, printed)
+			}
+		}
+		if store.ValidName(channel) == nil {
+			p, _ := s.Prefix("main", channel)
+			if t2, c2, ok := s.ParsePrefix(p); !ok || t2 != "main" || c2 != channel {
+				t.Fatalf("%q does not parse back: %q %q %v", p, t2, c2, ok)
+			}
+		}
+	})
+}

@@ -65,9 +65,9 @@ const (
 
 // parseRoute matches the request target exactly as sent: no unescaping, no cleaning. Anything that
 // does not match a grammar is routeNone. It works in two steps (spec 0051): the top-level routes and
-// the channel's prefix, then the rest of the path against routeTable, which never learns what form
-// the prefix had.
-func parseRoute(r *http.Request) route {
+// the channel's prefix, by the server's layout (a single-tenant server's short form too), then the
+// rest of the path against routeTable, which never learns what form the prefix had.
+func parseRoute(r *http.Request, lay layout.Server) route {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" || !strings.HasPrefix(r.RequestURI, "/") {
 		return route{}
 	}
@@ -88,7 +88,7 @@ func parseRoute(r *http.Request) route {
 		}
 	}
 	// the prefix: the one place that knows where a channel is in a path
-	tenant, channel, rest, ok := layout.Server{}.Split(segs)
+	tenant, channel, rest, ok := lay.Split(segs)
 	if !ok {
 		return route{}
 	}

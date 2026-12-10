@@ -465,12 +465,14 @@ locals {
       login  = { kind = "gcp" }
       ca_pem = local.db_ca
     }
-    serve = {
+    # spec 0051: serve.multi_tenant only when set, so a deployment that leaves it out keeps its
+    # configuration (a single-tenant server, its one tenant main)
+    serve = merge({
       public_url = "https://${var.domain}"
       # the load balancer appends its own address to X-Forwarded-For: without its /32 every client
       # would appear as the load balancer
       trusted_proxies = concat(local.gfe, ["${google_compute_global_address.ip.address}/32"])
-    }
+    }, { for k, v in { multi_tenant = true } : k => v if var.multi_tenant })
     signers = {
       sources = [{
         name   = "gcp"

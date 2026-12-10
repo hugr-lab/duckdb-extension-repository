@@ -45,7 +45,7 @@ func TestAdminBootstrap(t *testing.T) {
 	write := func(display string) {
 		t.Helper()
 		body := "profile: dev\nstore: { kind: sqlite, sqlite: { path: " + filepath.Join(dir, "k.db") + " } }\n" +
-			"signers: { file_dir: " + keys + " }\nserve: { public_url: 'https://kista.example' }\n" +
+			"signers: { file_dir: " + keys + " }\nserve: { public_url: 'https://kista.example', multi_tenant: true }\n" +
 			"egress: { ca_file: " + caFile + ", allow: [{ cidr: 127.0.0.1/32, ports: [" + strconv.Itoa(idpPort) + "] }] }\n" +
 			"bootstrap:\n" +
 			"  versions: [ { version: v1.4.1, kind: release, c_apis: [v1.2.0] } ]\n" +

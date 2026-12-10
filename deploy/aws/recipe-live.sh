@@ -268,6 +268,7 @@ EOF
   serve:
     public_url: https://$host
     trusted_proxies: [$cidr]
+    multi_tenant: true  # the recipe's tenant acme, at its long addresses (spec 0051)
   signers:
     sources:
       - name: aws
@@ -416,6 +417,7 @@ server_issuers      = "[{name: eks, url: '$(get issuer)', required_claims: {sub:
 server_admins       = "['subject:eks|system:serviceaccount:$ns:ops']"
 deletion_protection = false
 key_deletion_days   = 7
+multi_tenant        = true
 EOF
 	tf init -input=false -lockfile=readonly >/dev/null
 	tf apply -input=false -auto-approve -state="$work/ecs.tfstate" -var-file="$work/ecs.tfvars"
