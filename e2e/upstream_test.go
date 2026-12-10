@@ -105,9 +105,9 @@ func TestUpstreamMirror(t *testing.T) {
 	mustFail(t, res[1], "signature")
 }
 
-// Spec 0024: the bootstrap makes a channel's upstream (here at another kista), checked before it
-// writes; the upstream is due at once, its first run mirrors the release, and DuckDB at the pin
-// installs it from the mirror.
+// Spec 0024: the bootstrap makes an upstream (here at another kista), checked before it writes, and
+// the channel naming it in its follows follows it (spec 0053 phase 5c-5); the upstream is due at once,
+// its first run mirrors the release, and DuckDB at the pin installs it from the mirror.
 func TestUpstreamBootstrap(t *testing.T) {
 	b := needBuild(t)
 	ctx := context.Background()
@@ -125,20 +125,21 @@ func TestUpstreamBootstrap(t *testing.T) {
 		Config: upstream.Config{Interval: 6 * time.Hour}}
 	key := dst.activeKey(t)
 	section := config.Bootstrap{
-		Tenant:   config.BootstrapTenant{Name: "acme"},
-		Channels: []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{b.versionDir}, Key: key.SignerRef}},
+		Tenant: config.BootstrapTenant{Name: "acme"},
+		Channels: []config.BootstrapChannel{{Name: "prod", Kind: store.ChannelSigned, Versions: []string{b.versionDir}, Key: key.SignerRef,
+			Follows: []config.BootstrapFollow{{Source: "upstream:src"}}}},
 		Upstreams: []config.BootstrapUpstream{{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
-			Keys: []string{src.activeKey(t).Fingerprint}, Channel: "prod", Platforms: []string{b.platform}, Visibility: store.Public,
+			Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
 			Extensions: []config.BootstrapUpstreamEntry{{Name: "loadable_extension_demo"}}}},
 	}
 	d := bootstrap.Deps{Store: dst.st, Tenants: dst.ten, Auth: &tenants.AuthAdmin{Store: dst.st, Authz: authz.ServerAdmin{}},
-		Keys: dst.keys, Upstreams: up, Log: slog.New(slog.DiscardHandler)}
+		Keys: dst.keys, Upstreams: up, Releases: dst.rel, Log: slog.New(slog.DiscardHandler)}
 	// the tenant exists (startKista made it): the bootstrap adopts it, as kista admin bootstrap -adopt
 	res, err := bootstrap.Run(ctx, d, section, bootstrap.Options{Actor: authz.Bootstrap, Holder: "e2e", Adopt: true, Retry: time.Minute})
 	if err != nil || !res.Applied {
 		t.Fatalf("the bootstrap: %+v %v", res, err)
 	}
-	// spec 0053 phase 5b-6 (P27): the section's upstream is the server's, and prod follows it
+	// the section's upstream is the server's (spec 0053 phase 5b-6), and prod follows it (phase 5c-5)
 	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
 	dst.place(ctx)
 	cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)

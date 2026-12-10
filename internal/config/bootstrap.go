@@ -26,20 +26,21 @@ type Bootstrap struct {
 	Channels []BootstrapChannel `yaml:"channels" json:"channels,omitempty"`
 	Issuer   *BootstrapIssuer   `yaml:"issuer" json:"issuer,omitempty"`
 	Grants   []BootstrapGrant   `yaml:"grants" json:"grants,omitempty"`
-	// Upstreams are the channels' upstreams (upstream add, spec 0024); omitempty keeps the digest of
-	// a section without them as it was.
+	// Upstreams are the server's upstreams (upstream add, spec 0024; spec 0053 phase 5c-5: a channel
+	// names those it takes, in its follows or as a passthrough channel's upstream); omitempty keeps the
+	// digest of a section without them as it was.
 	Upstreams []BootstrapUpstream `yaml:"upstreams" json:"upstreams,omitempty"`
 }
 
-// BootstrapUpstream is an upstream of one of the section's channels (upstream add, spec 0009): a
-// mirror or pull-through upstream; bundle mode is an operator's, never the bootstrap's.
+// BootstrapUpstream is an upstream of the server's (upstream add, spec 0009): a mirror or
+// pull-through upstream; bundle mode is an operator's, never the bootstrap's. It names no channel
+// (spec 0053 phase 5c-5): the channels that take it say so.
 type BootstrapUpstream struct {
-	Name    string   `yaml:"name" json:"name,omitempty"`
-	Kind    string   `yaml:"kind" json:"kind,omitempty"`
-	Prefix  string   `yaml:"prefix" json:"prefix,omitempty"`
-	Keys    []string `yaml:"keys" json:"keys,omitempty"`
-	Channel string   `yaml:"channel" json:"channel,omitempty"`
-	Mode    string   `yaml:"mode" json:"mode,omitempty"`
+	Name   string   `yaml:"name" json:"name,omitempty"`
+	Kind   string   `yaml:"kind" json:"kind,omitempty"`
+	Prefix string   `yaml:"prefix" json:"prefix,omitempty"`
+	Keys   []string `yaml:"keys" json:"keys,omitempty"`
+	Mode   string   `yaml:"mode" json:"mode,omitempty"`
 	// Fetch is a mirror's: eager or lazy (spec 0032); "" is eager, never defaulted, so a section
 	// applied before it keeps its digest
 	Fetch      string                   `yaml:"fetch" json:"fetch,omitempty"`
@@ -86,13 +87,43 @@ type BootstrapTenant struct {
 	Limits *Limits `yaml:"limits" json:"limits,omitempty"`
 }
 
-// BootstrapChannel is a channel (channel create), its DuckDB versions (added, never removed) and
-// its first key, added active.
+// BootstrapChannel is a channel (channel create), its DuckDB versions (added, never removed), its
+// first key, added active, and what it takes (spec 0053 phase 5c-5): a passthrough channel's
+// upstream, its one follow (channel create -upstream); a signed channel's hold (channel hold),
+// follows (channel follow) and rules (channel source). Those are omitempty, so a section without
+// them keeps its digest.
 type BootstrapChannel struct {
-	Name     string   `yaml:"name" json:"name,omitempty"`
-	Kind     string   `yaml:"kind" json:"kind,omitempty"`
-	Versions []string `yaml:"versions" json:"versions,omitempty"`
-	Key      string   `yaml:"key" json:"key,omitempty"`
+	Name     string            `yaml:"name" json:"name,omitempty"`
+	Kind     string            `yaml:"kind" json:"kind,omitempty"`
+	Versions []string          `yaml:"versions" json:"versions,omitempty"`
+	Key      string            `yaml:"key" json:"key,omitempty"`
+	Upstream string            `yaml:"upstream" json:"upstream,omitempty"`
+	Hold     string            `yaml:"hold" json:"hold,omitempty"` // as channel hold takes it: 24h, 2d; 0 for none
+	Follows  []BootstrapFollow `yaml:"follows" json:"follows,omitempty"`
+	Rules    []BootstrapRule   `yaml:"rules" json:"rules,omitempty"`
+}
+
+// BootstrapFollow is a follow of a whole source (channel follow): tenant:<name> or upstream:<name>,
+// in a mode, auto (the default) or manual.
+type BootstrapFollow struct {
+	Source string `yaml:"source" json:"source,omitempty"`
+	Mode   string `yaml:"mode" json:"mode,omitempty"`
+}
+
+// BootstrapRule is a name's source in the channel (channel source): tenant:<name> or
+// upstream:<name>, in a mode, auto or manual (the default).
+type BootstrapRule struct {
+	Name   string `yaml:"name" json:"name,omitempty"`
+	Source string `yaml:"source" json:"source,omitempty"`
+	Mode   string `yaml:"mode" json:"mode,omitempty"`
+}
+
+// HoldDuration is the channel's hold as channel hold reads it; 0 when the section names none.
+func (c BootstrapChannel) HoldDuration() (time.Duration, error) {
+	if c.Hold == "" {
+		return 0, nil
+	}
+	return store.ParseHold(c.Hold)
 }
 
 // BootstrapIssuer is the tenant's IdP (issuer add) and, optionally, its console client (issuer
@@ -170,19 +201,36 @@ func (g BootstrapGrant) shownType() string {
 	return g.PackageType
 }
 
-// Defaulted is the section with its defaults filled in: the console's scopes. Its digest is taken
-// from it, so writing a default out is no change.
+// Defaulted is the section with its defaults filled in: the console's scopes; a follow's mode
+// (auto) and a rule's (manual), as the API defaults them; an upstream's mode (mirror) and visibility
+// (private, whatever takes it: spec 0053 phase 5c-5). Its digest is taken from it, so writing a
+// default out is no change.
 func (b Bootstrap) Defaulted() Bootstrap {
 	if b.Issuer != nil && b.Issuer.Console != nil {
 		is, cc := *b.Issuer, *b.Issuer.Console
 		cc.Scopes = strings.Join(cc.ScopeList(), " ")
 		is.Console, b.Issuer = &cc, &is
 	}
-	if len(b.Upstreams) > 0 {
-		kinds := map[string]string{}
-		for _, ch := range b.Channels {
-			kinds[ch.Name] = ch.Kind
+	if len(b.Channels) > 0 {
+		chs := make([]BootstrapChannel, len(b.Channels))
+		for i, ch := range b.Channels {
+			if len(ch.Follows) > 0 {
+				ch.Follows = slices.Clone(ch.Follows)
+				for j := range ch.Follows {
+					ch.Follows[j].Mode = cmp.Or(ch.Follows[j].Mode, store.RuleAuto)
+				}
+			}
+			if len(ch.Rules) > 0 {
+				ch.Rules = slices.Clone(ch.Rules)
+				for j := range ch.Rules {
+					ch.Rules[j].Mode = cmp.Or(ch.Rules[j].Mode, store.RuleManual)
+				}
+			}
+			chs[i] = ch
 		}
+		b.Channels = chs
+	}
+	if len(b.Upstreams) > 0 {
 		ups := make([]BootstrapUpstream, len(b.Upstreams))
 		for i, u := range b.Upstreams {
 			if u.Mode == "" {
@@ -190,9 +238,6 @@ func (b Bootstrap) Defaulted() Bootstrap {
 			}
 			if u.Visibility == "" {
 				u.Visibility = store.Private
-				if kinds[u.Channel] == store.ChannelPassthrough {
-					u.Visibility = store.Public
-				}
 			}
 			if p, err := upspec.Prefix(u.Prefix, u.Mode, func(uint16) bool { return true }); err == nil && u.Prefix != "" {
 				u.Prefix = p
@@ -435,6 +480,94 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 		once("grant", same.Key())
 	}
 	validateBootstrapUpstreams(bad, c, once)
+	validateBootstrapTakes(bad, b)
+}
+
+// validateBootstrapTakes checks what each channel takes (spec 0053 phase 5c-5) as the commands that
+// set it check their arguments: a passthrough channel's upstream, one of the section's (a public eager
+// duckdb-core mirror) or a name the plan reads on the server; a signed channel's hold, follows and
+// rules, each source tenant:<name> or upstream:<name> (a removed one, upstream-id:<id>, brings
+// nothing), a source once in a channel's follows and a name once in its rules. Whether a source
+// exists is the plan's (the section's tenant and upstreams counting as made).
+func validateBootstrapTakes(bad func(string, ...any), b Bootstrap) {
+	ups := map[string]BootstrapUpstream{}
+	for _, u := range b.Defaulted().Upstreams {
+		ups[u.Name] = u
+	}
+	source := func(where, label string) {
+		switch {
+		case strings.HasPrefix(label, store.SourceUpstreamIDPrefix):
+			bad("%s: %s names a removed upstream, which brings nothing: tenant:<name> or upstream:<name>", where, label)
+		case !store.SourceForm(label):
+			bad("%s: %q is no source: tenant:<name> or upstream:<name>", where, label)
+		}
+	}
+	mode := func(where, m string) {
+		if err := store.ValidRuleMode(m); err != nil {
+			bad("%s.mode must be %s or %s", where, store.RuleAuto, store.RuleManual)
+		}
+	}
+	for i, ch := range b.Defaulted().Channels {
+		where := fmt.Sprintf("bootstrap.channels[%d]", i)
+		if ch.Kind == store.ChannelPassthrough {
+			if ch.Hold != "" {
+				bad("%s.hold: a passthrough channel serves DuckDB's core builds as they come, without a hold", where)
+			}
+			if len(ch.Follows)+len(ch.Rules) > 0 {
+				bad("%s: a passthrough channel's one follow is its upstream: it takes no follows or rules", where)
+			}
+		}
+		if ch.Upstream != "" {
+			if ch.Kind != store.ChannelPassthrough {
+				bad("%s.upstream is a passthrough channel's: a signed channel names the upstreams it takes in follows or rules", where)
+			} else if err := store.ValidName(ch.Upstream); err != nil {
+				bad("%s.upstream: %v", where, err)
+			} else if u, ok := ups[ch.Upstream]; ok {
+				// a passthrough channel's one follow (store.PassthroughUpstream): another name is the
+				// server's, checked when the plan reads it
+				switch {
+				case u.Kind != store.UpstreamCore:
+					bad("%s.upstream: a passthrough channel follows a duckdb-core upstream; %s is %s", where, u.Name, u.Kind)
+				case u.Mode != store.ModeMirror:
+					bad("%s.upstream: a passthrough channel takes mirrors only; %s is %s", where, u.Name, u.Mode)
+				case u.Fetch == store.FetchLazy:
+					bad("%s.upstream: a passthrough channel takes no lazy mirror (its callers carry no token); %s is lazy", where, u.Name)
+				case u.Visibility != store.Public:
+					bad("%s.upstream: a passthrough channel's upstream is public: add \"visibility: public\" to upstream %s", where, u.Name)
+				}
+			}
+		}
+		if ch.Hold != "" && ch.Kind == store.ChannelSigned {
+			if d, err := ch.HoldDuration(); err != nil {
+				bad("%s.hold: %q is no hold: a duration such as 24h or 2d, 0 for none", where, ch.Hold)
+			} else if err := store.ValidHold(d); err != nil {
+				bad("%s.hold: %v", where, err)
+			}
+		}
+		followed := map[string]bool{}
+		for j, f := range ch.Follows {
+			at := fmt.Sprintf("%s.follows[%d]", where, j)
+			source(at+".source", f.Source)
+			mode(at, f.Mode)
+			if followed[f.Source] {
+				bad("%s: %s is followed twice", at, f.Source)
+			}
+			followed[f.Source] = true
+		}
+		ruled := map[string]bool{}
+		for j, r := range ch.Rules {
+			at := fmt.Sprintf("%s.rules[%d]", where, j)
+			if err := release.ValidName(r.Name); err != nil {
+				bad("%s.name: %v", at, err)
+			}
+			source(at+".source", r.Source)
+			mode(at, r.Mode)
+			if ruled[r.Name] {
+				bad("%s: %s has two rules in the channel", at, r.Name)
+			}
+			ruled[r.Name] = true
+		}
+	}
 }
 
 func issuerNameOr(is *BootstrapIssuer) string {
@@ -448,10 +581,6 @@ func issuerNameOr(is *BootstrapIssuer) string {
 // (spec 0024); what depends on what exists (collisions, a source's keys) is the bootstrap's check.
 func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(what, v string)) {
 	b, ceil := c.Bootstrap, c.Limits.Ceilings.Settings()
-	kinds := map[string]string{}
-	for _, ch := range b.Channels {
-		kinds[ch.Name] = ch.Kind
-	}
 	// spec 0053 phase 4b: a matrix is the server's DuckDB versions (a development build's for a
 	// repository upstream only), counted here from those the section names: its versions and its
 	// channels' (each registered on the server); the store counts them all at the apply
@@ -491,17 +620,12 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 	for _, cr := range c.Upstreams.Credentials {
 		creds[cr.Name] = cr
 	}
-	passthrough := map[string]bool{} // spec 0053: a passthrough channel's one upstream
 	for i, u := range b.Defaulted().Upstreams {
 		where := fmt.Sprintf("bootstrap.upstreams[%d]", i)
 		if err := store.ValidName(u.Name); err != nil {
 			bad("%s.name: %v", where, err)
 		}
 		once("upstream", u.Name)
-		kind, known := kinds[u.Channel]
-		if !known {
-			bad("%s.channel %q is none of bootstrap.channels", where, u.Channel)
-		}
 		switch u.Mode {
 		case store.ModeMirror, store.ModePullThrough:
 		default:
@@ -577,23 +701,6 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 				bad("%s.extensions: %q is listed twice", where, e.Name)
 			}
 			names[e.Name] = true
-		}
-		if kind == store.ChannelPassthrough {
-			// spec 0053: a passthrough channel is exactly one follow, of a duckdb-core upstream
-			if passthrough[u.Channel] {
-				bad("%s: a passthrough channel has exactly one upstream (its one follow); %s has two", where, u.Channel)
-			}
-			passthrough[u.Channel] = true
-			switch {
-			case u.Kind != store.UpstreamCore:
-				bad("%s: a passthrough channel takes duckdb-core upstreams only", where)
-			case u.Mode != store.ModeMirror:
-				bad("%s: a passthrough channel takes mirrors only", where)
-			case u.Visibility != store.Public:
-				bad("%s: a passthrough channel's releases are public", where)
-			case u.Fetch == store.FetchLazy:
-				bad("%s: a passthrough channel takes no lazy mirror", where)
-			}
 		}
 		// spec 0053 phase 5b-6 (P27): the server's credential, a file entry checked here, a credential
 		// row when the plan reads the upstream (it names no entry of the file)

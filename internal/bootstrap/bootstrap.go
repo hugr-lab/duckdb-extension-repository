@@ -1,8 +1,9 @@
 // Package bootstrap applies the configuration's bootstrap section once (spec 0020 phase 4a): the
-// DuckDB versions and one tenant with its audiences, channels, keys, issuer, console client and
-// grants, made through the services the admin commands call. A section without a tenant is the
-// server's: its versions alone (spec 0051). It checks everything before any write, never changes
-// what exists, and records that it was applied.
+// DuckDB versions, the server's upstreams and one tenant with its audiences, channels (and what each
+// takes: spec 0053 phase 5c-5), keys, issuer, console client and grants, made through the services
+// the admin commands call. A section without a tenant is the server's: its versions and upstreams
+// alone (spec 0051). It checks everything before any write, never changes what exists, and records
+// that it was applied.
 package bootstrap
 
 import (
@@ -29,6 +30,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/tenants"
@@ -50,7 +52,9 @@ type Deps struct {
 	Keys    *keys.Service
 	// Upstreams makes the section's upstreams (spec 0024).
 	Upstreams *upstream.Service
-	Log       *slog.Logger
+	// Releases sets what the section's channels take (spec 0053 phase 5c-5): holds, follows, rules.
+	Releases *release.Service
+	Log      *slog.Logger
 }
 
 // Options say how one run goes.
@@ -412,12 +416,13 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("version", v.Version, Same, "")
 		}
 	}
-	// the tenant; a section without one is the server's, its versions alone (spec 0051: the
-	// configuration refuses one naming a tenant's parts)
+	// the tenant; a section without one is the server's, its versions and upstreams alone (spec 0051:
+	// the configuration refuses one naming a tenant's parts; spec 0053 phase 5c-5: an upstream is the
+	// server's, named by no channel)
 	b = b.Defaulted()
 	tb := b.Tenant
 	if tb.Name == "" {
-		return p, nil
+		return p, checkUpstreams(ctx, d, b, o, false, true, item)
 	}
 	t, err := d.Store.GetTenantAny(ctx, tb.Name)
 	switch {
@@ -664,6 +669,9 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 	if err := checkUpstreams(ctx, d, b, o, p.TenantExists, readSources, item); err != nil {
 		return p, err
 	}
+	if err := checkTakes(ctx, d, b, p.TenantExists, item); err != nil {
+		return p, err
+	}
 	// adoption: nothing is made in a tenant the bootstrap did not make, unless asked
 	if p.TenantExists && !p.Resumed && p.tenantChanges() && !o.Adopt {
 		item("tenant", tb.Name, Refused, "it exists and the bootstrap would change it: kista admin bootstrap -adopt")
@@ -845,12 +853,35 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("audience", aud)
 		}
 	}
+	// the server's upstreams (spec 0024; spec 0053 phase 5c-5: named by no channel), before the
+	// channels, so a passthrough channel is made following its upstream: each due for a first run
+	for _, ub := range b.Upstreams {
+		if p.action("upstream", ub.Name) == Create {
+			if _, err := d.Upstreams.Add(ctx, a, upstreamSpec(ub)); err != nil {
+				return res, err
+			}
+			made("upstream", ub.Name)
+		}
+	}
 	for _, cb := range b.Channels {
-		if p.action("channel", cb.Name) == Create {
+		pass := passthroughKey(cb)
+		switch newChannel := p.action("channel", cb.Name) == Create; {
+		case newChannel && p.action("passthrough", pass) == Create:
+			if _, err := d.Tenants.CreatePassthrough(ctx, a, tb.Name, cb.Name, cb.Upstream); err != nil {
+				return res, err
+			}
+			made("channel", cb.Name)
+			made("passthrough", pass)
+		case newChannel:
 			if _, err := d.Tenants.CreateChannel(ctx, a, tb.Name, cb.Name, cb.Kind, ""); err != nil { // the default type
 				return res, err
 			}
 			made("channel", cb.Name)
+		case p.action("passthrough", pass) == Create: // a passthrough channel that exists without a follow
+			if _, err := d.Releases.SetFollow(ctx, a, tb.Name, cb.Name, store.SourceUpstreamPrefix+cb.Upstream, ""); err != nil {
+				return res, err
+			}
+			made("passthrough", pass)
 		}
 		if p.action("versions", cb.Name) == Add {
 			ch, err := d.Store.GetChannel(ctx, tb.Name, cb.Name)
@@ -909,21 +940,38 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 			made("grant", g.Key())
 		}
 	}
-	// 10. the upstreams (spec 0024; spec 0053 phase 5b-6, P27: sugar for a server upstream, made when
-	// none of its name exists, and its follow in the section's channel): due for a first run once
-	// made; the follow made where it is missing
-	for _, ub := range b.Upstreams {
-		if p.action("upstream", ub.Name) == Create {
-			if _, err := d.Upstreams.Add(ctx, a, upstreamSpec(ub)); err != nil {
+	// what the channels take (spec 0053 phase 5c-5): every hold first, so a follow's or a rule's first
+	// automatic placement waits for its channel's delay; then the follows, then the rules
+	for _, cb := range b.Channels {
+		if p.action("hold", cb.Name) == Create {
+			hold, err := cb.HoldDuration()
+			if err != nil {
 				return res, err
 			}
-			made("upstream", ub.Name)
+			if _, err := d.Releases.SetChannelHold(ctx, a, tb.Name, cb.Name, hold); err != nil {
+				return res, err
+			}
+			made("hold", cb.Name+" "+hold.String())
 		}
-		if p.action("follow", followKey(ub)) == Create {
-			if _, err := d.Upstreams.Releases.SetFollow(ctx, a, tb.Name, ub.Channel, store.SourceUpstreamPrefix+ub.Name, ""); err != nil {
-				return res, err
+	}
+	for _, cb := range b.Channels {
+		for _, f := range cb.Follows {
+			if k := takeKey(cb.Name, f.Source); p.action("follow", k) == Create {
+				if _, err := d.Releases.SetFollow(ctx, a, tb.Name, cb.Name, f.Source, f.Mode); err != nil {
+					return res, err
+				}
+				made("follow", k)
 			}
-			made("follow", followKey(ub))
+		}
+	}
+	for _, cb := range b.Channels {
+		for _, r := range cb.Rules {
+			if k := takeKey(cb.Name, r.Name); p.action("rule", k) == Create {
+				if _, err := d.Releases.SetSource(ctx, a, tb.Name, cb.Name, r.Name, r.Source, r.Mode); err != nil {
+					return res, err
+				}
+				made("rule", k)
+			}
 		}
 	}
 	var t store.Tenant // none for the server's section (spec 0051): its events are the server's
@@ -1008,10 +1056,18 @@ func tenantID(ctx context.Context, d Deps, name string) string {
 	return t.ID
 }
 
-// followKey names the follow of a section's upstream in its channel in a plan: "<channel>
-// upstream:<name>".
-func followKey(u config.BootstrapUpstream) string {
-	return u.Channel + " " + store.SourceUpstreamPrefix + u.Name
+// itemFunc adds an item to the plan.
+type itemFunc func(kind, name string, a Action, detail string, args ...any)
+
+// takeKey names what a channel takes in a plan: "<channel> <source>" (a follow, a passthrough
+// channel's upstream), "<channel> <name>" (a rule).
+func takeKey(channel, what string) string {
+	return channel + " " + what
+}
+
+// passthroughKey names a passthrough channel's upstream in a plan: "<channel> upstream:<name>".
+func passthroughKey(cb config.BootstrapChannel) string {
+	return takeKey(cb.Name, store.SourceUpstreamPrefix+cb.Upstream)
 }
 
 // followRefusal is why a channel (its kind, package type and number of follows) may not follow an
@@ -1038,22 +1094,20 @@ func followRefusal(kind, packageType string, follows int, u store.Upstream) stri
 }
 
 // upstreamSpec is a section's upstream as upstream add takes it (spec 0053 phase 4d: an upstream has
-// no home channel; the section's channel is its follow, made after it).
+// no home channel; phase 5c-5: the channels that take it name it).
 func upstreamSpec(u config.BootstrapUpstream) upstream.Spec {
 	return upstream.Spec{Name: u.Name, Kind: u.Kind, Prefix: u.Prefix, Mode: u.Mode,
 		Visibility: u.Visibility, Credential: u.Credential, FetchMode: u.Fetch, Keys: u.Keys, Platforms: u.Platforms, Entries: u.StoreEntries(),
 		DuckDBVersions: u.DuckDBVersions}
 }
 
-// checkUpstreams plans the section's upstreams (spec 0024; spec 0053 phase 5b-6, P27: sugar for a
-// server upstream and its follow in the section's channel): one of the name the server holds is
-// reused when its spec is the section's, and refused otherwise; its follow in the section's channel
-// is made where it is missing (spec 0053 phase 4d). An absent one is checked as upstream add checks
-// it, its source's .well-known read, all of them together, as if those before were added
-// (CheckAddAll), so a refusal is found before any write; its follow is checked as SetFollow checks
-// it. A source not reachable for now is upstream.ErrSourceFetch, which the bootstrap tries again.
-func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, tenantExists, readSources bool,
-	item func(kind, name string, a Action, detail string, args ...any)) error {
+// checkUpstreams plans the section's upstreams, the server's (spec 0024; spec 0053 phase 5c-5: named
+// by no channel, the channels that take them planned by checkTakes): one of the name the server holds
+// is reused when its spec is the section's, and refused otherwise. An absent one is checked as
+// upstream add checks it, its source's .well-known read, all of them together, as if those before
+// were added (CheckAddAll), so a refusal is found before any write. A source not reachable for now
+// is upstream.ErrSourceFetch, which the bootstrap tries again.
+func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, tenantExists, readSources bool, item itemFunc) error {
 	if len(b.Upstreams) == 0 {
 		return nil
 	}
@@ -1066,59 +1120,11 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			return nil // the tenant itself is refused: nothing more to check in it
 		}
 	}
-	// follow checks the section's channel's follow of an upstream as SetFollow checks it: in a channel
-	// that exists, or one the section makes in the same run
-	follow := func(ub config.BootstrapUpstream, u store.Upstream, existing bool) error {
-		var chID string
-		var ch store.Channel
-		if tenantExists {
-			sc, err := d.Store.GetServeChannel(ctx, b.Tenant.Name, ub.Channel)
-			switch {
-			case err == nil:
-				chID, ch = sc.Channel.ID, sc.Channel
-			case !errors.Is(err, store.ErrNotFound):
-				return err
-			}
-		}
-		why := ""
-		if chID != "" {
-			if existing {
-				// a follow is the channel's administrators' once made: one removed since is made again
-				// only by an applied section
-				mode, err := d.Store.FollowMode(ctx, chID, store.UpstreamSource(u.ID))
-				if err != nil || mode != store.RuleNone {
-					return err
-				}
-			}
-			fs, err := d.Store.Follows(ctx, chID)
-			if err != nil {
-				return err
-			}
-			why = followRefusal(ch.Kind, ch.PackageType, len(fs), u)
-		} else if i := slices.IndexFunc(b.Channels, func(c config.BootstrapChannel) bool { return c.Name == ub.Channel }); i >= 0 {
-			why = followRefusal(cmp.Or(b.Channels[i].Kind, store.ChannelSigned), pkgtype.DuckDBExtension, 0, u)
-		} else {
-			why = "the channel " + ub.Channel + " neither exists nor is the section's"
-		}
-		if why != "" {
-			item("follow", followKey(ub), Refused, "%s", why)
-		} else {
-			item("follow", followKey(ub), Create, "")
-		}
-		return nil
-	}
 	var absent []config.BootstrapUpstream
 	making := 0 // the upstreams the section would make: every absent one (the coordinator's review of 5b-6)
 	for _, ub := range b.Upstreams {
-		var cur *store.Upstream
-		err := d.Store.InTx(ctx, "", func(tx *store.Tx) error {
-			u, err := tx.GetUpstream(ctx, ub.Name)
-			if err == nil {
-				cur = &u
-			}
-			return err
-		})
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
+		cur, err := serverUpstream(ctx, d, ub.Name)
+		if err != nil {
 			return err
 		}
 		if cur != nil {
@@ -1127,9 +1133,6 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 				continue
 			}
 			item("upstream", ub.Name, Same, "")
-			if err := follow(ub, *cur, true); err != nil {
-				return err
-			}
 			continue
 		}
 		// spec 0053 phase 4b: its own matrix's DuckDB versions, registered by the section or on the
@@ -1170,18 +1173,13 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		}
 		making++
 		if !readSources {
-			item("upstream", ub.Name, Create, "%s %s (not checked: the tenant needs -adopt)", ub.Kind, ub.Channel)
+			item("upstream", ub.Name, Create, "%s (not checked: the tenant needs -adopt)", ub.Kind)
 			continue
 		}
 		if sectionOnly {
 			_, err := d.Upstreams.CheckSource(ctx, upstreamSpec(ub))
 			if cerr := classify(err, ub, item); cerr != nil {
 				return cerr
-			}
-			if err == nil {
-				if err := follow(ub, planned(ub), false); err != nil {
-					return err
-				}
 			}
 			continue
 		}
@@ -1215,9 +1213,6 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 				if err := classify(nil, ub, item); err != nil {
 					return err
 				}
-				if err := follow(ub, planned(ub), false); err != nil {
-					return err
-				}
 			}
 			break
 		}
@@ -1229,8 +1224,25 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 	return nil
 }
 
-// planned is a section's absent upstream as its follow's check reads it (store.PassthroughUpstream):
-// its kind, mode, visibility and fetch mode, defaulted as upstream add defaults them.
+// serverUpstream reads the server's live upstream of a name; nil when there is none.
+func serverUpstream(ctx context.Context, d Deps, name string) (*store.Upstream, error) {
+	var cur *store.Upstream
+	err := d.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		u, err := tx.GetUpstream(ctx, name)
+		if err == nil {
+			cur = &u
+		}
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	return cur, err
+}
+
+// planned is a section's absent upstream as a passthrough channel's check reads it
+// (store.PassthroughUpstream): its kind, mode, visibility and fetch mode, defaulted as upstream add
+// defaults them.
 func planned(ub config.BootstrapUpstream) store.Upstream {
 	u := store.Upstream{Kind: ub.Kind, Mode: cmp.Or(ub.Mode, store.ModeMirror), Visibility: cmp.Or(ub.Visibility, store.Private), FetchMode: ub.Fetch}
 	if u.Mode == store.ModeMirror && u.FetchMode == "" {
@@ -1241,11 +1253,11 @@ func planned(ub config.BootstrapUpstream) store.Upstream {
 
 // classify makes a check's answer a plan item: created, or refused; a source not reachable for now
 // (or anything else) is the bootstrap's error.
-func classify(err error, ub config.BootstrapUpstream, item func(kind, name string, a Action, detail string, args ...any)) error {
+func classify(err error, ub config.BootstrapUpstream, item itemFunc) error {
 	name := ub.Name
 	switch {
 	case err == nil:
-		item("upstream", name, Create, "%s %s", ub.Kind, ub.Channel)
+		item("upstream", name, Create, "%s", ub.Kind)
 	case errors.Is(err, upstream.ErrSourceFetch):
 		return err
 	case errors.Is(err, store.ErrInvalid), errors.Is(err, store.ErrExists),
@@ -1257,12 +1269,256 @@ func classify(err error, ub config.BootstrapUpstream, item func(kind, name strin
 	return nil
 }
 
+// takes reads what the plan compares a channel's takes with: the sources the section names, the
+// section's tenant and upstreams counting as made.
+type takes struct {
+	ctx    context.Context
+	d      Deps
+	b      config.Bootstrap
+	tenant *store.Tenant // the section's tenant, when it exists
+	// upstreams are the section's: the server's row when it exists, else nil (made by the apply)
+	upstreams map[string]*store.Upstream
+}
+
+// source resolves a source a channel names (tenant:<name> or upstream:<name>, the configuration
+// checked the form) to its stored form, as SetFollow and SetSource resolve it: "" for the section's
+// own tenant or upstream that the apply makes; why for one that is no source, or was removed.
+func (tk takes) source(label string) (src, why string, err error) {
+	if name, ok := strings.CutPrefix(label, store.SourceTenantPrefix); ok && name == tk.b.Tenant.Name {
+		if tk.tenant == nil {
+			return "", "", nil
+		}
+		return store.TenantSource(tk.tenant.ID), "", nil
+	}
+	if name, ok := strings.CutPrefix(label, store.SourceUpstreamPrefix); ok {
+		if u, mine := tk.upstreams[name]; mine {
+			if u == nil {
+				return "", "", nil
+			}
+			return store.UpstreamSource(u.ID), "", nil
+		}
+	}
+	src, err = tk.d.Store.ResolveSource(tk.ctx, label)
+	if errors.Is(err, store.ErrNoSource) {
+		return "", label + " is no source: neither the section's nor one the server has", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if live, err := tk.d.Store.LiveSource(tk.ctx, src); err != nil || !live {
+		return "", label + " was removed", err
+	}
+	return src, "", nil
+}
+
+// checkTakes plans what each of the section's channels takes (spec 0053 phase 5c-5): a passthrough
+// channel's upstream (made with the channel by CreatePassthrough, or by SetFollow in one that exists
+// without a follow), a signed channel's hold, follows and rules, each checked as the service that
+// sets it checks it, the section's tenant and upstreams counting as made. One that exists the same is
+// Same; one that exists otherwise (another upstream, source, mode or hold) is Refused, nothing
+// written (P37): the bootstrap never changes what an administrator set. One that is absent (a new
+// channel's, or one removed since) is Create.
+func checkTakes(ctx context.Context, d Deps, b config.Bootstrap, tenantExists bool, item itemFunc) error {
+	tk := takes{ctx: ctx, d: d, b: b, upstreams: map[string]*store.Upstream{}}
+	if tenantExists {
+		t, err := d.Store.GetTenantAny(ctx, b.Tenant.Name)
+		if err != nil {
+			return err
+		}
+		if t.State != store.TenantActive || !t.DeletingAt.IsZero() {
+			return nil // the tenant itself is refused: nothing more to check in it
+		}
+		tk.tenant = &t
+	}
+	for _, ub := range b.Upstreams {
+		cur, err := serverUpstream(ctx, d, ub.Name)
+		if err != nil {
+			return err
+		}
+		tk.upstreams[ub.Name] = cur
+	}
+	for _, cb := range b.Channels {
+		var ch *store.Channel
+		if tk.tenant != nil {
+			c, err := d.Store.GetChannel(ctx, b.Tenant.Name, cb.Name)
+			switch {
+			case err == nil:
+				ch = &c
+			case !errors.Is(err, store.ErrNotFound):
+				return err
+			}
+		}
+		if ch != nil && ch.Kind != cb.Kind {
+			continue // the channel is refused (another kind): nothing more to check in it
+		}
+		var err error
+		switch cb.Kind {
+		case store.ChannelPassthrough:
+			if cb.Upstream != "" {
+				err = tk.passthrough(cb, ch, item)
+			}
+		case store.ChannelSigned:
+			err = tk.signed(cb, ch, item)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// passthrough plans a passthrough channel's upstream, its one follow, checked as CreatePassthrough
+// and SetFollow check it (store.PassthroughUpstream).
+func (tk takes) passthrough(cb config.BootstrapChannel, ch *store.Channel, item itemFunc) error {
+	key := passthroughKey(cb)
+	var u store.Upstream
+	if cur, mine := tk.upstreams[cb.Upstream]; mine && cur == nil {
+		i := slices.IndexFunc(tk.b.Upstreams, func(x config.BootstrapUpstream) bool { return x.Name == cb.Upstream })
+		u = planned(tk.b.Upstreams[i])
+	} else if mine {
+		u = *cur
+	} else {
+		cur, err := serverUpstream(tk.ctx, tk.d, cb.Upstream)
+		if err != nil {
+			return err
+		}
+		if cur == nil {
+			item("passthrough", key, Refused, "upstream %s is neither the section's nor one the server has", cb.Upstream)
+			return nil
+		}
+		u = *cur
+	}
+	follows := 0
+	if ch != nil {
+		fs, err := tk.d.Store.Follows(tk.ctx, ch.ID)
+		if err != nil {
+			return err
+		}
+		if len(fs) > 0 {
+			if u.ID != "" && len(fs) == 1 && fs[0].Source == store.UpstreamSource(u.ID) {
+				item("passthrough", key, Same, "")
+				return nil
+			}
+			label, err := tk.d.Store.SourceLabel(tk.ctx, fs[0].Source)
+			if err != nil {
+				return err
+			}
+			item("passthrough", key, Refused, "the channel follows %s: a passthrough channel's one follow is never changed", label)
+			return nil
+		}
+		follows = len(fs)
+	}
+	if why := followRefusal(store.ChannelPassthrough, pkgtype.DuckDBExtension, follows, u); why != "" {
+		item("passthrough", key, Refused, "%s", why)
+		return nil
+	}
+	item("passthrough", key, Create, "")
+	return nil
+}
+
+// signed plans a signed channel's hold (as SetChannelHold sets it), follows (SetFollow) and rules
+// (SetSource): an upstream's source only in a channel of DuckDB extensions (the bootstrap makes its
+// channels so; one that exists may be of another type).
+func (tk takes) signed(cb config.BootstrapChannel, ch *store.Channel, item itemFunc) error {
+	if cb.Hold != "" {
+		want, err := cb.HoldDuration()
+		if err != nil {
+			return fmt.Errorf("%w: %w", store.ErrInvalid, err)
+		}
+		var have time.Duration
+		if ch != nil {
+			have = ch.Hold
+		}
+		switch have {
+		case want:
+			item("hold", cb.Name, Same, "%s", want)
+		case 0:
+			item("hold", cb.Name, Create, "%s", want)
+		default:
+			item("hold", cb.Name, Refused, "its hold differs (it is %s, not %s)", have, want)
+		}
+	}
+	// fits is why a source may not be the channel's ("" when it may): an upstream's names are DuckDB
+	// extensions (release.Service.sourceOfType)
+	fits := func(label string) string {
+		if ch != nil && strings.HasPrefix(label, store.SourceUpstreamPrefix) && ch.PackageType != pkgtype.DuckDBExtension {
+			return fmt.Sprintf("the channel serves %s, %s brings %s", ch.PackageType, label, pkgtype.DuckDBExtension)
+		}
+		return ""
+	}
+	for _, f := range cb.Follows {
+		key := takeKey(cb.Name, f.Source)
+		src, why, err := tk.source(f.Source)
+		if err != nil {
+			return err
+		}
+		if why == "" {
+			why = fits(f.Source)
+		}
+		if why != "" {
+			item("follow", key, Refused, "%s", why)
+			continue
+		}
+		mode := store.RuleNone
+		if ch != nil && src != "" {
+			if mode, err = tk.d.Store.FollowMode(tk.ctx, ch.ID, src); err != nil {
+				return err
+			}
+		}
+		switch mode {
+		case store.RuleNone:
+			item("follow", key, Create, "%s", f.Mode)
+		case f.Mode:
+			item("follow", key, Same, "%s", f.Mode)
+		default:
+			item("follow", key, Refused, "its mode differs (it is %s, not %s)", mode, f.Mode)
+		}
+	}
+	var rules map[string]store.ChannelSource
+	if ch != nil && len(cb.Rules) > 0 {
+		var err error
+		if rules, err = tk.d.Store.ChannelSources(tk.ctx, ch.ID); err != nil {
+			return err
+		}
+	}
+	for _, r := range cb.Rules {
+		key := takeKey(cb.Name, r.Name)
+		src, why, err := tk.source(r.Source)
+		if err != nil {
+			return err
+		}
+		if why == "" {
+			why = fits(r.Source)
+		}
+		if why != "" {
+			item("rule", key, Refused, "%s", why)
+			continue
+		}
+		cur, had := rules[r.Name]
+		switch {
+		case !had:
+			item("rule", key, Create, "%s %s", r.Source, r.Mode)
+		case src == "" || cur.Source != src:
+			label, err := tk.d.Store.SourceLabel(tk.ctx, cur.Source)
+			if err != nil {
+				return err
+			}
+			item("rule", key, Refused, "its source differs (it is %s, not %s)", label, r.Source)
+		case cur.Mode != r.Mode:
+			item("rule", key, Refused, "its mode differs (it is %s, not %s)", cur.Mode, r.Mode)
+		default:
+			item("rule", key, Same, "%s %s", r.Source, r.Mode)
+		}
+	}
+	return nil
+}
+
 // upstreamDiff names the first field an existing upstream has otherwise than the section's
-// (defaulted, so normalised as upstream add normalises it): P27 reuses an upstream only when its spec
+// (defaulted, so normalised as upstream add normalises it): an upstream is reused only when its spec
 // is the section's, its keys, platforms and allowlist equal to the section's, more of them than the
 // section lists differing too (spec 0053 phase 5b-6, the coordinator's review). The channels
-// following it are the administrators' (spec 0053 phase 4d: it has no home channel; the section's
-// channel is its follow, made with it).
+// following it are their administrators' (spec 0053 phase 4d: it has no home channel; phase 5c-5:
+// the section's channels that take it are planned by checkTakes).
 func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream) string {
 	switch {
 	case cur.Kind != want.Kind:

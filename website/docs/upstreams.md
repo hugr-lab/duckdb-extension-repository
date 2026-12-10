@@ -216,22 +216,27 @@ rule (below); a channel's yanks and purges of the removed one's releases do not 
 
 ### From the bootstrap
 
-An install made from a template can make its channels' upstreams on its first start: the
-`bootstrap` section's `upstreams` take the fields of `upstream add`, and are checked, made and
-recorded once, with the rest of the section
-([configuration](configuration.md#bootstrap), spec 0024). They are sugar for a server upstream and
-its follow in the section's channel: `channel:` names the channel that follows it (`auto`; in a
-passthrough channel, its one follow), and `duckdb_versions:` its own list. An upstream of the name
-that exists already is reused only when its spec is the section's (its keys, platforms and allowlist
-exactly, not a part of them), whichever section made it, and refused at plan time when it differs
-(`its <field> differs: an upstream of the name exists on the server`); every upstream a section
-would make counts against `limits.ceilings.upstreams` when it is planned; `credential:`
-names a server credential, a file entry checked at load or a credential row checked at plan time. The
-section's channel, one that exists or one the section makes, follows the upstream where it does not
-(planned as `follow <channel> upstream:<name>`, `create`, checked as `channel follow` checks it,
-and made). A new mirror is due at once. Upstreams wanted later are added here, as above:
-the bootstrap is not a reconciler, and a restart does not make a channel follow its upstream again
-once the follow was removed (only an apply does, after `-rearm` and with `-adopt`).
+An install made from a template can make the server's upstreams on its first start, and its
+channels' follows of them: the `bootstrap` section's `upstreams` take the fields of `upstream add`,
+and are checked, made and recorded once, with the rest of the section
+([configuration](configuration.md#bootstrap), spec 0024). An upstream there names no channel
+(`duckdb_versions:` its own list; `visibility:` `private` unless written): a channel names what it
+takes, `follows: [ { source: "upstream:<name>", mode: auto } ]` and `rules: [ { name: <ext>,
+source: "upstream:<name>" } ]` in a signed channel, `upstream: <name>` in a passthrough channel
+(its one follow, a public eager `duckdb-core` mirror), each checked as `channel follow`, `channel
+source` and `channel create -upstream` check it, and made after the upstream (planned as `follow
+<channel> upstream:<name>`, `rule <channel> <ext>` and `passthrough <channel> upstream:<name>`). A
+follow, a rule or a passthrough channel may name an upstream an administrator made before the
+section, as well as one of the section's. An upstream of the name that exists already is reused only
+when its spec is the section's (its keys, platforms and allowlist exactly, not a part of them),
+whichever section made it, and refused at plan time when it differs (`its <field> differs: an
+upstream of the name exists on the server`); every upstream a section would make counts against
+`limits.ceilings.upstreams` when it is planned; `credential:` names a server credential, a file entry
+checked at load or a credential row checked at plan time. A follow that exists in another mode, or a
+rule naming another source, is refused, nothing written. A new mirror is due at once. Upstreams wanted
+later are added here, as above: the bootstrap is not a reconciler, and a restart does not make a
+channel follow its upstream again once the follow was removed (only an apply does, after `-rearm` and
+with `-adopt`).
 
 ## Changing an upstream
 
@@ -833,7 +838,7 @@ SET autoinstall_extension_repository = 'http://kista.example.com/acme/core';
 ```
 
 - It is at most one follow, of a `duckdb-core` upstream (spec 0053): the mirror or bundle-mode
-  upstream named at its creation (or in the bootstrap, the upstream whose `channel:` it is) is its
+  upstream named at its creation (or in the bootstrap, the channel's `upstream:`) is its
   follow (`follow.set`, mode `auto`, never changed); the upstream's builds land
   in the catalogue and
   the follow places them there, as any channel's (spec 0053 phase 4b), with DuckDB's signature, at

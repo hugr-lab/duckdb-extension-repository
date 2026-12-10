@@ -820,19 +820,10 @@ func (a *adminCmd) channel(ctx context.Context, sub string, args []string) error
 	return nil
 }
 
-// parseHold reads a hold: a duration (36h, 90m) or whole days (2d); 0 for none (spec 0033).
+// parseHold reads a hold: a duration (36h, 90m) or whole days (2d); 0 for none (spec 0033); one it
+// cannot read is a usage error.
 func parseHold(s string) (time.Duration, error) {
-	if n, ok := strings.CutSuffix(s, "d"); ok {
-		days, err := strconv.Atoi(n)
-		if err != nil || days < 0 || days > 3650 { // beyond any hold; and no overflow
-			return 0, fmt.Errorf("%w: a hold is a duration such as 24h or 2d, 0 for none", errUsage)
-		}
-		return time.Duration(days) * 24 * time.Hour, nil
-	}
-	if s == "0" {
-		return 0, nil
-	}
-	d, err := time.ParseDuration(s)
+	d, err := store.ParseHold(s)
 	if err != nil {
 		return 0, fmt.Errorf("%w: a hold is a duration such as 24h or 2d, 0 for none", errUsage)
 	}

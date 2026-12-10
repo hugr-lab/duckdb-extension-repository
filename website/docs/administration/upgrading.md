@@ -250,6 +250,50 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   - The API's routes, a token's canonical audience (`<public_url>/<tenant>`), the console's paths and
     the events keep the tenant's name.
 
+### The bootstrap: what a channel takes (spec 0053, phase 5c-5)
+
+No migration: the schema stays at 76. No route or command changes.
+
+- **A bootstrap upstream names no channel**: `bootstrap.upstreams[].channel` is refused as an
+  unknown key, and kista does not start. Change the configuration with the image: a channel names
+  what it takes ([bootstrap](../configuration.md#bootstrap)). An upstream a signed channel followed
+  is in that channel's `follows` (`auto`, as before); one a passthrough channel followed is that
+  channel's `upstream`, and says `visibility: public`: an upstream's visibility is `private` unless
+  written, whatever takes it, and the configuration is refused with `a passthrough channel's
+  upstream is public: add "visibility: public" to upstream <name>`.
+
+  ```yaml
+  # before
+  channels: [ { name: prod, kind: signed, key: "azure:kista-channel" }, { name: core, kind: passthrough } ]
+  upstreams:
+    - { name: vendor, kind: repository, prefix: "https://repo.example/vendor/prod", keys: ["sha256:…"], channel: prod, platforms: [linux_amd64], extensions: [ { name: acl } ] }
+    - { name: duckdb, kind: duckdb-core, channel: core, platforms: [linux_amd64], extensions: [ { name: httpfs } ] }
+  # now
+  channels:
+    - { name: prod, kind: signed, key: "azure:kista-channel", follows: [ { source: "upstream:vendor" } ] }
+    - { name: core, kind: passthrough, upstream: duckdb }
+  upstreams:
+    - { name: vendor, kind: repository, prefix: "https://repo.example/vendor/prod", keys: ["sha256:…"], platforms: [linux_amd64], extensions: [ { name: acl } ] }
+    - { name: duckdb, kind: duckdb-core, visibility: public, platforms: [linux_amd64], extensions: [ { name: httpfs } ] }
+  ```
+
+- **Only a section with `upstreams` changes its digest**, since its upstreams lose `channel` and its
+  channels gain what they take. `kista serve` logs the change once and starts; `kista admin
+  bootstrap` (`-dry-run` too) exits `1`, naming `channels` and `upstreams`, until you take the
+  section with `kista admin bootstrap -accept` (or start from a fresh store). A section without
+  `upstreams` keeps its digest, because the new members are left out of it while unused: it needs
+  nothing. The sections the Azure template and the Marketplace application write have no upstreams.
+- **New in a channel**: a signed channel's `hold`, `follows` and `rules`, and a passthrough channel's
+  `upstream`, an upstream of the section's or one the server has. Each is planned (`hold
+  <channel>`, `follow <channel> <source>`, `rule <channel> <name>`, `passthrough <channel>
+  upstream:<name>`), checked as `channel hold`, `channel follow`, `channel source` and `channel
+  create -upstream` check it, and made after the grants, the holds first. One that exists with other
+  settings is refused, nothing written. A follow is `auto` and a rule `manual` unless the section says
+  otherwise, as the API has them.
+- **The plan**: an upstream's item no longer names a channel, and a follow that exists is `same`
+  (it had no item). A section of `upstreams` alone, with or without `versions`, is the server's: its
+  upstreams are made and the section is recorded without a tenant.
+
 ### The CLI's server forms (spec 0053, phase 5c-4)
 
 No migration: the schema stays at 76. No route changes. `kista admin` gains the server's forms of
