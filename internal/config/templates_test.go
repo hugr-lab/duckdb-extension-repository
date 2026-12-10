@@ -15,7 +15,7 @@ import (
 // write and the one configuration.md shows load through kista's loader, so a change of the section's
 // shape that breaks them fails here, not at a customer's first start. The Marketplace form's section
 // is evaluated from its expression, once per DuckDB version its dropdown offers, its text boxes at
-// their defaults and the rest at fixed answers; Bicep's bootstrapSection is applied over it (the
+// their defaults (but a tenant name typed in one case, not main) and the rest at fixed answers; Bicep's bootstrapSection is applied over it (the
 // channel's kind and its channelSigner key added), with the template's serve settings and the form's
 // server issuers, audiences, administrators and console clients.
 func TestTemplateBootstraps(t *testing.T) {
@@ -65,11 +65,12 @@ func TestTemplateBootstraps(t *testing.T) {
 	const admins = "11111111-1111-4111-8111-111111111111"
 	for _, version := range duckdb {
 		for name, c := range map[string]struct {
-			directory, console string
-			wantConsole        bool
+			directory, console, tenant string // tenant: a name typed over the default ("": the default)
+			wantConsole                bool
 		}{
-			"the server's directory":       {directory: admins},
-			"another directory, a console": {directory: "44444444-4444-4444-8444-444444444444", console: "66666666-6666-4666-8666-666666666666", wantConsole: true},
+			"the server's directory": {directory: admins},
+			"another directory, a console, a typed tenant": {directory: "44444444-4444-4444-8444-444444444444",
+				console: "66666666-6666-4666-8666-666666666666", tenant: "acme", wantConsole: true},
 		} {
 			t.Run(version+", "+name, func(t *testing.T) {
 				// the text boxes' defaults, then the answers a person types (those without a literal default)
@@ -87,6 +88,9 @@ func TestTemplateBootstraps(t *testing.T) {
 				for k, v := range map[string]any{"duckdb": version, "tenantId": c.directory, "apiAppId": "55555555-5555-4555-8555-555555555555",
 					"consoleAppId": c.console} {
 					steps["tenant"][k] = v
+				}
+				if c.tenant != "" {
+					steps["tenant"]["name"] = c.tenant
 				}
 				out := func(name string) any {
 					t.Helper()
@@ -125,7 +129,7 @@ func TestTemplateBootstraps(t *testing.T) {
 					t.Fatalf("the template's bootstrap does not load: %v\n%s", err, body)
 				}
 				b := loaded.Bootstrap
-				if b.Tenant.Name != defaults["tenant"]["name"] || len(b.Channels) != 1 || b.Channels[0].Name != defaults["tenant"]["channel"] ||
+				if b.Tenant.Name != steps["tenant"]["name"] || len(b.Channels) != 1 || b.Channels[0].Name != defaults["tenant"]["channel"] ||
 					b.Channels[0].Kind != "signed" || b.Channels[0].Key != channelSigner || len(b.Versions) != 1 ||
 					b.Versions[0].Version+"|"+strings.Join(b.Versions[0].CAPIs, ",") != version || len(b.Grants) != 1 || b.Issuer == nil ||
 					(b.Issuer.Console != nil) != c.wantConsole || loaded.DefaultTenant() != b.Tenant.Name {

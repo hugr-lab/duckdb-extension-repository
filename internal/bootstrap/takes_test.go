@@ -690,8 +690,8 @@ func (en *env) eventIDs(t *testing.T, tenant, kind string) []string {
 // follows (the coordinator's review); a hold of 0 on a new channel planning nothing; the apply done
 // twice making nothing more; another mode, source or hold refused with nothing written; a source that
 // is none, or was removed, refused; in a tenant the bootstrap did not make, only with -adopt; a hold
-// cleared, a follow and a rule removed since, a rule a follow wrote and one naming a removed source,
-// all made (the coordinator's review).
+// cleared, a follow and a rule removed since, and a rule naming a removed source, all made (the
+// coordinator's review).
 func TestBootstrapFollowsAndRules(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -839,31 +839,23 @@ func TestBootstrapFollowsAndRules(t *testing.T) {
 				t.Fatalf("made again: %+v", ch)
 			}
 
-			// a rule a follow wrote (mode follow), and one naming a removed source, count as none: the
-			// section's rule takes them over (the coordinator's review), the upstream made again
-			must(t, func() error {
-				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
-					_, err := tx.SetChannelRule(ctx, ch.ID, "json", store.TenantSource(beta.ID), store.RuleFollow, "os:1:t")
-					return err
-				})
-			})
+			// a rule naming a removed source counts as none: the section's rule takes it over (the
+			// coordinator's review), the upstream made again
 			if err := en.d.Upstreams.Remove(ctx, authz.OSActor(), "core", 0); err != nil {
 				t.Fatal(err)
 			}
 			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
 				t.Fatal(err)
 			}
-			b.Channels[0].Rules = append(slices.Clone(b.Channels[0].Rules), config.BootstrapRule{Name: "json", Source: "tenant:acme"})
 			res, err = bootstrap.Run(ctx, en.d, b, adopt)
-			if err != nil || planned(res.Plan, "rule", "prod json") != bootstrap.Create || planned(res.Plan, "rule", "prod httpfs") != bootstrap.Create ||
+			if err != nil || planned(res.Plan, "rule", "prod httpfs") != bootstrap.Create ||
 				planned(res.Plan, "upstream", "core") != bootstrap.Create || planned(res.Plan, "rule", "prod tresor") != bootstrap.Same {
 				t.Fatalf("taken over: %+v %v", res.Plan.Items, err)
 			}
 			newCore := en.upstreams(t)[0]
 			rules, err = en.st.ChannelSources(ctx, ch.ID)
-			if err != nil || newCore.ID == core.ID || rules["json"].Source != store.TenantSource(acme.ID) || rules["json"].Mode != store.RuleManual ||
-				rules["httpfs"].Source != store.UpstreamSource(newCore.ID) || rules["httpfs"].Mode != store.RuleAuto {
-				t.Fatalf("the rules taken over: %+v %v", rules, err)
+			if err != nil || newCore.ID == core.ID || rules["httpfs"].Source != store.UpstreamSource(newCore.ID) || rules["httpfs"].Mode != store.RuleAuto {
+				t.Fatalf("the rule taken over: %+v %v", rules, err)
 			}
 		})
 	}
@@ -1009,6 +1001,81 @@ func TestBootstrapTakesPackageType(t *testing.T) {
 			}
 			if len(en.upstreams(t)) != 0 {
 				t.Fatal("written before the refusal")
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 5c-5 (the coordinator's post-PR review): a rule a follow wrote is the section's to
+// take over only when it names the section's source, its mode alone changing: the name stays served,
+// and the placement pass after it keeps the release. Naming another live source it differs, refused
+// with nothing written: taking it over would stop serving the name.
+func TestBootstrapFollowRuleTakeover(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			fsStore, err := fs.Open(filepath.Join(t.TempDir(), "blobs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			bs, err := blob.NewService(ctx, en.st, []blob.Domain{{Name: "default", Kind: "fs", Store: fsStore}},
+				blob.Options{SpoolDir: filepath.Join(t.TempDir(), "spool"), MaxBody: 64 << 20, MaxIngests: 2, Log: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { bs.Close() })
+			en.d.Releases.Blob = bs
+			must(t, func() error {
+				_, err := en.d.Tenants.AddVersion(ctx, authz.OSActor(), "v1.4.1", "release", []string{"v1.2.0"})
+				return err
+			})
+			if _, err := en.d.Tenants.CreateTenant(ctx, authz.OSActor(), "beta", "Beta"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := en.d.Releases.AddToCatalogue(ctx, authz.OSActor(), "beta", bytes.NewReader(built(t, "1.0")), release.AddOptions{Name: "tresor"}); err != nil {
+				t.Fatal(err)
+			}
+			b := section()
+			b.Channels[0].Follows = []config.BootstrapFollow{{Source: "tenant:beta"}}
+			if res, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil || !res.Applied {
+				t.Fatalf("apply: %+v %v", res, err)
+			}
+			pass := func() {
+				(&release.Placer{Service: en.d.Releases, Holder: "test", Log: slog.New(slog.DiscardHandler)}).Once(ctx, false)
+			}
+			served := func(when, mode string) {
+				t.Helper()
+				v, err := en.d.Releases.Source(ctx, authz.OSActor(), "acme", "prod", "tresor")
+				if err != nil || v.Source != "tenant:beta" || v.Mode != mode || v.Current != "1.0" {
+					t.Fatalf("%s: %+v %v", when, v, err)
+				}
+			}
+			pass() // the follow takes tresor: its rule (mode follow) and the release
+			served("the follow's", store.RuleFollow)
+			if err := bootstrap.Rearm(ctx, en.d, authz.OSActor()); err != nil {
+				t.Fatal(err)
+			}
+			adopt := bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1}
+
+			// another live source: refused, naming the follow's, nothing written
+			b.Channels[0].Rules = []config.BootstrapRule{{Name: "tresor", Source: "tenant:acme"}}
+			res, err := bootstrap.Run(ctx, en.d, b, adopt)
+			if it, ok := refusal(res.Plan, "rule", "prod tresor"); !errors.Is(err, bootstrap.ErrRefused) || !ok ||
+				it.Detail != "its source differs (it is tenant:beta, a follow's rule, not tenant:acme)" {
+				t.Fatalf("another source: %v %+v", err, res.Plan.Items)
+			}
+			served("refused", store.RuleFollow)
+
+			// the follow's source: taken over, its mode the section's; the pass after it keeps the release
+			b.Channels[0].Rules = []config.BootstrapRule{{Name: "tresor", Source: "tenant:beta", Mode: store.RuleAuto}}
+			if res, err := bootstrap.Run(ctx, en.d, b, adopt); err != nil || !res.Applied || planned(res.Plan, "rule", "prod tresor") != bootstrap.Create {
+				t.Fatalf("the follow's source: %+v %v", res.Plan.Items, err)
+			}
+			served("taken over", store.RuleAuto)
+			pass()
+			served("after the pass", store.RuleAuto)
+			if evs := en.events(t, "follow.skip"); len(evs) != 0 {
+				t.Fatalf("follow.skip: %+v", evs)
 			}
 		})
 	}

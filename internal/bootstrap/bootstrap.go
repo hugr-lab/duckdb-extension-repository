@@ -1501,11 +1501,12 @@ func (tk takes) signed(cb config.BootstrapChannel, ch *store.Channel, item itemF
 			continue
 		}
 		cur, had := rules[r.Name]
-		// a rule a follow wrote (mode follow), or one naming a removed source, which counts as none
-		// (spec 0053 phase 4d), is absent: the section's rule takes it over (the coordinator's review
-		// of 5c-5)
+		// a rule naming a removed source counts as none (spec 0053 phase 4d): the section's rule takes
+		// it over; one a follow wrote (mode follow) is taken over only when it names the section's
+		// source, a change of its mode alone; naming another live source it differs, since taking it
+		// over would stop serving the name (the coordinator's reviews of 5c-5)
 		live := true
-		if had && cur.Mode != store.RuleFollow {
+		if had {
 			if live, err = tk.d.Store.LiveSource(tk.ctx, cur.Source); err != nil {
 				return err
 			}
@@ -1513,20 +1514,24 @@ func (tk takes) signed(cb config.BootstrapChannel, ch *store.Channel, item itemF
 		switch {
 		case !had:
 			item("rule", key, Create, "%s %s", r.Source, r.Mode)
-		case cur.Mode == store.RuleFollow:
-			item("rule", key, Create, "%s %s (in place of a follow's rule)", r.Source, r.Mode)
 		case !live:
 			label, err := tk.d.Store.SourceLabel(tk.ctx, cur.Source)
 			if err != nil {
 				return err
 			}
 			item("rule", key, Create, "%s %s (in place of a rule of the removed %s)", r.Source, r.Mode, label)
+		case cur.Mode == store.RuleFollow && src != "" && cur.Source == src:
+			item("rule", key, Create, "%s %s (in place of the follow's rule of the source)", r.Source, r.Mode)
 		case src == "" || cur.Source != src:
 			label, err := tk.d.Store.SourceLabel(tk.ctx, cur.Source)
 			if err != nil {
 				return err
 			}
-			item("rule", key, Refused, "its source differs (it is %s, not %s)", label, r.Source)
+			whose := ""
+			if cur.Mode == store.RuleFollow {
+				whose = ", a follow's rule"
+			}
+			item("rule", key, Refused, "its source differs (it is %s%s, not %s)", label, whose, r.Source)
 		case cur.Mode != r.Mode:
 			item("rule", key, Refused, "its mode differs (it is %s, not %s)", cur.Mode, r.Mode)
 		default:
