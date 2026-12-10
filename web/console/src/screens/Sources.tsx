@@ -319,7 +319,7 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
         {fixed ? (
           <Note>A passthrough channel has at most one follow, of its DuckDB core upstream: everything the upstream brings, byte-identical,
             never changed here. The upstream is the server's: while a server administrator's change leaves it private or lazy the channel
-            serves nothing, and serves again once it fits; removing it ends the follow, and the channel serves nothing until it follows a
+            serves and takes nothing, and once it fits again it serves, what arrived meanwhile placed; removing it ends the follow, and the channel serves nothing until it follows a
             public DuckDB core upstream again (an eager mirror or a bundle-mode one).</Note>
         ) : (
           <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
