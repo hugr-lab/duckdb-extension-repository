@@ -45,6 +45,13 @@ run's `catalogue.arrival` and `upstream.rejected`), a bundle's (`bundle.*`) and 
 (`release.place`, `source.set`, `follow.unfit`). Refusals, authentication failures, failures and install events go
 through an asynchronous writer and can be lost in a crash.
 
+An event's `source` names a source by the form that reaches it ([a source's forms](api.md#a-sources-forms),
+spec 0053 phase 5c-1): a live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a
+tenant's source `tenant:<name>`, a deleted tenant's too; never the stored form, nor the form a
+caller typed (a placement or a decision naming a live upstream by `upstream-id:<id>` is told as
+`upstream:<name>`). The label is written when the event is: a source removed later is not
+relabelled in the events written before (a refusal's event names the source as the request did).
+
 Events never carry tokens, signed requests, signer references, credentials or private key
 material. A failure carries an error class, never an error's text: for `storage.gc` and
 `storage.verify`, `error` is `lease`, `implausible`, `domain`, `interrupted` or `error`, and the text
@@ -126,7 +133,7 @@ are all the kinds in `internal/audit`:
 | | `bundle.reset` | `upstream:<name>` | `upstream`, `manifest`, `created_at` (the mark it cleared) |
 | | `bundle.export` | `manifest:<id>` | `plan` (its SHA-256), `manifest`, `manifest_sha256`, `bundle_key` (none when unsigned), `counts` (per outcome, `licenses` carried, and `failed_sources`) |
 | | `bootstrap.apply`, `bootstrap.accept`, `bootstrap.rearm` | `tenant:<name>` | `tenant`, `digest`; apply: `source` (the configuration's file, `env:NAME`, or empty), `version`, `host`, `created` (what was made, by kind; last, so a long list is cut first); accept: `previous`. `serve`'s apply has the actor `system:bootstrap`, and so do the events of the objects it makes |
-| | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none; `upstream:(removed)` when a follow or a placement by hand replaced a removed source's rule), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`; `manual` for a placement by hand writing the name's rule with its release, spec 0053); sources as `tenant:<tenant>`, `upstream:<name>` (spec 0031) |
+| | `source.set` | `channel:<channel>/ext:<name>` | `name`, `source`, `before` (`""`: none; a removed source's form, `upstream-id:<id>` or `tenant:<name>`, when a follow or a placement by hand replaced a removed source's rule), `mode` (the rule's after an administrator's switch, spec 0033; `follow` when a follow took the name, actor `system:placement`; `manual` for a placement by hand writing the name's rule with its release, spec 0053); sources as `tenant:<tenant>`, `upstream:<name>` (spec 0031) |
 | | `source.clear` | `channel:<channel>/ext:<name>` | `name`, `before` |
 | | `release.source` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `name`, `before`, `source`: written before slots had a source (spec 0033): the name's source brought a body the slot held from another source, and took its release |
 | Attachments and keys | `attachment.add` | `ext:<name>/attachment:<id>` | `source` (the entry's, as its writer names it), `body_hash`, `kind`, `written_by` (`source` or `server`), `size`, `package_type` (another type's), and `key` and `fingerprint` (a publisher key's attachment: the key's id and fingerprint). A tenant's own act is told in the tenant only; the server's (a server administrator's or the OS's) at the server and in the source's tenant (spec 0053 phase 5b-2) |
@@ -138,7 +145,7 @@ are all the kinds in `internal/audit`:
 | | `credential.remove` | `credential:<name>` | `name` |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
 | | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`, `key` (a publisher key's request: the key's id); for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
-| | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, as builds store it: `upstream:<id>`, `tenant:<id>`, another tenant's too, spec 0053 phase 5b-5; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
+| | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, by its form: `upstream:<name>`, `tenant:<name>`, another tenant's too, spec 0053 phase 5c-1; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
 | | `extension.use` | `channel:<channel>/ext:<name>` | `version`, `platform`, `duckdb_version`, `license`, `status`, `events` |
 | | `request.failed` | `route:<route>` | `route`, `status`, `count`, `key` (a publisher key's request) |
 | Storage | `storage.gc` | `domain:<domain>` | `domain`, `builds`, `bodies`, `marked` (streams and icons), `streams`, `icons` (entries' icons deleted, spec 0036), `tmp`, `attachments`, `uploads`, `chunks` (bundle uploads' chunks), `bytes`, `claims`, `resolved`, `dry_run`, `error` |
@@ -414,9 +421,9 @@ GET /api/v1/tenants/{t}/stats/releases?channel=&extension=
 
 - `from` and `to` are days (`YYYY-MM-DD`); the default is the 30 days up to today; at most 366 days.
 - `group` defaults to `day`; `version` brings `extension` with it. `installers` is absent when
-  grouping by `duckdb_version`. `source` is answered as a label (`upstream:<name>`,
-  `tenant:<tenant>`; `upstream:(removed)` for a removed one), `unknown` for what was
-  counted before kista recorded the source.
+  grouping by `duckdb_version`. `source` is answered by its form (`upstream:<name>`,
+  `tenant:<tenant>`; a removed upstream's `upstream-id:<id>`, a deleted tenant's `tenant:<name>`),
+  `unknown` for what was counted before kista recorded the source.
 - A query over more than 100,000 stored rows is refused (`400`): narrow it.
 - The statistics are of one [package type](concepts.md#packages-and-package-types), `?type=`
   (`duckdb_extension` by default): the rows of that type's channels; a `?channel=` of another type

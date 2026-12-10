@@ -293,13 +293,13 @@ A tenant's routes:
 
 | Route | Who |
 | --- | --- |
-| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&written_by=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors: the documents the tenant sees. `written_by` is `source` or `server` (`origin` is gone: `400`); `source` (any source, spec 0053 phase 5b-5: `tenant:<a tenant>`, `upstream:<name>`, `upstream-id:<id>`; the three rules still decide what is listed) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
+| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&written_by=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors: the documents the tenant sees. `written_by` is `source` or `server` (`origin` is `400`, naming `written_by`); `source` (any source, spec 0053 phase 5b-5: `tenant:<a tenant>`, `upstream:<name>`, `upstream-id:<id>`; a deleted tenant's, `tenant:<name>`, a server administrator's always and the tenant's principals' while the [sources list](catalogue.md#the-sources-a-tenant-reads) names it, spec 0053 phase 5c-1; one that names no source `400`; the three rules still decide what is listed) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
 | `GET …/extensions/{ext}/attachments/{id}` | the same: the record, with its ETag |
 | `GET …/extensions/{ext}/attachments/{id}/content` | the same: the document, as a download |
 | `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; the tenant's publisher keys too: a document of the tenant's own source, never a report; a server administrator's token writes as the server |
 | `POST …/extensions/{ext}/attachments/{id}/readers`, `/administrators` (`If-Match`) | tenant administrators, of the tenant's own source's documents; a server administrator, any |
 | `DELETE …/extensions/{ext}/attachments/{id}` | tenant administrators, the extension's administrators, of the tenant's own source's documents; a server administrator, any |
-| `GET /api/v1/tenants/{t}/documents[?cursor=&limit=]` | server administrators, the tenant's administrators and auditors: the entries whose documents the tenant sees beyond its own source's (`source`, `name`, `package_type` when not the default, `set_by`, `set_at`), paged by type, source and name; `source` in the server's naming to a server administrator (`tenant:<name>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>`, so its row clears by its id), in the tenant's to its own principals |
+| `GET /api/v1/tenants/{t}/documents[?cursor=&limit=]` | server administrators, the tenant's administrators and auditors: the entries whose documents the tenant sees beyond its own source's (`source`, `name`, `package_type` when not the default, `set_by`, `set_at`), paged by type, source and name; `source` by [its form](api.md#a-sources-forms) (`tenant:<name>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>`, so its row clears by its id) |
 
 The server's routes, a server administrator's; `{source}` is `tenant:<name>`, `upstream:<name>`, or
 a removed upstream's `upstream-id:<id>` (its `id`, which its answer and `kista admin upstream show`
@@ -315,9 +315,9 @@ give; spec 0053 phase 5b-5):
 | `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | the tenant sees the entry's documents: `201` (a new row) or `200`, the row's `source` as named; `documents.set` in the tenant, at the server and in the source's tenant |
 | `DELETE /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` | no longer: `204`, `404` without a row; `documents.clear` likewise |
 
-A document's answer names its `source` as the caller names sources (a tenant: every tenant's source
-and live upstream by name, a removed upstream as `upstream:(removed)`; the server's routes: a live
-upstream as `upstream:<name>`, a removed one as `upstream-id:<id>`) and `written_by`; `attached_by` to the server's
+A document's answer names its `source` by [its form](api.md#a-sources-forms), for every caller (a
+live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's source
+`tenant:<name>`, a deleted tenant's too: spec 0053 phase 5c-1) and `written_by`; `attached_by` to the server's
 routes, and to a tenant for its own source's documents and the server's (whose writer it sees as
 `server`, as its events show the actor), never another source's principal.
 

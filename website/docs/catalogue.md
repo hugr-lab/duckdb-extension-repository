@@ -150,8 +150,13 @@ purge of its build is `404`; only its tenant (or a server administrator) takes b
 
 A removed source brings no new release: a follow of a removed upstream (by `upstream-id:<id>`) is
 `400` ("… was removed"), and so is a placement by hand of a removed source's build ("… was removed:
-it brings no new release"), in every channel. A deleted tenant's name answers as an unknown one
-("… is no source"): deletion history is not read by typing names. When a tenant's deletion starts,
+it brings no new release"), in every channel. A deleted tenant's name answers a follow, a rule, a
+placement or a decision as an unknown one ("… is no source"). Its entries stay readable (spec 0053
+phase 5c-1): a tenant's administrators read an entry, its metadata and its documents by
+`tenant:<name>` while the [sources list](#the-sources-a-tenant-reads) names it (a build of it is in
+the catalogue), so deletion history is not read by typing names; a server administrator reads them
+always, in the server's view of any tenant, and purges its builds there (`DELETE
+/api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). When a tenant's deletion starts,
 the other tenants' follows of its source and their decisions of it go, each follower told
 (`follow.clear`, "its tenant was deleted"), and the channels that followed it or whose rules name it
 are read again; the releases they took stay, and so do the licences of them
@@ -162,14 +167,17 @@ are read again; the releases they took stay, and so do the licences of them
 `GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators;
 `kista admin catalogue sources <tenant>`) lists, by kind and name, the sources with at least one
 build in the catalogue (removed ones too), the tenant's own source, marked `"own": true`, and every
-live upstream, the server's (none is a tenant's own). Each has its `source` as routes name it
-(`tenant:<name>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>`), `kind`, `name`,
+live upstream, the server's (none is a tenant's own). Each has its `source` by the form that reaches
+it, the label every answer and event gives it ([a source's forms](api.md#a-sources-forms)): a live
+upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's source `tenant:<name>`, a
+deleted tenant's too; then `kind`, `name`,
 `removed`, and a live upstream's `upstream`
 (`kind`, `mode`, a mirror's `fetch`, `visibility`: what a follow and a passthrough channel depend
 on), never its prefix, credential, keys, platforms, entries or cells. A source it does not list
 (another tenant with no build yet) is still followed or ruled by typing its name. The console's
 **Follow a source** suggestions (the live tenants and every live upstream) and a new passthrough
-channel's upstream choice (the upstreams that fit) read it.
+channel's upstream choice (the upstreams that fit) read it, and the console shows a removed source
+as "`<name>` (removed)" (an entry of it has a page, as any entry has).
 
 ### Choose versions by hand
 

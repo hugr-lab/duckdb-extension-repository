@@ -193,6 +193,50 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 75)
 
+### One label for a source, a deleted tenant's builds, what kista says (spec 0053, phase 5c-1)
+
+No migration: the schema stays at 75.
+
+- **One label for a source** ([a source's forms](../api.md#a-sources-forms)): every answer and
+  event names a source by the form that reaches it. A removed upstream is `upstream-id:<id>` in a
+  tenant's answers too (they said `upstream:(removed)`: the catalogue's entries, a channel's
+  sources and their `serving` and `available`, releases, follows, decisions, blocks' builds, the
+  retention plan, statistics grouped by `source`, documents and the visibility rows, a follow's
+  `follow.skip` `winner`, `source.set`'s `before`); a deleted tenant's source is `tenant:<name>`
+  in lists too (they said `tenant:(removed)`). A client comparing a `source` with
+  `upstream:(removed)` or `tenant:(removed)` compares with these forms, and tells a deleted tenant
+  by the [sources list](../catalogue.md#the-sources-a-tenant-reads)'s `removed`.
+  `?source=upstream:(removed)` on the catalogue names no source: it matches nothing.
+- **Events name the source resolved, when they are written**: the `install` event's `source` was
+  the stored form (`upstream:<id>`, `tenant:<id>`) and is now `upstream:<name>` or `tenant:<name>`;
+  a placement by hand (`release.place`) and a decision (`decision.set`, and the decision's answer)
+  named the source as the caller typed it (`upstream-id:<id>` of a live upstream, say) and now name
+  it `upstream:<name>`. An event written before a source's removal keeps the label it had.
+- **A deleted tenant's builds**: a server administrator reads a deleted tenant's entries, their
+  metadata and icons and their documents (`?source=tenant:<name>`) on a tenant's routes too (the
+  console's server view of any tenant), and purges its builds there (the console's **Purge…**, on
+  the server's route `DELETE /api/v1/catalogue/builds/{id}`); a tenant's principals read them while
+  the sources list names the deleted tenant (a build of it is in the catalogue): those reads
+  answered as for an unknown name before. A follow, a rule, a placement or a decision of a deleted
+  tenant is still `400` "… is no source".
+- **What kista says names no history**: a removed command or flag no longer prints a line naming
+  its replacement; it is an unknown one, a usage error (exit `2`, the usage). This page maps each to
+  what is, in the section that removed it: `release add`, `release promote`, `release place
+  -early`, `upstream add -channel`, `upstream hold` and `publisher hold` (phase 4d); `publisher …`,
+  `-domain`, and `tenant limits -bytes|-upstreams|-publishers` (phase 5a); `catalogue withdraw`,
+  `catalogue purge <tenant> <build-id>`, `upstream revocations`, `upstream revocation lift`,
+  `upstream add -revocations`, `tenant publisher-key remove -purge-held` (phase 5b-1);
+  `client-key` (phase 5b-4); every `upstream …` and `bundle …` command given a tenant, and `bundle
+  import -any-tenant` (phase 5b-6). `publish.providers` is an unknown key in the configuration,
+  refused at start as any is (its message no longer names trusted publishing); a `publisher:`
+  principal in a grant is an unknown principal kind (`400`, naming the kinds there are);
+  `?purge_held=` on a key's removal is answered by the route's one refusal, "the parameter is
+  take_back_since, once"; `?origin=` on the documents' lists stays `400`, its text now "written_by
+  (source or server) names a document's writer".
+- **`blocked` leaves the cells**: no intake records a cell `blocked` (since phase 5b-6), and
+  `?outcome=blocked` (`kista admin upstream cells -outcome blocked`) is now `400`, naming the
+  outcomes; the console's outcome filter no longer offers it.
+
 ### Upstreams and bundles at the server (spec 0053, phase 5b-6)
 
 An upstream is the server's: a server administrator adds and changes it at `/api/v1/upstreams…`,
@@ -229,7 +273,7 @@ and any tenant's channel follows it, takes a name from it by a rule, or places i
     upload's body takes no `any_tenant`.
   - Every `kista admin upstream …` and `kista admin bundle …` command takes no tenant: `upstream add
     <name> …`, `bundle import <file>`, `bundle plan`, `bundle export -plan …`. The old form, and
-    `bundle import -any-tenant`, exit `2`, naming the new one. A channel still follows with
+    `bundle import -any-tenant`, exit `2`, a usage error. A channel still follows with
     `kista admin channel follow <tenant>/<channel> upstream:<name>`.
   - An upstream's entry's metadata is read and written by a server administrator at `GET` and `PUT
     /api/v1/catalogue/{source}/extensions/{ext}/meta` (any source, a deleted tenant's too), or
@@ -398,7 +442,7 @@ its `private_key_jwt` assertion with the server's one **client key**, the settin
     key at `GET /api/v1/credentials/client-key`.
   - `tenant:<name>` as an upstream's credential: a row is named by its bare name (an upstream is a
     server administrator's from phase 5b-6, above).
-  - `kista admin client-key add|list|retire`: it exits `2`, naming `upstreams.client_key`.
+  - `kista admin client-key add|list|retire`: it exits `2`, a usage error; the client key is `upstreams.client_key`.
   - The event kinds `client_key.add` and `client_key.retire` (a `kind` filter naming them is `400`);
     `credential.add`, `credential.change` and `credential.remove` are server events, with
     `allow_public` in place of `key` and `fingerprint` (a change also in the tenants whose upstreams
@@ -561,13 +605,13 @@ alone.
     (now `…/catalogue/extensions/{ext}/versions/{v}/take-back` on the tenant's route, or
     `/api/v1/catalogue/{source}/…/take-back`, the server's), `…/upstreams/{name}/revocations[/{build}]`,
     an upstream's `revocations` member at creation (`400`, an unknown member), `?purge_held=true` on a
-    key's removal (`400`, naming `take_back_since`); the catalogue's `revoked` list, a build's
+    key's removal (`400`: `take_back_since` is the one parameter); the catalogue's `revoked` list, a build's
     `revoked_at`, the problem type `revoked`; `older_than_source`'s `revocations_unknown`. A build's
     `withdrawn_reason` stays in the catalogue's answers, now read from the take-back's row, for
     every source and every reader, and a release of a taken-back build carries it too.
   - The CLI's `REVOKED` columns (`catalogue list`, `catalogue show`): gone, and `WITHDRAWN` is now
     `TAKEN BACK`; scripts reading the columns by position or name adjust.
-  - The removed commands and flags, which exit `2` naming their replacement: `catalogue withdraw`
+  - The removed commands and flags, which exit `2` (a usage error), with their replacements: `catalogue withdraw`
     (`catalogue take-back <source> <name> <version> -reason <text>`, `catalogue lift <source> <name>
     <version>`), `catalogue purge <tenant> <build-id>` (`catalogue purge <build-id>`), `upstream
     revocations`, `upstream revocation lift`, `upstream add -revocations`, `tenant publisher-key
@@ -785,7 +829,7 @@ signs with the tenant's **publisher keys** ([Publishing](../publishing.md#publis
     logs the change once, and `kista admin bootstrap` (`-dry-run` too) exits `1` until `-accept`
     ([bootstrap](../configuration.md#bootstrap));
   - `-domain` in `tenant create`, `blob verify` and `blob gc`, and `-bytes`, `-upstreams` and
-    `-publishers` in `tenant limits`: refused (exit `2`, naming what replaces them);
+    `-publishers` in `tenant limits`: refused (exit `2`, a usage error);
   - `storage_domain` in `POST /api/v1/tenants`, and `bytes`, `upstreams` and `publishers` in a
     tenant's limits (`PUT …/limits`, `POST /api/v1/tenants`'s `limits`): refused (`400`). A client
     that sends every limit drops these three first.
@@ -995,8 +1039,7 @@ No migration. Limits that were fixed in the code are settings, with the values t
   without a channel and the channels following the publisher), `-early`, `-unchecked`, the hold
   commands and routes, event filters naming the removed kinds, and a match on the problem type
   `…/held`. A removed command or flag (`release add`, `release promote`, `upstream hold`,
-  `publisher hold`, `release place -early`, `upstream add -channel`) exits `2`, printing one line
-  naming its replacement before the usage.
+  `publisher hold`, `release place -early`, `upstream add -channel`) exits `2`, a usage error.
 
 ### Follow modes, passthrough channels and the developer kit's route (spec 0053, phase 4c)
 

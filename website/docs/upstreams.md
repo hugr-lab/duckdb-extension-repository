@@ -166,7 +166,9 @@ An upstream's name is unique on the server (`409` otherwise, "an upstream of the
 server"; the [bootstrap](#from-the-bootstrap) reuses one of the same spec and refuses another):
 `upstream:<name>` names one source for every tenant. A name shaped as an id (a UUID) is refused
 (`400`, "… is shaped as an id (a UUID): choose another"), so `upstream:<…>` never reads as an id. A
-removed one's name is free again, its source then named by its id, `upstream-id:<id>`.
+removed one's name is free again, its source then named by its id, `upstream-id:<id>`, in every
+answer and event from then on ([a source's forms](api.md#a-sources-forms)); its entries keep their
+pages, by that form, and the console shows the source as "`<name>` (removed)".
 
 | Flag | Field | Meaning |
 | --- | --- | --- |
@@ -251,10 +253,10 @@ Every route is a server administrator's, and no command names a tenant.
 
 `POST /{name}/extensions` on an existing name replaces its `versions` and `eager` (`200`). An
 upstream's answer, and `upstream list` and `upstream show`, carry its `id`, which names its source
-once it is removed (`upstream-id:<id>`). The server's catalogue routes ([take-backs](#take-backs),
-the [server licence rows](licensing.md#server-rows), the server's documents) name a live upstream
-`upstream:<name>` and a removed one `upstream-id:<id>`, and take either; a source they do not find
-is `404`, the detail naming the forms.
+once it is removed (`upstream-id:<id>`). Every route and answer, a tenant's and the server's (the
+catalogue, [take-backs](#take-backs), the [licences](licensing.md#server-rows), documents, events),
+names a live upstream `upstream:<name>` and a removed one `upstream-id:<id>`, and takes either for
+a live one; a source the server's routes do not find is `404`, the detail naming the forms.
 The upstream's `ETag` moves with every change to it or its lists; a sync does not move it. A change
 takes the upstream's own lock (`kista/upstream/<id>`, which its intake and the inserts of its builds
 into channels take too; no lock spans the server's upstreams), is an `upstream.change` event at the
@@ -390,7 +392,8 @@ neither landed nor unchanged. A lazy mirror's run also counts `not_asked` (cells
 did not fetch and never fetched, as the cells API lists them) and `busy` (cells another fetch held,
 skipped). A run without room counts `skipped_at_limit` ([A run at a full catalogue](#a-run-at-a-full-catalogue)).
 
-**Cell outcomes** (`upstream cells`, `GET …/cells?outcome=`):
+**Cell outcomes** (`upstream cells`, `GET …/cells?outcome=`; another outcome is `400`, naming these:
+no intake consults a tenant's block, which acts at placement and serving):
 
 | Outcome | Meaning |
 | --- | --- |
@@ -399,7 +402,6 @@ skipped). A run without room counts `skipped_at_limit` ([A run at a full catalog
 | `conflict` | the upstream's slot holds another body; the version is immutable within its source |
 | `missing` | the upstream answered `404` (also a private upstream without the grant) |
 | `rejected` | a check failed: signature, footer, format or entry point |
-| `blocked` | not recorded by an intake (a tenant's block acts at placement and serving); a filter for it lists nothing |
 | `taken_back` | the version, or this body, is [taken back](#take-backs) from the upstream's source here: nothing of it lands; recorded with the source's ETag, so the next run asks conditionally and downloads nothing while the source answers the same |
 | `failed` | the fetch failed (network, size, rate, the upstream's `401`/`403`), the catalogue's use could not be read, or the source's [full catalogue](#a-run-at-a-full-catalogue) refused it; retried by the next run |
 | `not_asked` | a lazy mirror's cell nobody asked for, of no eager entry, never fetched: listed only with `?outcome=not_asked`, never stored |
@@ -713,8 +715,10 @@ keep a body out of a tenant's channels whatever brings it, the tenant's administ
 (the tenant's administrators: its own source's rows) and `GET
 /api/v1/catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=]` (server
 administrators; `kista admin catalogue take-backs [-source s] [-name n]`), paged by `next`. A row:
-`id`, `source`, `package_type` (omitted for the default), `name`, `version`, `platform`,
-`body_hash`, `by`, `reason`, `taken_at` (the latest take-back's: who, why and when go together).
+`id`, `source` (by [its form](api.md#a-sources-forms): a removed upstream's `upstream-id:<id>`, a
+deleted tenant's `tenant:<name>`, so a row lifts by the source it names), `package_type` (omitted
+for the default), `name`, `version`, `platform`, `body_hash`, `by`, `reason`, `taken_at` (the latest
+take-back's: who, why and when go together).
 
 **Lifting** is a server administrator's alone, per version, whoever took it back: `DELETE
 /api/v1/catalogue/take-backs?source=&name=&version=[&type=]` (`kista admin catalogue lift <source>
