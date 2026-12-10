@@ -1,3 +1,4 @@
+{{- $c := include "kista.config" . | fromYaml -}}
 kista {{ include "kista.version" . }}, release {{ .Release.Name }}; kista in namespace {{ include "kista.namespace" . }}.
 
 Wait for the pods to be ready:
@@ -5,12 +6,18 @@ Wait for the pods to be ready:
 
 The first administration, in a pod (the image has no shell; kubectl exec runs kista directly):
   alias ka='kubectl -n {{ include "kista.namespace" . }} exec -i deploy/{{ include "kista.fullname" . }} -- /kista admin -config /etc/kista/kista.yaml'
-  ka migrate                                 # a single-tenant server: its one tenant, main, made on a fresh store
-  ka channel create main/prod -kind signed   # served at https://<host>/prod
+{{- if dig "serve" "multi_tenant" false $c }}
+  ka migrate
+  ka tenant create acme                      # a multi-tenant server: each tenant made by hand
+  ka channel create acme/prod -kind signed   # served at https://<host>/acme/prod
+{{- else }}
+{{- $t := dig "serve" "default_tenant" "main" $c }}
+  ka migrate                                 # a single-tenant server: its one tenant, {{ $t }}, made on a fresh store
+  ka channel create {{ $t }}/prod -kind signed   # served at https://<host>/prod
+{{- end }}
 
 Anyone who may exec into these pods, create Jobs or read Secrets in this namespace acts as kista's
 server administrator: the namespace's RBAC is the boundary.
-{{- $c := include "kista.config" . | fromYaml }}
 {{- range (dig "signers" "sources" list $c) }}
 {{- if eq (toString .kind) "kubesecret" }}
 

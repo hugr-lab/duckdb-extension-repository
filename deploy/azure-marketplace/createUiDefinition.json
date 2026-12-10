@@ -195,7 +195,7 @@
                   "message": "Lower-case letters, digits and hyphens."
                 },
                 {
-                  "regex": "^(?!(api|admin|healthz|readyz|metrics|static|ui|livez|v2|auth|oauth|login|assets)$)",
+                  "regex": "^(?!(?:api|admin|healthz|readyz|metrics|static|ui|livez|v2|auth|oauth|login|assets)$)[a-z0-9-]*$",
                   "message": "A reserved name: kista keeps it for a route at the server's root."
                 }
               ]
@@ -214,7 +214,7 @@
                   "message": "Lower-case letters, digits and hyphens."
                 },
                 {
-                  "regex": "^(?!(api|admin|healthz|readyz|metrics|static|ui|livez|v2|auth|oauth|login|assets)$)",
+                  "regex": "^(?!(?:api|admin|healthz|readyz|metrics|static|ui|livez|v2|auth|oauth|login|assets)$)[a-z0-9-]*$",
                   "message": "A reserved name: kista keeps it for a route at the server's root."
                 },
                 {
