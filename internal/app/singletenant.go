@@ -20,7 +20,9 @@ import (
 // admin always runs, as the tool that fixes one.
 
 // SingleTenantRefusal is why kista serve does not start single-tenant on the store's tenants (spec
-// 0051), naming the rows and the settings; "" when it may. T is the server's tenant.
+// 0051), naming the rows and the settings; "" when it may. T is the server's tenant. Another default
+// tenant is offered only where it would start: the one live tenant, a name a tenant may have, and
+// only when no other row holds the host's short prefixes.
 func SingleTenantRefusal(ts []store.Tenant, def string) string {
 	var live []string // another tenant, active or suspended
 	holder := ""      // the row with the short-prefix mark, the tenant's own included
@@ -37,24 +39,23 @@ func SingleTenantRefusal(ts []store.Tenant, def string) string {
 			live = append(live, t.Name)
 		}
 	}
-	// another default tenant is a way out only for the one live tenant, and only when no other row
-	// holds the host's short prefixes
+	tLive := tPhase == store.TenantActive || tPhase == store.TenantSuspended
 	other := ""
-	if len(live) == 1 && (holder == "" || holder == live[0]) {
+	if len(live) == 1 && !tLive && (holder == "" || holder == live[0]) && store.ValidNewName(live[0]) == nil {
 		other = live[0]
 	}
-	tLive := tPhase == store.TenantActive || tPhase == store.TenantSuspended
 	var why []string
 	if len(live) > 0 {
 		s := fmt.Sprintf("tenant %s is active or suspended, and this server is single-tenant (its tenant is %s: serve.default_tenant, "+
 			"or main when it names none): set serve.multi_tenant: true for a server of several tenants", strings.Join(live, ", "), def)
-		if other != "" && !tLive {
+		if other != "" {
 			s += fmt.Sprintf(", or serve.default_tenant: %s, its one tenant", other)
 		}
 		why = append(why, s)
 	}
 	if tPhase == store.TenantDeleting || tPhase == store.TenantDeleted {
-		s := fmt.Sprintf("tenant %s, this single-tenant server's tenant, is %s: set serve.multi_tenant: true", def, tPhase)
+		s := fmt.Sprintf("tenant %s, this single-tenant server's tenant, is %s, and a deleted tenant's name is never made again: "+
+			"set serve.multi_tenant: true", def, tPhase)
 		if other != "" {
 			s += fmt.Sprintf(", or serve.default_tenant: %s", other)
 		}
@@ -63,7 +64,7 @@ func SingleTenantRefusal(ts []store.Tenant, def string) string {
 	if holder != "" && holder != def {
 		s := fmt.Sprintf("tenant %s holds this host's short prefixes (a single-tenant server served it here first, and a short "+
 			"address names its channels for good): set serve.multi_tenant: true", holder)
-		if slices.Contains(live, holder) {
+		if holder == other {
 			s += fmt.Sprintf(", or serve.default_tenant: %s", holder)
 		}
 		why = append(why, s)
@@ -74,8 +75,9 @@ func SingleTenantRefusal(ts []store.Tenant, def string) string {
 // FreshTenant makes a single-tenant server's tenant on a fresh store (spec 0051): when the store
 // holds no tenant row at all and the bootstrap section is not the tenant's, kista admin migrate and
 // the start of kista serve make it, with tenant create's defaults, as the bootstrap's actor (the
-// event tenant.create). It reports whether it made it; another replica's make is no error. A
-// multi-tenant server makes none.
+// event tenant.create), marked (tenants.Service marks a single-tenant server's tenant where it makes
+// it). It reports whether it made it; another replica's make is no error. A multi-tenant server
+// makes none.
 func FreshTenant(ctx context.Context, cfg config.Config, st *store.Store) (bool, error) {
 	def := cfg.DefaultTenant()
 	if def == "" || cfg.Bootstrap.Tenant.Name == def {
@@ -94,8 +96,9 @@ func FreshTenant(ctx context.Context, cfg config.Config, st *store.Store) (bool,
 }
 
 // startSingleTenant is kista serve's start on a single-tenant server before its bootstrap: the
-// refusals, and the tenant made on a fresh store. Not making it is logged with the one command to
-// run, and the server starts (its channels answer 404 until the tenant is there).
+// refusals, and the tenant made on a fresh store. A make that fails refuses the start (the
+// orchestrator starts it again); a store that is not fresh and has no row of the tenant (deleted
+// tenants' rows alone) refuses it too, unless the bootstrap section is the tenant's and makes it.
 func startSingleTenant(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger) error {
 	def := cfg.DefaultTenant()
 	ts, err := st.ListTenants(ctx)
@@ -106,11 +109,20 @@ func startSingleTenant(ctx context.Context, cfg config.Config, st *store.Store, 
 		return fmt.Errorf("serve: %s", why)
 	}
 	made, err := FreshTenant(ctx, cfg, st)
-	switch {
-	case err != nil:
-		log.Error("serve: the single-tenant server's tenant could not be made: run kista admin tenant create "+def, "tenant", def, "error", err)
-	case made:
+	if err != nil {
+		return fmt.Errorf("serve: making the single-tenant server's tenant %s on a fresh store: %w", def, err)
+	}
+	if made {
 		log.Info("serve: a fresh store: made the single-tenant server's tenant", "tenant", def)
+		return nil
+	}
+	if len(ts) > 0 && !slices.ContainsFunc(ts, func(t store.Tenant) bool { return t.Name == def }) && cfg.Bootstrap.Tenant.Name != def {
+		names := make([]string, len(ts))
+		for i, t := range ts {
+			names[i] = t.Name
+		}
+		return fmt.Errorf("serve: the store holds deleted tenants (%s) and no tenant %s, this single-tenant server's tenant: it is made "+
+			"on a fresh store only; make it with kista admin tenant create %s", strings.Join(names, ", "), def, def)
 	}
 	return nil
 }

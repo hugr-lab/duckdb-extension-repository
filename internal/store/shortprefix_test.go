@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -106,4 +108,102 @@ func TestNewNameRule(t *testing.T) {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
+}
+
+// Spec 0051's lock on every dialect: eight servers of eight tenants marking at once, five times, mark
+// one row; the seven others are refused (ErrShortPrefix) with nothing written (the reviewer's probe:
+// without the lock two marks pass).
+func TestShortPrefixMarkConcurrent(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		for round := range 5 {
+			s := e.Open(t)
+			const n = 8
+			for i := range n {
+				if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+					return tx.CreateTenant(ctx, &store.Tenant{Name: fmt.Sprintf("t%d", i)})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			errs := make([]error, n)
+			for i := range n {
+				wg.Go(func() {
+					<-start
+					errs[i] = s.MarkShortPrefix(ctx, fmt.Sprintf("t%d", i))
+				})
+			}
+			close(start)
+			wg.Wait()
+			ok, refused := 0, 0
+			for _, err := range errs {
+				switch {
+				case err == nil:
+					ok++
+				case errors.Is(err, store.ErrShortPrefix):
+					refused++
+				default:
+					t.Fatalf("round %d: %v", round, err)
+				}
+			}
+			if m, err := store.CountRaw(ctx, s, "tenants", "short_prefix_at IS NOT NULL"); err != nil || m != 1 || ok != 1 || refused != n-1 {
+				t.Fatalf("round %d: marked %d, ok %d, refused %d, %v", round, m, ok, refused, err)
+			}
+		}
+	})
+}
+
+// Spec 0051 on every dialect: no tenant is made with the name of a channel of the tenant holding the
+// short-prefix mark (<public_url>/<name> is that channel for good); a channel of a tenant that holds
+// nothing, or a name no such channel has, is no conflict.
+func TestShortPrefixChannelName(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		mk := func(name string) error {
+			return s.InTx(ctx, "", func(tx *store.Tx) error { return tx.CreateTenant(ctx, &store.Tenant{Name: name}) })
+		}
+		channel := func(tenant, name string) {
+			t.Helper()
+			tn, err := s.GetTenant(ctx, tenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+				return tx.CreateChannel(ctx, &store.Channel{TenantID: tn.ID, Name: name, Kind: store.ChannelSigned})
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, n := range []string{"main", "acme"} {
+			if err := mk(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		channel("main", "prod")
+		channel("acme", "beta")
+		if err := mk("prod"); err != nil {
+			t.Fatalf("before the mark: %v", err)
+		}
+		if err := s.MarkShortPrefix(ctx, "main"); err != nil {
+			t.Fatal(err)
+		}
+		channel("main", "stage")
+		if err := mk("stage"); !errors.Is(err, store.ErrShortPrefix) || !strings.Contains(err.Error(), "a channel of tenant main") {
+			t.Fatalf("a tenant named as the holder's channel: %v", err)
+		}
+		if err := mk("beta"); err != nil {
+			t.Fatalf("a channel of a tenant that holds nothing: %v", err)
+		}
+		if err := s.InTx(ctx, "", func(tx *store.Tx) error {
+			for name, want := range map[string]string{"stage": "main", "beta": "", "nothing": ""} {
+				if holder, err := tx.ShortPrefixChannel(ctx, name); err != nil || holder != want {
+					t.Errorf("ShortPrefixChannel(%s) = %q %v", name, holder, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

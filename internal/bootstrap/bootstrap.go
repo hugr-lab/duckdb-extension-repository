@@ -422,10 +422,35 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 	t, err := d.Store.GetTenantAny(ctx, tb.Name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		if err := store.ValidNewName(tb.Name); err != nil { // spec 0051: a creation rule
-			item("tenant", tb.Name, Refused, "%v", err)
-		} else {
-			item("tenant", tb.Name, Create, "")
+		// spec 0051: the creation rules, the short-prefix holder's channels among them
+		holder, herr := d.Store.ShortPrefixChannel(ctx, tb.Name)
+		switch {
+		case herr != nil:
+			return p, herr
+		case store.ValidNewName(tb.Name) != nil:
+			item("tenant", tb.Name, Refused, "%v", store.ValidNewName(tb.Name))
+		case holder != "":
+			item("tenant", tb.Name, Refused, "the name is a channel of tenant %s, which holds the host's short prefixes: "+
+				"<public_url>/%s is its channel for good", holder, tb.Name)
+		default:
+			// a single-tenant server's tenant is marked where it is made: refused when another row is
+			marked := ""
+			if d.Tenants != nil && d.Tenants.DefaultTenant != "" {
+				ts, err := d.Store.ListTenants(ctx)
+				if err != nil {
+					return p, err
+				}
+				for _, x := range ts {
+					if !x.ShortPrefixAt.IsZero() && marked == "" {
+						marked = x.Name
+					}
+				}
+			}
+			if marked != "" {
+				item("tenant", tb.Name, Refused, "tenant %s holds the host's short prefixes", marked)
+			} else {
+				item("tenant", tb.Name, Create, "")
+			}
 		}
 	case err != nil:
 		return p, err

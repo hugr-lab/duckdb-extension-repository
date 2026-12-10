@@ -399,6 +399,13 @@ func (t *Tx) CreateTenant(ctx context.Context, tn *Tenant) error {
 	}) || !utf8.ValidString(tn.DisplayName) {
 		return fmt.Errorf("%w: a display name is at most 200 bytes of printable text", ErrInvalid)
 	}
+	// spec 0051: the short-prefix holder's channels keep their short addresses, on any server
+	if holder, err := t.ShortPrefixChannel(ctx, tn.Name); err != nil {
+		return err
+	} else if holder != "" {
+		return fmt.Errorf("%w: the name %s is a channel of tenant %s, which holds them: <public_url>/%s is its channel for good",
+			ErrShortPrefix, tn.Name, holder, tn.Name)
+	}
 	if tn.State == "" {
 		tn.State = TenantActive
 	}

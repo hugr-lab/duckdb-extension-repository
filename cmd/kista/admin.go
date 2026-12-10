@@ -250,7 +250,8 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                               take a signed bundle into the server's bundle-mode upstreams
   bundle export -plan <plan.json> (-key <key.pem> | -unsigned) -o <out> [-sync] [-private <prefix>]... [-licenses]
                                                               a bundle answering a site's plan, from the server's mirrors
-                                                              or the channels its prefixes name (<public_url>/<tenant>/<channel>);
+                                                              or the channels its prefixes name (<public_url>/<tenant>/<channel>,
+                                                              or <public_url>/<channel> on a single-tenant server);
                                                               -licenses carries the licences the plan asks for
   bundle list [-limit <n>]                                    the server's bundle imports, the newest first
   bundle show <import id>                                     one import: its manifest, bundle key and counts
@@ -738,6 +739,7 @@ func (a *adminCmd) tenant(ctx context.Context, sub string, args []string) error 
 		line("display name", t.DisplayName)
 		line("created", ts(t.CreatedAt))
 		line("suspended", tsOpt(t.SuspendedAt))
+		line("short prefixes", tsOpt(t.ShortPrefixAt)) // spec 0051: the host's short prefixes are its since
 		line("deletable from", tsOpt(tenants.DeletableAt(t, a.cfg.Tenants.MinSuspended)))
 		if d != nil {
 			line("deletion by", d.StartedBy)

@@ -134,3 +134,47 @@ func TestNewNames(t *testing.T) {
 		}
 	})
 }
+
+// Spec 0051 (the review): the bootstrap's plan refuses a tenant to make named as a channel of the
+// tenant holding the short-prefix mark (any server), and, on a single-tenant server, a tenant to
+// make while another row holds the mark; a single-tenant server's tenant the bootstrap makes is
+// marked where it is made.
+func TestBootstrapShortPrefix(t *testing.T) {
+	en := sqliteEnv(t)
+	multi := *en.d.Tenants
+	if _, err := multi.CreateTenant(ctx, authz.OSActor(), "acme", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := multi.CreateChannel(ctx, authz.OSActor(), "acme", "prod", store.ChannelPassthrough, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := en.st.MarkShortPrefix(ctx, "acme"); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(b config.Bootstrap) bootstrap.Plan {
+		t.Helper()
+		res, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.Bootstrap, DryRun: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Plan
+	}
+	if p := plan(config.Bootstrap{Tenant: config.BootstrapTenant{Name: "prod"}}); len(p.Refusals()) != 1 ||
+		!strings.Contains(p.Refusals()[0].Detail, "a channel of tenant acme, which holds the host's short prefixes") {
+		t.Fatalf("a tenant named as the holder's channel: %+v", p.Items)
+	}
+	en.d.Tenants.DefaultTenant = "main"
+	if p := plan(config.Bootstrap{Tenant: config.BootstrapTenant{Name: "main"}}); len(p.Refusals()) != 1 ||
+		!strings.Contains(p.Refusals()[0].Detail, "tenant acme holds the host's short prefixes") {
+		t.Fatalf("a single-tenant server's tenant while another holds the mark: %+v", p.Items)
+	}
+	// on a store where nothing is marked, the bootstrap makes the tenant marked
+	en2 := sqliteEnv(t)
+	en2.d.Tenants.DefaultTenant = "main"
+	if res, err := bootstrap.Run(ctx, en2.d, config.Bootstrap{Tenant: config.BootstrapTenant{Name: "main"}}, serveOpts); err != nil || !res.Applied {
+		t.Fatalf("apply: %+v %v", res, err)
+	}
+	if m, err := en2.st.GetTenant(ctx, "main"); err != nil || m.ShortPrefixAt.IsZero() {
+		t.Fatalf("the bootstrap's tenant is not marked: %+v %v", m, err)
+	}
+}

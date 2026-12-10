@@ -51,10 +51,21 @@ func TestSingleTenantNames(t *testing.T) {
 			if _, _, err := multi.Delete(ctx, admin, "gone", 0, -time.Hour); err != nil {
 				t.Fatal(err)
 			}
-			// no channel named as a tenant: the tombstone's name, the tenant's own
+			// no channel named as a tenant: the tombstone's name, the tenant's own; a passthrough
+			// channel neither
+			u := store.Upstream{Name: "core", Kind: store.UpstreamCore, Mode: store.ModeMirror, FetchMode: store.FetchEager,
+				Visibility: store.Public, State: store.UpstreamActive, CreatedBy: "os:1:t"}
+			if err := st.InTx(ctx, "", func(tx *store.Tx) error { return tx.InsertUpstream(ctx, &u) }); err != nil {
+				t.Fatal(err)
+			}
 			for _, name := range []string{"gone", "main"} {
 				_, err := single.CreateChannel(ctx, admin, "main", name, store.ChannelSigned, "")
 				refusal(t, err, "the name is a tenant's")
+				_, err = single.CreatePassthrough(ctx, admin, "main", name, "core")
+				refusal(t, err, "the name is a tenant's")
+			}
+			if _, err := single.CreatePassthrough(ctx, admin, "main", "mirror", "core"); err != nil {
+				t.Fatal(err)
 			}
 			if _, err := single.CreateChannel(ctx, admin, "main", "prod", store.ChannelSigned, ""); err != nil {
 				t.Fatal(err)
@@ -88,6 +99,59 @@ func TestSingleTenantNames(t *testing.T) {
 				if store.ValidName(w) != nil || store.ValidUpstreamName(w) != nil || p.Validate() != nil && strings.Contains(p.Validate().Error(), "tenant") {
 					t.Fatalf("%s is no longer a valid name: %v", w, p.Validate())
 				}
+			}
+		})
+	}
+}
+
+// Spec 0051: a single-tenant server's tenant is marked where it is made, in the same transaction, and
+// not while another row holds the host's short prefixes; on any server no tenant is made with the
+// name of one of the holder's channels, so <public_url>/<channel> stays the holder's for good.
+func TestShortPrefixMade(t *testing.T) {
+	ctx := context.Background()
+	admin := authz.Actor{Kind: authz.ActorOS, ID: "1:t"}
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			st := e.Open(t)
+			single := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, DefaultTenant: "main"}
+			multi := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}}
+			// a multi-tenant server's tenant is not marked
+			if _, err := multi.CreateTenant(ctx, admin, "acme", ""); err != nil {
+				t.Fatal(err)
+			}
+			if a, _ := st.GetTenant(ctx, "acme"); !a.ShortPrefixAt.IsZero() {
+				t.Fatal("a multi-tenant server's tenant is marked")
+			}
+			// the single-tenant server's is, where it is made
+			if _, err := single.CreateTenant(ctx, admin, "main", ""); err != nil {
+				t.Fatal(err)
+			}
+			m, err := st.GetTenant(ctx, "main")
+			if err != nil || m.ShortPrefixAt.IsZero() {
+				t.Fatalf("main is not marked where it is made: %+v %v", m, err)
+			}
+			if _, err := single.CreateChannel(ctx, admin, "main", "prod", store.ChannelSigned, ""); err != nil {
+				t.Fatal(err)
+			}
+			// no tenant named as the holder's channel, on any server; another name, or a channel of a
+			// tenant that holds nothing, is no conflict
+			var rf *tenants.Refusal
+			if _, err := multi.CreateTenant(ctx, admin, "prod", ""); !errors.As(err, &rf) || !strings.Contains(rf.Reason, "a channel of tenant main") {
+				t.Fatalf("a tenant named as the holder's channel: %v", err)
+			}
+			if _, err := multi.CreateChannel(ctx, admin, "acme", "beta", store.ChannelSigned, ""); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := multi.CreateTenant(ctx, admin, "beta", ""); err != nil {
+				t.Fatalf("a channel of a tenant that holds nothing: %v", err)
+			}
+			// another default tenant is not marked while main holds the prefixes: refused, nothing made
+			other := &tenants.Service{Store: st, Authz: authz.ServerAdmin{}, DefaultTenant: "other"}
+			if _, err := other.CreateTenant(ctx, admin, "other", ""); !errors.As(err, &rf) || !strings.Contains(rf.Reason, "tenant main holds them") {
+				t.Fatalf("a second mark: %v", err)
+			}
+			if _, err := st.GetTenantAny(ctx, "other"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the refused tenant was made: %v", err)
 			}
 		})
 	}

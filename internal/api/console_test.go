@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -126,5 +127,28 @@ func TestConsoleDefaultTenant(t *testing.T) {
 	})
 	if r := single.call(t, "GET", "/api/v1/console", "", ""); r.status != 200 || r.json(t)["default_tenant"] != "main" {
 		t.Errorf("a single-tenant server's console: %d %s", r.status, r.body)
+	}
+}
+
+// Spec 0051: the tenant's record shows the short-prefix mark, once set.
+func TestTenantShortPrefixAt(t *testing.T) {
+	m := newMgmt(t)
+	admin := m.toks["server admin"]
+	get := func() map[string]any {
+		t.Helper()
+		r := m.call(t, "GET", "/api/v1/tenants/acme", admin, "")
+		if r.status != 200 {
+			t.Fatalf("the tenant: %d %s", r.status, r.body)
+		}
+		return r.json(t)
+	}
+	if _, ok := get()["short_prefix_at"]; ok {
+		t.Fatal("an unmarked tenant shows a mark")
+	}
+	if err := m.st.MarkShortPrefix(context.Background(), "acme"); err != nil {
+		t.Fatal(err)
+	}
+	if at, _ := get()["short_prefix_at"].(string); at == "" {
+		t.Fatal("the mark is not shown")
 	}
 }
