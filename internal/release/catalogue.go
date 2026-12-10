@@ -69,7 +69,7 @@ type holder interface {
 // read once (authz.Covers, as the channel's own routes test it). Anyone else, an extension's or an
 // extension group's administrator, an auditor, a promote or install holder, is authz.ErrDenied (404).
 // With first, it stops at the first channel admitted: enough to admit a read that names no channel
-// (an entry's metadata and icon), its reader's channels left out.
+// (the sources list, an entry's metadata and icon), its reader's channels left out.
 func (s *Service) mayReadCatalogue(ctx context.Context, a authz.Actor, tenant string, first bool) (catalogueReader, error) {
 	err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Resource{Tenant: tenant})
 	if err == nil {

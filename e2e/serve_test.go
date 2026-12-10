@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/api"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/writer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
@@ -213,7 +214,7 @@ func startKistaOpts(t *testing.T, b *build, opts kistaOpts) *kista {
 	k.addr = ln.Addr().String()
 	auths, snaps := &auth.TenantAuths{Store: st}, &release.Snapshots{Store: st}
 	// management (spec 0007) and publication (spec 0008) with the API's authorizer
-	grants := authz.Grants{Store: st, Auths: auths}
+	grants := app.APIAuthorizer(st, auths) // as serve builds it
 	mks := *ks
 	mks.Authz = grants
 	k.ten = ten

@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/app"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/api"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/writer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
-	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
@@ -154,7 +154,7 @@ func newMgmt(t *testing.T, opts ...func(*api.Options)) *mgmt {
 		Verifier:  &auth.Verifier{Fetch: ks},
 	}
 	auths := &auth.TenantAuths{Store: en.st}
-	grants := authz.Grants{Store: en.st, Auths: auths}
+	grants := app.APIAuthorizer(en.st, auths) // the API's authorizer, as serve builds it
 	ten := &tenants.Service{Store: en.st, Authz: grants}
 	adm := &tenants.AuthAdmin{Store: en.st, Authz: grants, Fetch: ks, PublicURL: publicURL, ServerAudiences: []string{serverAud},
 		ServerIssuerURLs: []string{opsURL}}
