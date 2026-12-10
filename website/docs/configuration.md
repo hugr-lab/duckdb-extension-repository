@@ -452,8 +452,8 @@ Both are file-only. On a single-tenant server:
 - **`kista serve` refuses to start**, naming the tenants and the settings, when another tenant is
   active or suspended (set `multi_tenant: true`, or `default_tenant` to the one tenant there is);
   when the tenant is being deleted or was deleted; or when another tenant holds the host's short
-  prefixes. A tenant being deleted or deleted does not block: delete the others, and the server
-  starts once they are being deleted. `kista admin` always runs: it is the tool that fixes a store.
+  prefixes. Another tenant that is being deleted, or was deleted, does not block: delete the
+  others, and the server starts once their deletion has started. `kista admin` always runs: it is the tool that fixes a store.
 - **The short prefixes are one tenant's for good.** At its first single-tenant start a server marks
   the tenant's row; a later single-tenant start under another tenant is refused, as a deleted
   tenant's name is never reused.

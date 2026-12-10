@@ -537,8 +537,8 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
   channels answer `404`. *(drafting)*
 - **The start**: the refusals and `T` on a fresh store before the bootstrap; the mark and the
   layout after it (the bootstrap may make `T`). The refusal offers `serve.default_tenant: <it>`
-  when one other tenant is live and `T` is not, and, for a marked tenant, only while it is live.
-  Each channel of `T` named as a tenant is logged. *(drafting)*
+  for the one live tenant (while `T` is not live), and only when no other row holds the host's
+  short prefixes. Each channel of `T` named as a tenant is logged. *(drafting)*
 - **The layout** (`internal/layout`): `Server.SingleTenant(T, names)`, the names every tenant row's
   read at start, and `T`'s always (a `T` made through the API while the server runs stays the long
   form). `Prefix` prints the short form for `T`'s channels but for one named as a tenant (long only),
