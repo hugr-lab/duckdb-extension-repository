@@ -176,10 +176,10 @@ A tenant sees a document when:
 1. the tenant **is the document's source** (a developer sees the server's report about its own build);
 2. a server administrator **made the entry's documents visible to the tenant**: a row per (tenant,
    package type, source, name), written with `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}`
-   (`kista admin documents set <tenant> <source> <extension>`) and removed with `DELETE` on the same
-   path (`documents clear`). By a row the tenant sees the server's documents and
-   the source's own `readers` heads, never a document the source keeps to its administrators (nor
-   an older version behind one); or
+   (`kista admin documents set <tenant> <source> <extension>`) and removed with `DELETE` on the
+   same path (`documents clear`). By a row the tenant sees the server's documents and the source's
+   own `readers` heads, never a document the source keeps to its administrators (nor an older
+   version behind one); or
 3. the document was **written by an upstream source** (a remote's index filtered what it brings;
    kista brings none yet).
 
@@ -270,18 +270,19 @@ kista admin -config kista.yaml documents list beta
 kista admin -config kista.yaml documents clear beta upstream:core httpfs
 ```
 
-These commands act on the server's routes as the OS, a server administrator. The first argument is a
-source by [its form](api.md#a-sources-forms): a tenant's own (`tenant:<name>`), an upstream's
-(`upstream:<name>`), or a removed upstream's (`upstream-id:<id>`, the id `kista admin upstream list`
-gives). `add` reads the document from a file, or from stdin with `-`. `-body-hash`, `-kind`,
-`-media-type` and `-title` are required; `-supersedes <id>` makes it a new version. It writes a
-document of the server's (any kind, a report too) about a body of the source's build of the
-extension, and prints its id. `list` shows every document of the source's entry, whoever wrote it,
-with each one's `WRITTEN BY` and whether only a purged build's tombstone holds its body
-(`BUILD PURGED`); `readers`, `administrators` and `remove` change any of them. `documents set` and
-`documents clear` write a tenant's [visibility row](#who-sees-a-document) of an entry, and
-`documents list` reads a tenant's rows, as the `…/documents` routes do. What a tenant sees is read on
-its own routes ([API](#api)).
+These commands act as the server's routes do, as the OS, a server administrator. The first argument
+is a source by [its form](api.md#a-sources-forms): a tenant's own (`tenant:<name>`), an upstream's
+(`upstream:<name>`), or a removed upstream's (`upstream-id:<id>`: the `ID` `kista admin upstream
+list` showed while it was live; `kista admin catalogue sources <tenant>` lists a removed upstream
+that still has builds by that form, `REMOVED` `true`). `add` reads the document from a file, or from
+stdin with `-`. `-body-hash`, `-kind`, `-media-type` and `-title` are required; `-supersedes <id>`
+makes it a new version. It writes a document of the server's (any kind, a report too) about a body
+of the source's build of the extension, and prints its id. `list` shows every document of the
+source's entry, whoever wrote it, with each one's `WRITTEN BY` and whether only a purged build's
+tombstone holds its body (`BUILD PURGED`); `readers`, `administrators` and `remove` change any of
+them. `documents set` and `documents clear` write a tenant's [visibility row](#who-sees-a-document)
+of an entry, and `documents list` reads a tenant's rows, as the `…/documents` routes do. What a
+tenant sees is read on its own routes ([API](#api)).
 
 ### API
 
@@ -314,7 +315,8 @@ A tenant's routes:
 
 The server's routes, a server administrator's; `{source}` is `tenant:<name>`, `upstream:<name>`, or
 a removed upstream's `upstream-id:<id>` (its `id`, which its answer and `kista admin upstream show`
-give; spec 0053 phase 5b-5):
+gave while it was live; the catalogue's sources list names a removed upstream that still has builds
+by that form):
 
 | Route | What |
 | --- | --- |

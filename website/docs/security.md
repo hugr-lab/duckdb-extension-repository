@@ -427,8 +427,10 @@ are the server's: a tenant writes none.
   `token_max_life`), its error code by a grammar. **The request budget is the name's**: a failure's
   30 seconds, and the 30 seconds between two checks, cannot be reset by rewriting the row, by
   removing and adding it, or by abandoning a request; the names a replica remembers are bounded by
-  `limits.ceilings.credentials`. A host in either URL takes no percent-encoding, so nothing decoded
-  reaches a record, a list or a log.
+  `limits.ceilings.credentials`. The budget is a process's: each replica keeps its own, and so does
+  each run of `kista admin credential check`, which asks the endpoint whatever the replicas asked
+  (it is the operator's, beside the server). A host in either URL takes no percent-encoding, so
+  nothing decoded reaches a record, a list or a log.
 - **Where the token goes**: only to an upstream whose prefix is under the row's one prefix, on a
   host egress allows, never on a redirect.
 - **Who names a row.** An upstream is a server administrator's, so only a server administrator

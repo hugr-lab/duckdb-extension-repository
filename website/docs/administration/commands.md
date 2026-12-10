@@ -48,9 +48,9 @@ Some commands only record a request: `upstream sync` marks a run as requested, a
 - A command's own flags may come before or after its positional arguments.
 - Flags take one dash (`-force`); Go's flag parser also accepts two (`--force`).
 - `<tenant>/<channel>` addresses a channel, such as `acme/prod`.
-- `<source>` names a source by [its form](../api.md#a-sources-forms): `tenant:<name>`,
-  `upstream:<name>`, or a removed upstream's `upstream-id:<id>`. The `attachment` and `documents`
-  commands refuse anything else as a usage error.
+- `<source>`, and every `-source <source>`, names a source by [its form](../api.md#a-sources-forms):
+  `tenant:<name>`, `upstream:<name>`, or a removed upstream's `upstream-id:<id>`. Every command
+  refuses anything else as a usage error (exit `2`), before it reads anything.
 - Lists print an aligned table with a header row. Timestamps are UTC, RFC 3339.
 
 **Exit status** of every `kista admin` command:
@@ -429,8 +429,8 @@ See [Publishing](../publishing.md).
 | `upstream sync <name> [-dry-run]` | requests a run; a running `kista serve` takes it (a lazy mirror's: its whole matrix; a dry run: what a scheduled run would fetch) |
 | `upstream fetch <name> eager\|lazy` | a mirror's fetch mode ([Lazy mirrors](../upstreams.md#lazy-mirrors)) |
 | `upstream duckdb-versions <name> <v,...>\|-` | its own DuckDB versions ([What is fetched](../upstreams.md#what-is-fetched)); `-`: the server's again |
-| `upstream cells <name> [-outcome <outcome>]` | `DUCKDB`, `PLATFORM`, `NAME`, `OUTCOME`, `FETCHED`, `DETAIL`; a lazy mirror's `-outcome not_asked` lists the cells offered but not fetched; an outcome no cell records (or a dry run's `would_land`) is refused (spec 0053 phase 4c), and an unknown upstream or a refused caller fails before any table (exit 1) |
-| `upstream channels <name>` | the channels of any tenant that take the upstream ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)): `TENANT`, `CHANNEL`, `FOLLOW` (`auto`, `manual`, or `-` without a follow), `RULES` (its rules naming the upstream, `auto` or `manual`; a follow's once the channel no longer follows it), `RELEASES` (its releases of it, of any state); a channel of a tenant whose deletion has started is left out; `<name>` may be `upstream-id:<id>`, a removed upstream's only form (its rules and releases listed, its follows gone); an unknown upstream fails before any table (exit 1) |
+| `upstream cells <name> [-outcome <outcome>]` | `DUCKDB`, `PLATFORM`, `NAME`, `OUTCOME`, `FETCHED`, `DETAIL`; a lazy mirror's `-outcome not_asked` lists the cells offered but not fetched; an outcome no cell records (or a dry run's `would_land`) is refused (spec 0053 phase 4c), and an unknown upstream or a refused caller fails before any table (exit 1); a later page's failure exits `1` after the rows read so far |
+| `upstream channels <name>` | the channels of any tenant that take the upstream ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)): `TENANT`, `CHANNEL`, `FOLLOW` (`auto`, `manual`, or `-` without a follow), `RULES` (its rules naming the upstream, `auto` or `manual`; a follow's once the channel no longer follows it), `RELEASES` (its releases of it, of any state); a channel of a tenant whose deletion has started is left out; `<name>` may be `upstream-id:<id>`, a removed upstream's only form (its rules and releases listed, its follows gone); an unknown upstream fails before any table (exit 1); a later page's failure exits `1` after the rows read so far |
 | `upstream credential <name> <credential>` | sets a private upstream's credential by name, a file entry's or a [credential row](../upstreams.md#credential-rows)'s ([Credentials](#credentials)); `-` clears it |
 | `upstream licenses <name> [-sync]` | the upstream's last licence relay; `-sync` requests one, which a running `kista serve` takes ([Licensing](../licensing.md)) |
 | `upstream names <name>` | the names a mirror's `*` took from its kista remote, one a line ([`*` on a mirror of a kista](../upstreams.md#on-a-mirror-of-a-kista)) |
@@ -458,17 +458,17 @@ no restart, as `/api/v1/credentials` does. An upstream names either by `upstream
 | Command | What it does | Output |
 | --- | --- | --- |
 | `credential list` | the file's entries, `NAME`, `KIND`, `PREFIXES`, `PUBLIC`; then, when there are any, the rows: `ROW`, `PREFIX`, `TOKEN HOST`, `PUBLIC`, `USED BY` (the upstreams that name it, `-` when none does) | |
-| `credential show <name>` | a row's members, as the API names them, or a file entry's name, kind, prefixes and `allow_public` (`origin: file`; never its settings) | `name:`, `origin:`, `kind:`, `token_url:`, `client_id:`, `scope:`, `audience:` (`-` for none), `prefix:`, `allow_public:`, `used_by:`, `created:`, `changed:`, `version:` |
+| `credential show <name>` | a row: its members by the API's names, the upstreams that name it, who made and last changed it and its version; or a file entry's name, kind, prefixes and `allow_public` (never its settings) | a row: `name:`, `origin: row`, `kind:`, `token_url:`, `client_id:`, `scope:`, `audience:` (`-` for none), `prefix:`, `allow_public:`, `used_by:` (`-` for none), `created: <when> by <actor>`, `changed: <when> by <actor>`, `version:`; a file entry: `name:`, `origin: file`, `kind:`, `prefixes:`, `allow_public:` |
 | `credential add <name> -prefix <https://…> -token-url <url> -client-id <id> [-scope <s>] [-audience <a>] [-allow-public]` | adds a row; refused without the server's [client key](../signing-keys.md#the-client-key) (`upstreams.client_key`), for a file entry's name, and while an upstream names the name already | the row, as `show` prints it |
-| `credential set <name> [-token-url <url>] [-client-id <id>] [-scope <s>] [-audience <a>] [-allow-public=true\|false]` | changes a row: it reads the row, changes the members the flags name, **keeps every member a flag leaves out** (`-scope ''` and `-audience ''` clear theirs), and writes the whole row with the version read, so a change made in between is refused (`conflict`), never overwritten. The name and the prefix never change (`-prefix` is a usage error); a set that changes nothing writes nothing and says so. A file entry is changed in the file | the row |
+| `credential set <name> [-token-url <url>] [-client-id <id>] [-scope <s>] [-audience <a>] [-allow-public=true\|false]` | changes a row: it reads the row, changes the members the flags name, **keeps every member a flag leaves out** (`-scope ''` and `-audience ''` clear theirs), and writes the whole row with the version read, so a change made in between is refused (exit `1`, `changed concurrently`), never overwritten. The name and the prefix never change (`-prefix` is a usage error); a set that changes nothing writes nothing and says so. A file entry is changed in the file | the row |
 | `credential remove <name>` | removes a row; refused, naming them, while an upstream names it | |
 | `credential check <name>` | one token request for a row now ([Check now](../upstreams.md#credential-rows)), the answer's members printed as the API names them; exits `1` unless the outcome is `ok` | `outcome:`, and `status:`, `error:`, `key_state:`, `host:`, `checked_at:`, `clock_skew_seconds:`, `retry_after_seconds:` when the answer has them |
-| `credential client-key` | the server's client key, opened with every check when it is not yet: its fingerprint, its protection and its public key, the PKIX PEM block a token endpoint registers; exits `1` without `upstreams.client_key` | `fingerprint:`, `protection:`, then the PEM block |
+| `credential client-key` | the server's [client key](../signing-keys.md#the-client-key): its public key, the PKIX PEM block a token endpoint registers, alone on standard output (`… credential client-key > client.pub`), and its fingerprint and protection on standard error. It opens the key as a start does, with every check, and registers its fingerprint as the client key's: run it with the server's configuration. Exits `1` naming `upstreams.client_key` without one | the PEM block; on standard error `fingerprint:` and `protection:` (when the key source tells one) |
 
 ## Attachments
 
-Documents are about a source's build ([Attachments](../attachments.md)); the commands act on the
-server's routes (`/api/v1/catalogue/{source}/extensions/{ext}/attachments`), any source by its form.
+Documents are about a source's build ([Attachments](../attachments.md)); the commands act as the
+server's routes do (`/api/v1/catalogue/{source}/extensions/{ext}/attachments`), any source by its form.
 The CLI acts as the OS, a server administrator: what it writes is the server's (`written_by`
 `server`), and it changes any document.
 
@@ -480,8 +480,8 @@ The CLI acts as the OS, a server administrator: what it writes is the server's (
 | `attachment readers` or `administrators` `<source> <extension> <id>` | who may read it, of any document of the entry | |
 | `attachment remove <source> <extension> <id>` | any document of the entry | |
 | `attachment … -type <package type>` | every attachment command: the extension's [package type](../concepts.md#packages-and-package-types) (`duckdb_extension` by default) | |
-| `documents list <tenant>` | the tenant's visibility rows: the entries, of any source, whose documents the tenant sees beyond its own source's: `SOURCE` (by its form: a removed upstream's `upstream-id:<id>`, so its row clears by its id), `NAME`, `TYPE`, `SET BY`, `SET AT` | |
-| `documents set <tenant> <source> <extension> [-type <package type>]` | the tenant sees the entry's documents ([Who sees a document](../attachments.md#who-sees-a-document)); the entry need not have a build yet; a row that is there already is left as it is, and said so. `documents.set` is told in the tenant, at the server and in the source's tenant | |
+| `documents list <tenant>` | the tenant's visibility rows: the entries, of any source, whose documents the tenant sees beyond its own source's: `SOURCE` (by its form: a removed upstream's `upstream-id:<id>`, so its row clears by its id), `NAME`, `TYPE`, `SET BY`, `SET AT`; an unknown tenant fails before any table, a later page's failure exits `1` after the rows read so far | |
+| `documents set <tenant> <source> <extension> [-type <package type>]` | the tenant sees the entry's documents ([Who sees a document](../attachments.md#who-sees-a-document)); the entry need not have a build yet; a row that is there already is left as it is, and said so. `documents.set` is told in the tenant, at the server, and in the source's tenant when that is another tenant and still writable | |
 | `documents clear <tenant> <source> <extension> [-type <package type>]` | no longer (`documents.clear`, told as `documents.set` is); refused when the tenant has no such row | |
 
 See [Attachments](../attachments.md).
