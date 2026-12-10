@@ -293,7 +293,7 @@ A tenant's routes:
 
 | Route | Who |
 | --- | --- |
-| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&written_by=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors: the documents the tenant sees. `written_by` is `source` or `server` (`origin` is `400`, naming `written_by`); `source` (any source, spec 0053 phase 5b-5: `tenant:<a tenant>`, `upstream:<name>`, `upstream-id:<id>`; a deleted tenant's, `tenant:<name>`, a server administrator's always and the tenant's principals' while the [sources list](catalogue.md#the-sources-a-tenant-reads) names it, spec 0053 phase 5c-1; one that names no source `400`; the three rules still decide what is listed) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
+| `GET /api/v1/tenants/{t}/extensions/{ext}/attachments[?body_hash=&kind=&written_by=&source=&version=&head=&cursor=&limit=]` | the extension's administrators, the tenant's auditors: the documents the tenant sees. `written_by` is `source` or `server` (`origin` is `400`, naming `written_by`); `source` (any source, spec 0053 phase 5b-5: `tenant:<a tenant>`, `upstream:<name>`, `upstream-id:<id>`; a deleted tenant's, `tenant:<name>`, while the [sources list](catalogue.md#the-sources-a-tenant-reads) names it, for every caller; one that names no source the caller reads answers an empty list; the three rules still decide what is listed) and `version` narrow the list to the documents about that source's builds of that version; `head=true` to chain heads: together, what is held about a version that waits for a decision |
 | `GET …/extensions/{ext}/attachments/{id}` | the same: the record, with its ETag |
 | `GET …/extensions/{ext}/attachments/{id}/content` | the same: the document, as a download |
 | `POST …/extensions/{ext}/attachments?body_hash=&kind=[&supersedes=]` | administrators; the tenant's publisher keys too: a document of the tenant's own source, never a report; a server administrator's token writes as the server |
@@ -317,7 +317,7 @@ give; spec 0053 phase 5b-5):
 
 A document's answer names its `source` by [its form](api.md#a-sources-forms), for every caller (a
 live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's source
-`tenant:<name>`, a deleted tenant's too: spec 0053 phase 5c-1) and `written_by`; `attached_by` to the server's
+`tenant:<name>`, a deleted tenant's too) and `written_by`; `attached_by` to the server's
 routes, and to a tenant for its own source's documents and the server's (whose writer it sees as
 `server`, as its events show the actor), never another source's principal.
 

@@ -212,13 +212,23 @@ No migration: the schema stays at 75.
   a placement by hand (`release.place`) and a decision (`decision.set`, and the decision's answer)
   named the source as the caller typed it (`upstream-id:<id>` of a live upstream, say) and now name
   it `upstream:<name>`. An event written before a source's removal keeps the label it had.
-- **A deleted tenant's builds**: a server administrator reads a deleted tenant's entries, their
-  metadata and icons and their documents (`?source=tenant:<name>`) on a tenant's routes too (the
-  console's server view of any tenant), and purges its builds there (the console's **Purge…**, on
-  the server's route `DELETE /api/v1/catalogue/builds/{id}`); a tenant's principals read them while
-  the sources list names the deleted tenant (a build of it is in the catalogue): those reads
-  answered as for an unknown name before. A follow, a rule, a placement or a decision of a deleted
-  tenant is still `400` "… is no source".
+- **A deleted tenant's builds**: on a tenant's routes every caller, the server token too, reads a
+  deleted tenant's entries, their metadata and icons and their documents (`?source=tenant:<name>`)
+  while the sources list names it (a build of it is in the catalogue): those reads answered as for an
+  unknown name before; once nothing of it is listed they answer as for an unknown name again (the
+  documents' list empty, as the catalogue's). A server administrator purges its builds (the console's
+  **Purge…** on the entry's page, `DELETE /api/v1/catalogue/builds/{id}`) and reads its documents on
+  the server's routes always. A follow, a rule, a placement or a decision of a deleted tenant is still
+  `400` "… is no source". The documents' `?source=` naming no source the caller reads answers an empty
+  list, no longer `400`.
+- **Event labels**: `follow.set`, `follow.clear` and `source.set` name the source resolved too; an
+  upstream's removal writes each follower's `follow.clear` with `upstream-id:<id>`, and
+  `upstream.remove` carries the `id`; the collector's `attachment.remove` labels every source. The
+  daily statistics count an install's installers under its release's stored source, as its downloads
+  (the event's label resolved back only for a release gone).
+- **The entry's answer** (`GET …/catalogue/{source}/extensions/{ext}`) names its `source` by its
+  form, whichever form the path named; `GET …/follows/upstream-id:<id>` of a live upstream answers
+  `200`, as `PUT` does.
 - **What kista says names no history**: a removed command or flag no longer prints a line naming
   its replacement; it is an unknown one, a usage error (exit `2`, the usage). This page maps each to
   what is, in the section that removed it: `release add`, `release promote`, `release place
@@ -232,7 +242,8 @@ No migration: the schema stays at 75.
   principal in a grant is an unknown principal kind (`400`, naming the kinds there are);
   `?purge_held=` on a key's removal is answered by the route's one refusal, "the parameter is
   take_back_since, once"; `?origin=` on the documents' lists stays `400`, its text now "written_by
-  (source or server) names a document's writer".
+  (source or server) names a document's writer". `licenses.keys` is an unknown key, refused at start as any is (it was
+  ignored with a warning).
 - **`blocked` leaves the cells**: no intake records a cell `blocked` (since phase 5b-6), and
   `?outcome=blocked` (`kista admin upstream cells -outcome blocked`) is now `400`, naming the
   outcomes; the console's outcome filter no longer offers it.
@@ -899,7 +910,7 @@ No migration. Limits that were fixed in the code are settings, with the values t
   rule where it has none, or where its rule names a removed source. A channel's hold, its delay, is
   the one delay, for automatic placements only.
   - **An upstream is made in no channel.** `kista admin upstream add … -channel <c>` is refused
-    (exit 2, with a line naming `channel follow`): add the upstream, then `kista admin channel
+    (exit 2, a usage error): add the upstream, then `kista admin channel
     follow <tenant>/<channel> upstream:<name>` (or `PUT /api/v1/tenants/{t}/channels/{c}/follows/upstream:<name>`, or the
     channel's Sources tab in the console). `POST /api/v1/tenants/{t}/upstreams` refuses a `channel`
     member (`400`, an unknown member), and an upstream's answer has no `channel` (nor `hold`). The
@@ -1978,7 +1989,7 @@ server administrator marked, or a `repository` upstream. See
 
 - **Migration `0027_license_keys`** adds the table `build_license_keys` and the column
   `publishers.license_keys`, and raises `min_reader` to 27: stop every older replica first.
-- **`licenses.keys` is ignored**, with a warning at start. Remove it: the next release refuses it.
+- **`licenses.keys` is refused** at start, an unknown key: remove it.
   The routes it fed are gone: `GET /api/v1/licenses/keys` and `kista admin license keys` without
   a tenant. `kista admin license verify` now needs `-key`.
 - **Existing builds carry no keys.** Builds published or mirrored before this release have none

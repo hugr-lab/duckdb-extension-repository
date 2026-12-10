@@ -45,12 +45,13 @@ run's `catalogue.arrival` and `upstream.rejected`), a bundle's (`bundle.*`) and 
 (`release.place`, `source.set`, `follow.unfit`). Refusals, authentication failures, failures and install events go
 through an asynchronous writer and can be lost in a crash.
 
-An event's `source` names a source by the form that reaches it ([a source's forms](api.md#a-sources-forms),
-spec 0053 phase 5c-1): a live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a
-tenant's source `tenant:<name>`, a deleted tenant's too; never the stored form, nor the form a
-caller typed (a placement or a decision naming a live upstream by `upstream-id:<id>` is told as
+An event's `source` names a source by the form that reaches it ([a source's forms](api.md#a-sources-forms)):
+a live upstream `upstream:<name>`, a removed one `upstream-id:<id>`, a tenant's source
+`tenant:<name>`, a deleted tenant's too; never the stored form, nor the form a caller typed (a
+follow, a rule, a placement or a decision naming a live upstream by `upstream-id:<id>` is told as
 `upstream:<name>`). The label is written when the event is: a source removed later is not
 relabelled in the events written before (a refusal's event names the source as the request did).
+An event whose source has no label omits `source` (none is stored without one).
 
 Events never carry tokens, signed requests, signer references, credentials or private key
 material. A failure carries an error class, never an error's text: for `storage.gc` and
@@ -145,7 +146,7 @@ are all the kinds in `internal/audit`:
 | | `credential.remove` | `credential:<name>` | `name` |
 | Access | `auth.failure` | `route:<route>` | `reason`, `route`, `count` |
 | | `authz.refused` | `route:<route>` | `route`, `verb`, `status`, `count`, `key` (a publisher key's request: the key's id); for an upstream or issuer add on a host off `egress.hosts` (spec 0044), `reason` `egress-host` and `host` (coalesced per reason: the first event names its host, a burst within a second becomes one count naming the last host; every refused host is in the WARN log) |
-| | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, by its form: `upstream:<name>`, `tenant:<name>`, another tenant's too, spec 0053 phase 5c-1; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
+| | `install` | `channel:<channel>/ext:<name>/release:<id>` | `release`, `source` (the release's, by its form as the channel's snapshot read it: `upstream:<name>`, `tenant:<name>`, another tenant's too; `upstream-id:<id>` while the channel serves a removed upstream's releases under a rule that replaced it; spec 0036), `name`, `version`, `platform`, `duckdb_version`, `body_hash`, `user_agent` |
 | | `extension.use` | `channel:<channel>/ext:<name>` | `version`, `platform`, `duckdb_version`, `license`, `status`, `events` |
 | | `request.failed` | `route:<route>` | `route`, `status`, `count`, `key` (a publisher key's request) |
 | Storage | `storage.gc` | `domain:<domain>` | `domain`, `builds`, `bodies`, `marked` (streams and icons), `streams`, `icons` (entries' icons deleted, spec 0036), `tmp`, `attachments`, `uploads`, `chunks` (bundle uploads' chunks), `bytes`, `claims`, `resolved`, `dry_run`, `error` |

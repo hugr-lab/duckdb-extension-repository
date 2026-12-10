@@ -763,8 +763,7 @@ needs only Python 3 and OpenSSH, so it also runs in another CI: see the fork's
 A publication keeps no statement, on the build or on a release: the source is trusted. The build
 records the key in its provenance (`key:<fingerprint>`), and a placement records who placed it.
 
-There is no trusted publishing and no API key: CI signs its requests with the tenant's publisher
-keys, and `publish.providers` is an unknown key, refused at startup as any is. An issuer record cannot have a CI token issuer's URL
+CI signs its requests with the tenant's publisher keys. An issuer record cannot have a CI token issuer's URL
 (GitHub Actions', GitHub Enterprise's), since any workflow there can request a token for any
 audience; records that had one stay unused.
 

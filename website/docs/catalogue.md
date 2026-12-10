@@ -151,12 +151,13 @@ purge of its build is `404`; only its tenant (or a server administrator) takes b
 A removed source brings no new release: a follow of a removed upstream (by `upstream-id:<id>`) is
 `400` ("… was removed"), and so is a placement by hand of a removed source's build ("… was removed:
 it brings no new release"), in every channel. A deleted tenant's name answers a follow, a rule, a
-placement or a decision as an unknown one ("… is no source"). Its entries stay readable (spec 0053
-phase 5c-1): a tenant's administrators read an entry, its metadata and its documents by
-`tenant:<name>` while the [sources list](#the-sources-a-tenant-reads) names it (a build of it is in
-the catalogue), so deletion history is not read by typing names; a server administrator reads them
-always, in the server's view of any tenant, and purges its builds there (`DELETE
-/api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). When a tenant's deletion
+placement or a decision as an unknown one ("… is no source"). Its entries stay readable: on a
+tenant's routes every caller, a server administrator too, reads an entry, its metadata and its
+documents by `tenant:<name>` while the [sources list](#the-sources-a-tenant-reads) names it (a build
+of it is in the catalogue), and nothing of it once it is not listed, so deletion history is not read
+by typing names; a server administrator purges its builds (`DELETE /api/v1/catalogue/builds/{id}`,
+`kista admin catalogue purge <build-id>`, the console's **Purge…** on its entry's page) and reads its
+documents on the server's routes always. When a tenant's deletion
 starts, the other tenants' follows of its source and their decisions of it go, each follower told
 (`follow.clear`, "its tenant was deleted"), and the channels that followed it or whose rules name it
 are read again; the releases they took stay, and so do the licences of them
