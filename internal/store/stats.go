@@ -337,6 +337,161 @@ func (s *Store) DownloadRows(ctx context.Context, tenantID string, f StatsFilter
 	return out, err
 }
 
+// SourceStatsDims are what SourceDownloads groups by (spec 0053 phase 5c-2, P33): a tenant's
+// statistics' dimensions and the tenant, a channel named with its tenant.
+var SourceStatsDims = []string{"day", "tenant", "channel", "source", "extension", "version", "platform", "duckdb_version"}
+
+// sourceStatsCols are the dimensions' columns: the counts' or the installers' (d), the channel's (c)
+// and the tenant's (t).
+var sourceStatsCols = map[string]string{"day": "d.day", "tenant": "t.name", "channel": "c.name", "source": "d.source",
+	"extension": "d.name", "version": "d.package_version", "platform": "d.platform", "duckdb_version": "d.duckdb_version"}
+
+// SourceStatsQuery is a read of downloads across tenants (SourceDownloads).
+type SourceStatsQuery struct {
+	// Sources are the stored forms (upstream:<id>, tenant:<id>); none: every source, the sources'
+	// rows, removed ones too (every stored source has one), and "" (counted before downloads recorded
+	// their source)
+	Sources  []string
+	From, To string // days, inclusive
+	// PackageType keeps the rows of channels of a type (spec 0034); "": every type
+	PackageType string
+	// Group are the dimensions (SourceStatsDims); a channel brings its tenant
+	Group []string
+	// Limit is the most rows an answer holds: more is ErrInvalid
+	Limit int
+}
+
+// SourceStatsRow is downloads at the dimensions a query groups by, the others empty: the tenant's
+// and the channel's names, the stored source. Installers are summed over the rows' tenants and days
+// (never distinct people), none when grouped by DuckDB version.
+type SourceStatsRow struct {
+	Day, Tenant, Channel, Source, Name, PackageVersion, Platform, DuckDBVersion string
+	Count, Authenticated, Installers                                            int64
+}
+
+// SourceDownloads reads downloads and installers across tenants, aggregated in SQL by the asked
+// dimensions before the row bound (spec 0053 phase 5c-2, P33: a server administrator's read by
+// source): per chunk of at most MaxNamesIn sources (every source named, when none is asked), one
+// grouped read of download_counts and one of download_installers (none when grouped by DuckDB
+// version: installers have none), each by its (source, day) index, merged here, in the dimensions'
+// order. A deleting tenant's rows are left out (spec 0019: its statistics go with it). More than
+// q.Limit rows is ErrInvalid.
+func (s *Store) SourceDownloads(ctx context.Context, q SourceStatsQuery) ([]SourceStatsRow, error) {
+	for _, d := range q.Group {
+		if sourceStatsCols[d] == "" {
+			return nil, fmt.Errorf("%w: %q is no dimension", ErrInvalid, d)
+		}
+	}
+	has := func(d string) bool {
+		return slices.Contains(q.Group, d) || d == "tenant" && slices.Contains(q.Group, "channel")
+	}
+	var dims, cols []string
+	for _, d := range SourceStatsDims {
+		if has(d) {
+			dims, cols = append(dims, d), append(cols, sourceStatsCols[d])
+		}
+	}
+	if len(dims) == 0 {
+		return nil, fmt.Errorf("%w: no dimension", ErrInvalid)
+	}
+	list := strings.Join(cols, ", ")
+	srcs := q.Sources
+	if len(srcs) == 0 {
+		// every source, named: the sources' rows (removed ones too) and "", so that the read takes the
+		// (source, day) index too (no index leads with the day)
+		srcs = []string{""}
+		if err := s.eachRow(ctx, "SELECT kind, id FROM sources", nil, func(sc func(...any) error) error {
+			var kind, id string
+			if err := sc(&kind, &id); err != nil {
+				return err
+			}
+			srcs = append(srcs, kind+":"+id)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	var chunks [][]string
+	for srcs = slices.Compact(slices.Sorted(slices.Values(srcs))); len(srcs) > 0; {
+		n := min(len(srcs), MaxNamesIn)
+		chunks, srcs = append(chunks, srcs[:n]), srcs[n:]
+	}
+	field := func(k *SourceStatsRow, d string) *string {
+		return map[string]*string{"day": &k.Day, "tenant": &k.Tenant, "channel": &k.Channel, "source": &k.Source, "extension": &k.Name,
+			"version": &k.PackageVersion, "platform": &k.Platform, "duckdb_version": &k.DuckDBVersion}[d]
+	}
+	out := map[SourceStatsRow]*SourceStatsRow{} // by the row's dimensions, its figures zero
+	read := func(q0 string, args []any, installers bool) error {
+		var k SourceStatsRow
+		var a, b int64
+		dest := make([]any, 0, len(dims)+2)
+		for _, d := range dims {
+			dest = append(dest, field(&k, d))
+		}
+		dest = append(dest, &a)
+		if !installers {
+			dest = append(dest, &b)
+		}
+		return s.eachRow(ctx, q0, args, func(sc func(...any) error) error {
+			if err := sc(dest...); err != nil {
+				return err
+			}
+			r := out[k]
+			if r == nil {
+				if len(out) == q.Limit {
+					return fmt.Errorf("%w: more than %d rows", ErrInvalid, q.Limit)
+				}
+				r = &SourceStatsRow{}
+				*r = k
+				out[k] = r
+			}
+			if installers {
+				r.Installers = addSaturated(r.Installers, a)
+			} else {
+				r.Count, r.Authenticated = addSaturated(r.Count, a), addSaturated(r.Authenticated, b)
+			}
+			return nil
+		})
+	}
+	for _, chunk := range chunks {
+		where, args := "t.deleting_at IS NULL AND d.day >= ? AND d.day <= ? AND d.source IN ("+marks(len(chunk))+")", []any{q.From, q.To}
+		for _, src := range chunk {
+			args = append(args, src)
+		}
+		if q.PackageType != "" {
+			where += " AND c.package_type = ?"
+			args = append(args, q.PackageType)
+		}
+		from := func(table string) string {
+			return " FROM " + table + " d JOIN channels c ON c.id = d.channel_id JOIN tenants t ON t.id = d.tenant_id WHERE " + where +
+				" GROUP BY " + list
+		}
+		if err := read("SELECT "+list+", SUM(d.count), SUM(CASE WHEN d.authenticated = ? THEN d.count ELSE 0 END)"+from("download_counts"),
+			append([]any{true}, args...), false); err != nil {
+			return nil, err
+		}
+		if !has("duckdb_version") {
+			if err := read("SELECT "+list+", SUM(d.installers)"+from("download_installers"), args, true); err != nil {
+				return nil, err
+			}
+		}
+	}
+	rows := make([]SourceStatsRow, 0, len(out))
+	for _, r := range out {
+		rows = append(rows, *r)
+	}
+	slices.SortFunc(rows, func(a, b SourceStatsRow) int {
+		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.Tenant, b.Tenant), cmp.Compare(a.Channel, b.Channel),
+			cmp.Compare(a.Source, b.Source), cmp.Compare(a.Name, b.Name), cmp.Compare(a.PackageVersion, b.PackageVersion),
+			cmp.Compare(a.Platform, b.Platform), cmp.Compare(a.DuckDBVersion, b.DuckDBVersion))
+	})
+	return rows, nil
+}
+
+// addSaturated adds two sums of stored counts, each taken at most MaxCount first: a sum over many rows
+// never overflows.
+func addSaturated(a, b int64) int64 { return min(min(a, MaxCount)+min(b, MaxCount), MaxCount) }
+
 func statsWhere(tenantID, from, to string, f StatsFilter) (string, []any) {
 	where, args := "tenant_id = ? AND day >= ? AND day <= ?", []any{tenantID, from, to}
 	if f.ChannelID != "" {

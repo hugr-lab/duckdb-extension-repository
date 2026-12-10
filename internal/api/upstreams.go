@@ -430,6 +430,40 @@ func (h *Handler) listCells(w http.ResponseWriter, r *http.Request, c caller, p 
 	reply(w, r, http.StatusOK, list("cells", out, next), "", noStore)
 }
 
+type followerJSON struct {
+	Tenant   string `json:"tenant"`
+	Channel  string `json:"channel"`
+	Follow   string `json:"follow,omitempty"` // auto | manual; absent when the channel does not follow it
+	Rules    int64  `json:"rules"`            // the channel's rules naming the upstream
+	Releases int64  `json:"releases"`         // the channel's releases of it, any state
+}
+
+// upstreamFollowers answers GET upstreams/{name}/followers?cursor=&limit= (spec 0053 phase 5c-2, P35):
+// the channels of any tenant that follow the upstream, have a rule naming it or hold a release of it,
+// by channel id; {name} a live upstream's name or upstream-id:<id> (a removed one's too).
+func (h *Handler) upstreamFollowers(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	limit, after, ok := page(w, r)
+	if !ok {
+		return
+	}
+	a, _ := c.actor()
+	fs, err := h.o.Upstreams.Followers(r.Context(), a, p["name"], after, limit+1)
+	if err != nil {
+		h.upstreamErr(w, err)
+		return
+	}
+	next := ""
+	if len(fs) > limit {
+		fs = fs[:limit]
+		next = base64.RawURLEncoding.EncodeToString([]byte(fs[len(fs)-1].ChannelID))
+	}
+	out := make([]followerJSON, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, followerJSON{Tenant: f.Tenant, Channel: f.Channel, Follow: f.Follow, Rules: f.Rules, Releases: f.Releases})
+	}
+	reply(w, r, http.StatusOK, list("followers", out, next), "", noStore)
+}
+
 // setCredential answers POST …/upstreams/{name}/credential {"credential": name or ""} (If-Match).
 func (h *Handler) setCredential(w http.ResponseWriter, r *http.Request, c caller, p params) {
 	expected, ok := expectedVersion(w, r)

@@ -77,7 +77,9 @@ func TestAuditReads(t *testing.T) {
 		t.Errorf("a server administrator's key: %v", k)
 	}
 	// every write, the grants' principals, the tenant's upstream routes (gone) and the server's: 404
-	for _, p := range []string{"/api/v1/upstreams", "/api/v1/upstreams/core"} {
+	// (spec 0053 phase 5c-2: the server's two reads, an upstream's followers and downloads by source)
+	for _, p := range []string{"/api/v1/upstreams", "/api/v1/upstreams/core", "/api/v1/upstreams/core/followers",
+		"/api/v1/stats/downloads", "/api/v1/stats/downloads?source=tenant:acme"} {
 		call(404, "GET", p, aud, "")
 		call(404, "GET", p, ta, "")
 	}
