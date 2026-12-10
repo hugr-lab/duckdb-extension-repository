@@ -249,12 +249,14 @@ and any tenant's channel follows it, takes a name from it by a rule, or places i
     placement pass (it skips suspended and deleting tenants), which an arrival now starts at once
     rather than at its next minute. A tenant's publication is placed at once in its own channels, in
     the others by the pass. The pass looks at `catalogue.placement_workers` channels at once (4, a
-    new setting), and at a follow or rule again only for builds since its last look the channel has
-    no release of.
+    new setting), at a follow or rule again only for builds since its last look the channel serves
+    and has no release of, and, started by an arrival, at the arriving source's follows and rules
+    only.
   - A lazy mirror's first request is answered `503`, never `404`, while its build is coming or in
-    the catalogue already (another tenant's ask or a run brought it) and the channel places it by
-    itself: the request's offer places it, and the retry is served. A lazy run places the cells it
-    was asked for in no signed channel.
+    the catalogue already (another tenant's ask or a run brought it) and the channel can still take
+    it by itself (no release of it there in any state, not taken back, purged for good or blocked):
+    the request's offer places it from the catalogue, asking the upstream nothing, reachable or not,
+    and the retry is served. A lazy run places the cells it was asked for in no signed channel.
   - A lazy or pull-through fetch is admitted per asking tenant: the `upstreams.pull_*` shares and the
     lazy gate per host are the asking tenant's.
   - A server administrator making a followed `duckdb-core` upstream private or lazy proceeds: the

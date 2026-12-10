@@ -618,7 +618,8 @@ marked *(review)*.
   channel, of any tenant, is the pass's, which the arrival starts at once *(coordinator, review of
   5b-6)*. A lazy run places a cell asked for in no signed channel (no request is its): the request's
   retry finds the cell's record holding its body, is answered `503`, and its offer places the cell
-  in the asking channel (the fetch finds it unchanged) *(coordinator, review of 5b-6)*, so a first
+  in the asking channel from the catalogue, asking the source nothing (*(coordinator, reviews of
+  5b-6)*: an unreachable upstream keeps no tenant from a build the server holds), so a first
   install answers `200` or `503`, never `404`, while its build is coming or already landed.
   *(review)* Those placements honour the run's cancellation (a stopped run's are the pass's). The
   pass places into passthrough channels too, never while the channel's upstream does not fit it
@@ -2633,29 +2634,35 @@ and works after it, in the interim written with it. No new test waits out a real
        upstream's lock is taken shared (`store.Shared`: `pg_advisory_xact_lock_shared`,
        `sp_getapplock` `Shared`; SQLite's locks are no-ops) by what inserts its builds or reads it to
        follow (an intake, an insert into a channel, sorted, before the channel's:
-       `release.upstreamLocks`; a follow; a passthrough channel's creation; a taken-back cell's
-       record) and exclusive by its changes, a take-back, a lift, its removal, its metadata and its
-       discovered names *(coordinator, review: one upstream's arrival placed into many channels at
-       once)*; a take-back of a tenant's source takes the tenant's auth lock (the tenant's upstream
-       lock goes everywhere, a channel's creation included). **Events**: `upstream.add|change|remove`,
-       `upstream.run` (actor `system:upstream:<name>`, `runActor`), `upstream.rejected`, an upstream
-       build's `catalogue.arrival`, `bundle.*` and `license.sync` are the server's; a change bumps
-       every channel that takes the upstream, of any tenant, whose tenant is not being deleted (a
-       follow, a rule, a release: `Tx.ChannelsTaking`) *(drafting: the snapshots that read the
-       upstream)*.
+       `release.upstreamLocks`; a passthrough channel's follow and creation (a signed channel's follow
+       takes no upstream lock); a taken-back cell's record) and exclusive by its changes, a take-back,
+       a lift, its removal, its metadata and its discovered names *(coordinator, review: one
+       upstream's arrival placed into many channels at once)*; a take-back of a tenant's source takes
+       the tenant's auth lock (the tenant's upstream lock goes everywhere, a channel's creation
+       included). **Events**: `upstream.add|change|remove`, `upstream.run` (actor
+       `system:upstream:<name>`, `runActor`), `upstream.rejected`, an upstream build's
+       `catalogue.arrival`, `bundle.*` and `license.sync` are the server's; a change bumps every
+       channel that takes the upstream, of any tenant, whose tenant is not being deleted (a follow, a
+       rule, a release: `Tx.ChannelsTaking`) *(drafting: the snapshots that read the upstream)*.
      - **Arrivals (P22)**: `release.PlaceArrivals(source, names, only)` and `Tx.SourceChannels`: a
        tenant's own source's publication is placed at once in its tenant's channels; an upstream's
        arrival in the passthrough channels that follow it and, for a lazy or pull-through fetch, the
        asking channel; every other channel by the placement pass, which skips suspended and deleting
        tenants. A lazy run places its asked cells in no signed channel; a first install answers `200`
        or `503`, never `404`, while its build is coming or already landed *(coordinator, review)*:
-       `Puller.Ask` answers coming on the plain path when the cell's record holds a body (landed or
-       unchanged: `AskState.BodyHash`) that the asking channel places by itself
-       (`store.PlacesArrival`: its rule of the name auto, or follow under an auto follow; or no rule
-       and an auto follow) and the tenant has not blocked, and the request's offer places it (the
-       fetch finds the cell unchanged, a `304`); an unchanged fetch is remembered for its asking
-       channel only (`flightKey`), so another tenant's first request is offered and placed, not
-       refused for `upstreams.negative_ttl`.
+       `Puller.Ask` answers coming on the plain path when the cell's record holds a body (landed,
+       unchanged, or failed keeping it: `AskState.BodyHash`) that the asking channel can still take by
+       itself (`store.TakesLanded`, plain reads on the serve path: its rule of the name auto, or
+       follow under an auto follow, or no rule and an auto follow; the build with no release in the
+       channel in any state, not withdrawn, not purged for good, its body not blocked), so a build the
+       channel will never place (a yanked release, say) is `404` at once *(coordinator, post-PR
+       review)*; the request's offer places it: `fetch` places a cell whose record holds a body from
+       the catalogue first, before any network I/O, and a lazy mirror's then fetches nothing (its run
+       keeps it current), so an unreachable upstream keeps no tenant from it and no tenant's request
+       costs a conditional `GET`; no fetch that cannot start records such a cell `failed` (it keeps
+       its body, as a run's failure does) *(coordinator, post-PR review)*; a cell placed so is
+       remembered for its asking channel only (`flightKey`), so another tenant's first request is
+       offered and placed, not refused for `upstreams.negative_ttl`.
      - **Admission (P23)**: the lazy gate is keyed `ask <asking tenant> <host>`; `u.TenantID !=
        m.TenantID` goes. `limits.ceilings.upstreams` counts the server's upstreams ("the server holds
        at most N upstreams"); `upstream_cells` stays per upstream (`Tx.UpstreamCells`); `tenant_cells`
@@ -2790,33 +2797,50 @@ and works after it, in the interim written with it. No new test waits out a real
        - **The fan-out** *(coordinator, review)*: the upstream's lock shared for its inserts (above);
          `Placer.Once` looks at `catalogue.placement_workers` channels at once (default 4, `1..256`, a
          setting: `release.DefaultPlacementWorkers`), each under its own placement lease; an arrival
-         kicks the pass (`Service.SetKick`, `Placer.Kick`: `PlaceArrivals` calls it once it placed
-         where it places at once; kicks while one waits are one), which then looks at the other
-         channels at once rather than at its minute; `DueFollows` and `DueRules` look at a follow or a
-         rule again only for builds since its last look that the channel has no release of, so a pass
-         with nothing new is cheap (the look still records its start less `placeSkew`, which a late
-         commit needs). Measured on PostgreSQL (a local container): 300 tenants, a signed channel each
-         following one repository upstream of 10 names (301 channels, 3,010 releases): a new version
-         of every name is in every channel 28 s after the run (0.25 s) with 4 workers, 89 s with 1, 26
-         s with 8; an idle pass takes 0.1 s; a sweep 10 s with 4 workers.
+         kicks the pass with its source (`Service.SetKick`, `Placer.Kick`: `PlaceArrivals` calls it
+         once it placed where it places at once; kicks while one waits are one pass), which then looks
+         at that source's follows and rules only, at once rather than at its minute *(coordinator,
+         post-PR review)*; `DueFollows` and `DueRules` look at a follow or a rule again only for
+         builds since its last look that the channel serves (a DuckDB version of the channel's, or a C
+         API one of them accepts) and has no release of, so a pass with nothing new, or after an
+         arrival for a DuckDB version no channel serves, is cheap (the look still records its start
+         less `placeSkew`, which a late commit needs); `PlaceFollow` checks a passthrough channel's
+         fit before its look reads anything. Measured on PostgreSQL (a local container): 300 tenants,
+         a signed channel each following one repository upstream of 10 names (301 channels, 3,010
+         releases): a new version of every name is in every channel 28 s after the run (0.25 s) with 4
+         workers, 89 s with 1, 26 s with 8; an idle pass takes 0.1 s; a sweep 10 s with 4 workers.
+         After the post-PR review's changes *(coordinator, post-PR review)*: 35 s with 4 workers, an
+         idle pass 0.13 s, an arrival for a DuckDB version no channel serves makes no follow due (its
+         passes 0.13 s), a sweep 13 s.
        - **Lazy serving** (P22), **passthrough** (P25), **the add lock** (P23), **the bootstrap**
          (P27), **the metadata route** and **SQL Server's 0075**: above.
        - **`Remove`** *(coordinator, review)*: it marks the source removed first
          (`Tx.RemoveUpstreamSource`), then reads the followers and the channels taking it; its leases'
          rows (`kista/upstream/<id>` and its cells', `kista/licenses/upstream/<id>`) are deleted in
-         its transaction, held or not; the reaper's dead branch of `DeleteExpiredLeases` (an
-         upstream's cell leases) and `RunLeases`' tenant go.
+         its transaction, held or not, and a run renews its lease with `RenewLease` (as an import
+         does), so a run overlapping the removal ends at its next renewal instead of re-inserting the
+         row *(coordinator, post-PR review)*; the reaper's dead branch of `DeleteExpiredLeases` (an
+         upstream's cell leases) and `RunLeases`' tenant go. `UpstreamChanged` (renew's snapshots,
+         events and `LookAgain`) moves into `internal/release`, which its test reaches.
        - **Tests** *(coordinator, review)*: `TestUpstreamCeilingConcurrent` (eight concurrent adds, a
          ceiling of two, on every engine), `TestSharedLocks` (PostgreSQL and SQL Server: two shared
          holders at once, the exclusive waiting for both), `TestPassLooksAndKick` (no follow due once
-         placed; a kicked pass places before its hour), `TestLazyFirstInstall` and
-         `TestLazyTenantsServed` (in place of `TestLazyRunLeavesPlacementToPass`: a run-held lease,
-         then a retry served; three tenants asking one cell, each served on its retry), `TestLazyAsk`
-         (a recorded body coming; a manual rule or a block not), `TestPassthrough` (a build landed
-         while the upstream is private, served once it is public), `TestRemoveDeletesLeases`,
-         `TestBootstrapUpstreamCeiling` and `TestUpstreamDiff` (an equal spec only), the API's server
-         metadata `GET` and a deleted tenant's, the CLI's `catalogue meta` without a tenant; and the
-         reviews' probes made tests: `TestChannelsTakingServing` (every branch, a deleting tenant),
+         placed, nor for a build of a DuckDB version the channel does not serve; a kicked pass places
+         before its hour, its source's only), `TestLazyFirstInstall` (an install retried until served,
+         as DuckDB retries: deterministic under `-race`, 20 runs) and `TestLazyTenantsServed` (in
+         place of `TestLazyRunLeavesPlacementToPass`: a run-held lease, then a retry served; three
+         tenants asking one cell, each served on its retry), `TestLazyAsk` (a recorded body coming
+         where the channel can still take it; a release of it there, yanked too, a manual rule or a
+         block not), `TestLazyServedWhileUpstreamDown` (the repository closed: two tenants served from
+         the catalogue, the cell keeping its body), `TestLazyAskPlacesFromCatalogue` and
+         `TestLazyFetchRetired` (the source asked nothing), `TestPassthrough` (a build landed while
+         the upstream is private, served once it is public), `TestPassthroughRecovery` (the clock past
+         the look's skew: a pass while private records no look; a look the change to private comes
+         within places nothing; public again, looked at afresh and served: it kills the post-PR
+         review's M1, M3 and M4), `TestRemoveDeletesLeases`, `TestBootstrapUpstreamCeiling` and
+         `TestUpstreamDiff` (an equal spec only), the API's server metadata `GET` and a deleted
+         tenant's, the CLI's `catalogue meta` without a tenant; and the reviews' probes made tests:
+         `TestChannelsTakingServing` (every branch, a deleting tenant),
          `TestArrivalSkipsSuspendedAndDeleting`, `TestPassSkipsSuspended`, `TestUpstreamLocks`,
          `TestPassthroughFollowRefusals` (a repository and a pull-through core upstream refused by
          `SetFollow`), `TestImportPlanTenantInforms`; the relay's `Sync` and `LastSync` refused to a

@@ -541,10 +541,11 @@ Every rule has a mode.
   release is public only if its build is, unless the build's source is the tenant itself (spec
   0053: another tenant's private build is released private); the credential or bundle a mirror's build came through is a
   ceiling besides (`allow_public`). Making a release private no longer makes its build private.
-- **The placement pass** runs every minute on one replica per channel, and at once when something
-  arrives (a run, an import or a fetch placed what it places at once, a publication), for the
-  follows and rules whose source has builds since its last look that the channel has no release of,
-  and every hour for all of them; adding a DuckDB version to a channel makes it look again. It looks
+- **The placement pass** runs every minute on one replica per channel for the follows and rules
+  whose source has builds since its last look that the channel serves (a DuckDB version of the
+  channel's) and has no release of, at once for the arriving source's follows and rules when
+  something arrives (a run, an import or a fetch placed what it places at once, a publication), and
+  every hour for all of them; adding a DuckDB version to a channel makes it look again. It looks
   at [`catalogue.placement_workers`](configuration.md#catalogue) channels at once (4). A failure (a
   slot holding another body, a block) is the rule's last outcome. A passthrough channel's one follow
   is placed by it too, but never while its upstream does not fit it (private, lazy): what arrived
@@ -990,19 +991,21 @@ alike:
 | The cell | Answer on the plain path |
 | --- | --- |
 | a fetch holds its lease, or it was never fetched | `503` with `Retry-After: 5`: the build is coming |
-| its record holds a body (another tenant's ask or a run brought it, `landed` or `unchanged`) that the asking channel places by itself (its rule of the name `auto`, or `follow` under an `auto` follow; or no rule of the name and an `auto` follow of the mirror) and the tenant has not blocked | `503` with `Retry-After: 5`: the request's offer places it |
-| fetched, and answered something else (the upstream has no such cell, it was rejected or taken back, the fetch failed or could not start), or its body is one the channel does not place by itself (its rule of the name, or its follow, `manual`) or the tenant blocked | `404`, as without the mirror |
+| its record holds a body (another tenant's ask or a run brought it: `landed`, `unchanged`, or `failed` keeping its body) that the asking channel can still take by itself: its rule of the name `auto`, or `follow` under an `auto` follow (or no rule of the name and an `auto` follow of the mirror), and the build has no release in the channel in any state (a yanked or retired one is not placed again), is not taken back or purged for good, and the tenant has not blocked its body | `503` with `Retry-After: 5`: the request's offer places it |
+| fetched, and answered something else (the upstream has no such cell, it was rejected or taken back, the fetch failed or could not start), or its build is one the channel will not take by itself (its rule of the name, or its follow, `manual`; a release of it there, yanked or retired; purged for good; blocked) | `404`, as without the mirror, at once |
 
 So a first `INSTALL` is answered `200` or `503`, never `404`, while its build is coming or already
-in the catalogue. The cell is then offered to the same worker pull-through uses, which fetches it in
-the background under the cell's lease into the catalogue (a cell recorded already is fetched
-conditionally: the upstream answers it unchanged, `304`) and places it in the asking channel at
+in the catalogue, the upstream reachable or not. The cell is then offered to the same worker
+pull-through uses: a cell whose record holds a body is placed from the catalogue in the asking
+channel, asking the upstream nothing (the mirror's runs keep the cell current); any other is fetched
+in the background under the cell's lease into the catalogue and placed in the asking channel at
 once, so the retry is served (a channel with a delay asks nothing); the other channels taking it, of
 any tenant, place it at the placement pass's look, which an arrival starts at once. A lazy run that
 fetches a cell because it was asked for places it in no signed channel: the asking request's retry
-is answered `503` and its offer places it. A cell found unchanged is not fetched again for the
-asking channel for `upstreams.negative_ttl`; another channel's first request of it, another
-tenant's too, is offered and placed. DuckDB 2.0 retries a `503` by itself after its `Retry-After`
+is answered `503` and its offer places it. A cell placed from the catalogue is not offered again
+for the asking channel for `upstreams.negative_ttl`; another channel's first request of it, another
+tenant's too, is offered and placed. A fetch that cannot start never records a cell that holds a
+body `failed`: it keeps its body. DuckDB 2.0 retries a `503` by itself after its `Retry-After`
 (eight times at most, each answer awaited 30 seconds), so the first `INSTALL` usually succeeds
 within about 40 seconds ([Using kista from DuckDB](duckdb.md#install-and-load)). A failed fetch is
 tried again by the next run, or by an ask after a minute; a refused or missing one, or one a
