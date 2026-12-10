@@ -1016,7 +1016,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		return nil
 	}
 	var absent []config.BootstrapUpstream
-	have := 0
+	making := 0 // the upstreams the section would make: every absent one (the coordinator's review of 5b-6)
 	for _, ub := range b.Upstreams {
 		var cur *store.Upstream
 		err := d.Store.InTx(ctx, "", func(tx *store.Tx) error {
@@ -1076,6 +1076,7 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 			item("upstream", ub.Name, Refused, "its duckdb_versions name %s, a development build: DuckDB's repositories publish nothing for one", dev)
 			continue
 		}
+		making++
 		if !readSources {
 			item("upstream", ub.Name, Create, "%s %s (not checked: the tenant needs -adopt)", ub.Kind, ub.Channel)
 			continue
@@ -1094,8 +1095,10 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		}
 		absent = append(absent, ub)
 	}
-	// the server's count with the new ones (spec 0053 phase 5b-6, P23: limits.ceilings.upstreams)
-	if len(absent) > 0 {
+	// the server's count with every one the section makes (spec 0053 phase 5b-6, P23:
+	// limits.ceilings.upstreams; the apply's adds take the add lock, which holds it then)
+	if making > 0 {
+		have := 0
 		if err := d.Store.InTx(ctx, "", func(tx *store.Tx) error {
 			all, err := tx.ListUpstreams(ctx)
 			have = len(all)
@@ -1103,8 +1106,8 @@ func checkUpstreams(ctx context.Context, d Deps, b config.Bootstrap, o Options, 
 		}); err != nil {
 			return err
 		}
-		if have+len(absent) > store.MaxUpstreams {
-			item("upstream", "*", Refused, "the server would hold %d upstreams (at most %d)", have+len(absent), store.MaxUpstreams)
+		if have+making > store.MaxUpstreams {
+			item("upstream", "*", Refused, "the server would hold %d upstreams (at most %d)", have+making, store.MaxUpstreams)
 		}
 	}
 	// the absent upstreams: checked together, each as if those before it were added, so two of the
@@ -1183,26 +1186,41 @@ func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream) string {
 	case !slices.Equal(slices.Sorted(slices.Values(cur.DuckDBVersions)), slices.Sorted(slices.Values(want.DuckDBVersions))):
 		return "duckdb_versions" // spec 0053 phase 4b: its own matrix
 	}
-	for _, k := range want.Keys {
-		if !slices.Contains(cur.Keys, k) {
-			return "keys (" + k + " is not pinned)"
-		}
+	// P27's reuse: the same spec, not one the section's is part of (the coordinator's review of 5b-6)
+	if !sameSet(cur.Keys, want.Keys) {
+		return "keys"
 	}
-	for _, pl := range want.Platforms {
-		if !slices.Contains(cur.Platforms, pl) {
-			return "platforms (" + pl + " is not fetched)"
-		}
+	if !sameSet(cur.Platforms, want.Platforms) {
+		return "platforms"
 	}
-	for _, e := range want.StoreEntries() {
+	entries := want.StoreEntries()
+	if len(cur.Entries) != len(upspec.Dedup(names(entries))) {
+		return "allowlist"
+	}
+	for _, e := range entries {
 		i := slices.IndexFunc(cur.Entries, func(x store.UpstreamEntry) bool { return x.Name == e.Name })
 		if i < 0 {
 			return "allowlist (" + e.Name + " is not on it)"
 		}
-		if have := cur.Entries[i]; !slices.Equal(upspec.Dedup(have.Versions), e.Versions) || have.Eager != e.Eager {
+		if have := cur.Entries[i]; !slices.Equal(upspec.Dedup(have.Versions), upspec.Dedup(e.Versions)) || have.Eager != e.Eager {
 			return "allowlist entry " + e.Name
 		}
 	}
 	return ""
+}
+
+// sameSet reports whether two lists hold the same values, each counted once.
+func sameSet(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(upspec.Dedup(a))), slices.Sorted(slices.Values(upspec.Dedup(b))))
+}
+
+// names are entries' names.
+func names(es []store.UpstreamEntry) []string {
+	out := make([]string, len(es))
+	for i, e := range es {
+		out[i] = e.Name
+	}
+	return out
 }
 
 // limitsChanged are the section's tenant limits that differ from the tenant's (all of them for a

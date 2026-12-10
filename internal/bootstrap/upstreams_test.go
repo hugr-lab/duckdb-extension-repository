@@ -475,3 +475,28 @@ func TestBootstrapUpstreamsShared(t *testing.T) {
 		})
 	}
 }
+
+// Spec 0053 phase 5b-6 (P23, the coordinator's review): every upstream a section would make counts
+// against limits.ceilings.upstreams at plan time, one whose DuckDB versions the section registers
+// (checked by itself, not by the trial insert) among them, so the plan refuses what the apply's adds
+// would.
+func TestBootstrapUpstreamCeiling(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			src, fp := newSource(t)
+			b := en.withUpstreams(t, src, fp) // vendor's v1.4.1 is the section's to register
+			old := store.MaxUpstreams
+			store.MaxUpstreams = 1
+			defer func() { store.MaxUpstreams = old }()
+			res, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), DryRun: true})
+			if err != nil && !errors.Is(err, bootstrap.ErrRefused) {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(res.Plan.Items, func(it bootstrap.Item) bool { return it.Kind == "upstream" && it.Name == "*" })
+			if i < 0 || res.Plan.Items[i].Action != bootstrap.Refused || !strings.Contains(res.Plan.Items[i].Detail, "would hold 2 upstreams (at most 1)") {
+				t.Fatalf("the plan: %v", res.Plan.Items)
+			}
+		})
+	}
+}
