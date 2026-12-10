@@ -4029,11 +4029,12 @@ to four times the first estimates *(coordinator, review)*.
        filled, loaded too. `internal/bootstrap`: `upstreams_test.go` became `takes_test.go`:
        `TestBootstrapUpstreams` (the follows in prod; a follow removed since made again, one there
        `same`), `TestBootstrapServerUpstreams` (a section of upstreams alone: made, recorded without a
-       tenant, `bootstrap.apply` and `bootstrap.rearm` at the server; a tenant's upstream no channel
-       takes followed by none), `TestBootstrapPassthrough` (four refusals with nothing written: none,
-       repository, private, lazy; made with the channel from an administrator's upstream and from the
-       section's; one existing without a follow given it; the same one `same`; one following another
-       refused), `TestBootstrapFollowsAndRules` (a hold, a follow and a rule of each mode, of the
+       tenant, `bootstrap.apply` and `bootstrap.rearm` at the server; then a tenant's channel following
+       an upstream the server has, not the section, and one of the section's, in each mode; one no
+       channel takes followed by none), `TestBootstrapPassthrough` (four refusals with nothing
+       written: none, repository, private, lazy; made with the channel from an administrator's
+       upstream and from the section's; one existing without a follow given it; the same one `same`;
+       one following another refused), `TestBootstrapFollowsAndRules` (a hold, a follow and a rule of each mode, of the
        tenant's own source, another tenant's and an upstream; the plan's items; **the hold's event
        before every follow's and rule's**; done twice, then re-armed with nothing written; seven
        refusals with nothing written: a follow's mode, a rule's source (one that exists, and the

@@ -496,8 +496,8 @@ func TestBootstrapUpstreamCeiling(t *testing.T) {
 
 // Spec 0053 phase 5c-5: an upstream names no channel. A section of upstreams alone (and versions) is
 // the server's (spec 0051): its upstreams made, recorded without a tenant, applied and re-armed at the
-// server. A tenant's section naming an upstream that none of its channels takes makes it all the same,
-// followed by none.
+// server. A tenant's section's channel follows the server's upstreams and the section's; one of the
+// section's that none of its channels takes is made all the same, followed by none.
 func TestBootstrapServerUpstreams(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -529,20 +529,20 @@ func TestBootstrapServerUpstreams(t *testing.T) {
 				t.Fatalf("bootstrap.rearm: %+v", ev)
 			}
 
-			// a tenant's section: prod follows vendor; core, and json made now, are followed by none
-			b.Channels[0].Follows = []config.BootstrapFollow{{Source: "upstream:vendor"}}
-			b.Upstreams = append(b.Upstreams, config.BootstrapUpstream{Name: "json", Kind: store.UpstreamCore, Platforms: []string{"linux_amd64"},
-				Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}})
+			// a tenant's section: prod follows vendor, the server's (not the section's), and json, the
+			// section's, made now; json2, the section's too, and core, the server's, are followed by none
+			b.Channels[0].Follows = []config.BootstrapFollow{{Source: "upstream:vendor"}, {Source: "upstream:json", Mode: store.RuleManual}}
+			b.Upstreams = []config.BootstrapUpstream{
+				{Name: "json", Kind: store.UpstreamCore, Platforms: []string{"linux_amd64"}, Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}},
+				{Name: "json2", Kind: store.UpstreamCore, Platforms: []string{"linux_arm64"}, Extensions: []config.BootstrapUpstreamEntry{{Name: "json"}}},
+			}
 			res, err = bootstrap.Run(ctx, en.d, b, serveOpts)
-			if err != nil || !res.Applied || planned(res.Plan, "upstream", "core") != bootstrap.Same || planned(res.Plan, "upstream", "json") != bootstrap.Create ||
-				planned(res.Plan, "follow", "prod upstream:vendor") != bootstrap.Create || planned(res.Plan, "follow", "prod upstream:core") != "" {
+			if err != nil || !res.Applied || planned(res.Plan, "upstream", "json") != bootstrap.Create || planned(res.Plan, "upstream", "vendor") != "" ||
+				planned(res.Plan, "follow", "prod upstream:vendor") != bootstrap.Create || planned(res.Plan, "follow", "prod upstream:json") != bootstrap.Create {
 				t.Fatalf("the tenant's section: %+v %v", res.Plan.Items, err)
 			}
 			for _, u := range en.upstreams(t) {
-				want := store.RuleNone
-				if u.Name == "vendor" {
-					want = store.RuleAuto
-				}
+				want := map[string]string{"vendor": store.RuleAuto, "json": store.RuleManual}[u.Name]
 				if got := en.followMode(t, "acme", "prod", store.UpstreamSource(u.ID)); got != want {
 					t.Fatalf("prod's follow of %s: %q, want %q", u.Name, got, want)
 				}
