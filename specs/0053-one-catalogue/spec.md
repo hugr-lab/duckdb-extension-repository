@@ -3768,7 +3768,9 @@ to four times the first estimates *(coordinator, review)*.
        place -source`, `license … -source`, `attachment` and `documents` (`sourceArg` in
        `cmd/kista/admin.go`). So the old tenant forms (`attachment list acme geo`) are unknown ones,
        never a tenant taken for a source. `attachment` checks its subcommand first: an unknown one is
-       a usage error that names no source.
+       a usage error that names no source. `-source` on a subcommand that takes none (`catalogue
+       add` and `show`, `license verify`) is a flag another subcommand takes, a usage error, as it
+       was on the catalogue's others *(coordinator, post-PR review)*.
      - **`attachment … <source> …`**: the server's scope (`attachment.Scope{Source}`), any source by
        its form, as the server's routes do. `list` shows every document of the source's entry,
        whoever wrote it, with `BUILD PURGED` (the server's documents a purged build's tombstone
@@ -3782,9 +3784,10 @@ to four times the first estimates *(coordinator, review)*.
        positional until spec 0051's PR 3; that spec's grammar table names `documents list/set/clear`
        *(coordinator, brief)*.
      - **Paged lists** *(coordinator, review)*: `documents list`, `upstream cells` and `upstream
-       channels` stop with `errNoProgress` when a page's next position is the previous one's, and a
-       later page's failure, or that, exits `1` after the rows read so far are printed (they printed
-       an `error:` line and exited `0`).
+       channels` stop with `errNoProgress` when a later page ends where its cursor stood, compared
+       before any of its rows is written, so a repeated page is never printed *(coordinator, post-PR
+       review)*; that, or a later page's failure, exits `1` after the rows read before it (`upstream
+       cells` and `upstream channels` printed an `error:` line and exited `0`).
      - **`catalogue meta <source> <name>`**: the server's route only; the tenant's form is a
        positional more, a usage error.
      - **A check's budget** *(coordinator, review)*: a token request's pacing is a process's, so each
@@ -3831,7 +3834,8 @@ to four times the first estimates *(coordinator, review)*.
        `TestAdminCatalogueMeta` (an upstream's entry read and written; a deleted tenant's, after its
        reap, read and written on the server's route, which alone reaches it), `TestSourceArguments`
        (sixteen commands given a malformed source, each a usage error naming it; an unknown
-       `attachment` command naming none); `TestAdminCLI`'s attachment and `catalogue meta` cases on
+       `attachment` command naming none; seven subcommands given a well-formed `-source` they do not
+       take, each a usage error); `TestAdminCLI`'s attachment and `catalogue meta` cases on
        the server's forms, `credential list` in place of `upstream credentials`, and its malformed
        `channel follow` and `catalogue take-back` usage errors (`TestAdminLicense`'s `-source tenant`
        too); `TestRemovedCommandsUsage` with ten forms more (`upstream credentials`, the six
@@ -3849,10 +3853,11 @@ to four times the first estimates *(coordinator, review)*.
        PURGED` always false, and `show` without its line; `sourceArg` taking any argument, and each
        of its call sites dropped (the catalogue's arguments, its `-source`, `channel follow`, `source
        -set`, `release place`, `license`, `attachment`, `documents`), and the attachment's
-       subcommand check; the keyset by a
+       subcommand check; `-source` taken by `catalogue add`, `show` or `license verify`; the keyset by a
        row's label in place of its stored source (the paging guard ends it, exit `1`; without the
-       guard it never ended). Not tested *(coordinator, review)*: a later page's failure, which no
-       store gives.
+       guard it never ended). Equivalent with the store, as expected: the guard dropped alone (the
+       store's keyset always advances). Not tested *(coordinator, review)*: a later page's failure,
+       which no store gives.
 5. **5c-5, the bootstrap: what a channel takes** (about 3,400 written, 2,000 removed; after spec
    0051's PR 2). The section is rewritten once, in two pull requests (P29): this one a tenant's rules
    and follows, 5c-6 the rest. The shape (P37, P40):
