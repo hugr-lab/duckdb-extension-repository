@@ -15,7 +15,8 @@ export interface CatalogueSource {
   upstream?: { kind: string; mode: string; fetch?: 'eager' | 'lazy'; visibility: string }
 }
 
-/** The sources the tenant reads (the catalogue's readers: its administrators). */
+/** The sources the tenant reads (the catalogue's readers: its administrators, and its channels'
+ * administrators, spec 0053 phase 5c-3). */
 export async function catalogueSources(client: Client, api: string): Promise<CatalogueSource[]> {
   return client.get<{ sources: CatalogueSource[] }>(`${api}/catalogue/sources`).then((r) => r.data.sources)
 }
@@ -28,13 +29,14 @@ export function ownSources(srcs: CatalogueSource[]): string[] {
 
 /** The tenant's own sources as the console knows them (the home's reads carry them: lib/home):
  * their labels; undefined while they are read, or when their read failed (the home shows the
- * failure), the actions they gate (edit, purge) hidden; null for a caller who reads no list (no
- * tenant administrator: the API decides). */
+ * failure), the actions they gate (edit, purge) hidden; null for a caller without the home's reads (no
+ * tenant administrator: those actions are the tenant administrators'; the API decides). */
 export type Owns = string[] | null | undefined
 
 /** Whether a source, as answers name it, is a removed one (spec 0053 phase 5c-1: every answer names a
  * source by the form that reaches it): true for a removed upstream, by its form (upstream-id:<id>),
- * and for a source the sources list (srcs: the home's reads.sources) says removed, a deleted tenant's
+ * and for a source the sources list (srcs: the home's reads.sources, or an entry page's own read for a
+ * caller without the home: spec 0053 phase 5c-3) says removed, a deleted tenant's
  * tenant:<name> among them; false for any other the list tells; undefined while the list is unknown
  * (being read, or its read failed: the coordinator's review, as Owns: what a removed source does not
  * take is hidden then); false for a caller who reads no list (null: the API decides). */

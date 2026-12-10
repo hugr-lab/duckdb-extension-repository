@@ -249,9 +249,10 @@ type metaTarget struct {
 
 // metaTarget decides whether a caller reaches an entry's metadata (spec 0036), to write or to read,
 // and resolves it: a tenant-wide administrator or a server administrator reads any source's (spec
-// 0053 phase 5b-5: every tenant reads every source) and writes the tenant's own source's only (phase
-// 5b-6: an upstream's is the server's to write; another's is authz.ErrServerOnly, 403); a publisher
-// key, by a signed request, its tenant's own
+// 0053 phase 5b-5: every tenant reads every source; phase 5c-3, P34: so does an administrator of
+// one of the tenant's channels, as the catalogue's readers, mayReadCatalogue) and writes the
+// tenant's own source's only (phase 5b-6: an upstream's is the server's to write; another's is
+// authz.ErrServerOnly, 403); a publisher key, by a signed request, its tenant's own
 // source only (tenant:<the tenant's name>; phase 5a-3). On the server's route (tenant "": PUT
 // /api/v1/catalogue/{source}/extensions/{ext}/meta, phase 5b-6) a server administrator writes any
 // source's, an upstream's above all; on a tenant's route a server administrator's (or the OS's) write
@@ -291,7 +292,14 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 			return x, authz.ErrDenied // another source: refused (the same 404), and audited
 		}
 	case serverActor(a) || a.Kind == authz.ActorPrincipal:
-		if x.t, err = s.mayAdminTenant(ctx, a, tenant); err != nil {
+		if write {
+			x.t, err = s.mayAdminTenant(ctx, a, tenant)
+		} else { // the catalogue's readers (spec 0053 phase 5c-3, P34): its channels' administrators too
+			var rd catalogueReader
+			rd, err = s.mayReadCatalogue(ctx, a, tenant, true)
+			x.t = rd.t
+		}
+		if err != nil {
 			return x, err
 		}
 		x.src, err = s.Store.ResolveListedSource(ctx, label)

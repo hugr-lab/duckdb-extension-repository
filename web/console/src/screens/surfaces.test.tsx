@@ -328,10 +328,33 @@ describe('an upstream connected by a follow (spec 0053 phase 4d)', () => {
     expect(choices()).not.toContain('upstream-id:0190')
   })
 
-  it("reads the tenant's lists for a tenant administrator only", async () => {
+  // spec 0053 phase 5c-3 (P34): the sources list is a channel's administrators' too, so its choices are
+  // offered as the catalogue's + Rule… is: to a signed channel's administrators
+  it("suggests a signed channel's administrator every live source, as a tenant administrator", async () => {
     const calls = sources('signed', new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }]))
     await screen.findByLabelText('Follow a source')
-    await waitFor(() => expect(choices()).toEqual(['upstream:old']))
+    await waitFor(() => expect(choices()).toEqual(['tenant:acme', 'tenant:beta', 'upstream:comm', 'upstream:core', 'upstream:edge', 'upstream:lazy',
+      'upstream:old']))
+    expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(true)
+  })
+
+  it("reads no list for another channel's administrator, nor a channel's extension administrator", async () => {
+    for (const grant of [{ channel: 'staging' }, { channel: 'prod', extension: 'geo' }]) {
+      const calls = sources('signed', new Perms(false, [{ principal: 'p', verbs: ['admin'], ...grant }]))
+      await screen.findByLabelText('Follow a source')
+      await waitFor(() => expect(choices()).toEqual(['upstream:old'])) // the rules' sources, read with the list
+      expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
+      cleanup()
+    }
+  })
+
+  // a passthrough channel's upstream is a tenant administrator's choice (the API refuses its channel's
+  // administrators): its Follow form, and the list behind it, are offered to them only
+  it("offers a passthrough channel's administrator no Follow form", async () => {
+    const calls = sources('passthrough', new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }]))
+    await screen.findByText('Follows no source.')
+    await screen.findByText('geo') // the rules, read with the follows
+    expect(screen.queryByLabelText('Follow a source')).toBeNull()
     expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
   })
 })

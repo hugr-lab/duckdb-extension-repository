@@ -572,6 +572,10 @@ func init() {
 	// spec 0040: a structure read by the tenant's auditors
 	audited := func(f handler) rule { return rule{access: pathVerbs, verbs: auditors, manage: true, handle: f} }
 	mb := func(a access, f handler) rule { return rule{access: a, manage: true, body: true, handle: f} }
+	// spec 0053 phase 5c-3 (P34): a catalogue read, its channels' administrators' too: any principal
+	// of the tenant reaches the route, and the service is the only gate (release.Service's
+	// mayReadCatalogue: anyone it does not admit gets the same 404)
+	catalogueRead := func(f handler) rule { return rule{access: tenantPrincipal, manage: true, handle: f} }
 	routes = []route{
 		{"info", idx((*Handler).info)},
 		// spec 0015: the administration console's sign-in configuration
@@ -670,9 +674,10 @@ func init() {
 			http.MethodPost: mb(pathAdmin, (*Handler).addChannelVersion)}},
 		{"tenants/{t}/channels/{c}/duckdb-versions/{v}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).removeChannelVersion)}},
 		// spec 0033: the catalogue, read by the tenant's administrators (spec 0053 phase 5b-5: every
-		// source's), and every source (P24)
-		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogue)}},
-		{"tenants/{t}/catalogue/sources", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueSources)}},
+		// source's), and every source (P24); phase 5c-3 (P34): and by its channels' administrators, their
+		// channels' rules and placements only (catalogueRead: the service decides)
+		{"tenants/{t}/catalogue", map[string]rule{http.MethodGet: catalogueRead((*Handler).catalogue)}},
+		{"tenants/{t}/catalogue/sources", map[string]rule{http.MethodGet: catalogueRead((*Handler).catalogueSources)}},
 		// publishing into the catalogue only (spec 0053 phase 5b-1): a tenant administrator's upload by
 		// hand (admin on the tenant, never on the name), or a publisher key's signed request (publish, a
 		// key's alone); before the entry's route, which an extension named "extensions" would match
@@ -684,7 +689,7 @@ func init() {
 		// server's alone
 		{"tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back", map[string]rule{http.MethodPost: mb(pathAdmin, (*Handler).takeBack)}},
 		{"tenants/{t}/catalogue/take-backs", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).takeBacks)}},
-		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: m(pathAdmin, (*Handler).catalogueEntry)}},
+		{"tenants/{t}/catalogue/{source}/extensions/{ext}", map[string]rule{http.MethodGet: catalogueRead((*Handler).catalogueEntry)}},
 		// spec 0053 phase 5b-1: a build of its sources purged by the tenant's administrators (a tombstone)
 		{"tenants/{t}/catalogue/builds/{id}", map[string]rule{http.MethodDelete: m(pathAdmin, (*Handler).purgeEntry)}},
 		// spec 0036: an entry's metadata and its icon, an access rule of their own: any verified caller

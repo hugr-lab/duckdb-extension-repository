@@ -40,7 +40,7 @@ const row = (id: string, version: string, platform: string, reason: string, by =
 
 // tenant:acme's maps: 1.2 available, 1.1 taken back by the tenant, 1.0 by the server; upstream:ci's
 // maps 0.9 taken back. The tenant's own take-backs come in two pages.
-function api(channels: { name: string; kind: string }[] = []) {
+function api(channels: { name: string; kind: string }[] = [], answers: Record<string, Response | Promise<Response>> = {}) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
@@ -48,6 +48,7 @@ function api(channels: { name: string; kind: string }[] = []) {
       body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
     calls.push(c)
     if (c.method !== 'GET') return json({})
+    if (c.path in answers) return answers[c.path]
     if (c.path === '/catalogue/sources') {
       return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }, { source: 'upstream:ci', kind: 'upstream', name: 'ci' }] })
     }
@@ -170,6 +171,30 @@ describe("a tenant's take-backs", () => {
     expect(dialog.getByText(/kista admin catalogue purge b08 -drop-releases/)).toBeTruthy()
     fireEvent.click(dialog.getByRole('button', { name: 'Purge' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/api/v1/catalogue/builds/b08' }))
+  })
+
+  // spec 0053 phase 5c-3 (the coordinator's review): a channel's administrator reads the catalogue
+  // without the home's reads; the page reads the sources list itself, so a source the list says removed
+  // (a deleted tenant's, which no form tells) offers no Place…, and nothing is offered while it is read
+  it('reads the sources list for a channel\'s administrator, and offers no Place… on a source it says removed', async () => {
+    let answer: (r: Response) => void = () => {}
+    const listed = new Promise<Response>((r) => { answer = r })
+    const calls = api([{ name: 'prod', kind: 'signed' }], {
+      '/catalogue': json({ entries: [{ source: 'tenant:acme', name: 'maps', versions: ['1.2'], rules: { prod: 'manual' } },
+        { source: 'tenant:gone', name: 'maps', versions: ['0.7'], rules: {} }] }),
+      '/catalogue/tenant:gone/extensions/maps': json({ source: 'tenant:gone', name: 'maps', versions: [{ version: '0.7', builds: [build('b07')] }] }),
+      '/catalogue/sources': listed,
+    })
+    page(new Perms(false, [{ principal: 'p', verbs: ['admin', 'promote'], channel: 'prod' }]))
+    const own = await group('tenant:acme 1.2 actions')
+    const gone = await group('tenant:gone 0.7 actions')
+    expect(within(own).queryByRole('button', { name: 'Place…' })).toBeNull() // the list unknown yet
+    answer(json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }, { source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }] }))
+    await waitFor(() => expect(within(own).getByRole('button', { name: 'Place…' })).toBeTruthy())
+    expect(within(gone).queryByRole('button', { name: 'Place…' })).toBeNull()
+    expect(await screen.findByText('gone (removed)')).toBeTruthy()
+    expect(calls.filter((c) => c.path === '/catalogue/sources')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /Purge|Take back|Edit/ })).toBeNull()
   })
 
   it("offers an extension's administrator nothing, and reads no take-backs for it", async () => {

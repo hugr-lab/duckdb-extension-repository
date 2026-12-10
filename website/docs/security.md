@@ -341,7 +341,8 @@ Details: [Access](access.md).
   token), and passthrough channels.
 - **Blobs are never reachable by hash.** A body is resolved only through a release the caller may
   see, and whether another tenant stores the same body is not observable: every commit uploads.
-- **Every tenant reads every source** (spec 0053 phase 5b-5). A tenant's administrators read the
+- **Every tenant reads every source** (spec 0053 phase 5b-5). A tenant's administrators, and its
+  channels' administrators (of any channel; their channels' rules and placements only), read the
   whole catalogue: every source's name (`GET …/catalogue/sources` lists the sources with a build,
   removed ones included, the reader's own source, and every live upstream, the server's: in a hosted
   kista, the organisations' names; another is named by typing it, so a tenant's name is readable by typing it, accepted as following

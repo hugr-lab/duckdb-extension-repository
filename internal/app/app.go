@@ -20,6 +20,7 @@ import (
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit/sinks"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bootstrap"
@@ -335,6 +336,14 @@ func AWSIdentity(id *config.Identity, assume string) awscloud.Identity {
 		out.Kind, out.PlatformRole, out.AccessKeyFile, out.SecretKeyFile = id.Kind, id.RoleARN, id.AccessKeyFile, id.SecretKeyFile
 	}
 	return out
+}
+
+// APIAuthorizer is the API's authorizer: the tenants' grants (authz.Grants), which also give what a
+// principal holds in a tenant, read once (Held: the catalogue's reads test a channel's
+// administrators' channels in memory, spec 0053 phase 5c-3). Anything wrapping it forwards Held, or
+// a channel's administrator reads no catalogue (TestAPIAuthorizerHolds).
+func APIAuthorizer(st *store.Store, auths *auth.TenantAuths) authz.Authorizer {
+	return authz.Grants{Store: st, Auths: auths}
 }
 
 // NewServices builds the services with an authorizer.

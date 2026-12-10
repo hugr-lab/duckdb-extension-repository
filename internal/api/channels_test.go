@@ -40,13 +40,14 @@ func TestChannelAccess(t *testing.T) {
 		// spec 0053 phase 5a-3: the tenant's own source takes automatic rules, and is followed, as any source
 		{"PUT", C + "/prod/sources/tresor", `{"source":"tenant:acme","mode":"auto"}`, channelAdmins, 200},
 		{"PUT", C + "/prod/sources/tresor", `{"source":"tenant:acme","mode":"manual"}`, channelAdmins, 200},
-		{"GET", "/api/v1/tenants/acme/catalogue", "", []string{"tenant admin", "server admin"}, 200},
+		// spec 0053 phase 5c-3 (P34): the catalogue's reads are its channels' administrators' too
+		{"GET", "/api/v1/tenants/acme/catalogue", "", channelAdmins, 200},
 		{"GET", C + "/prod/follows", "", channelAdmins, 200},
 		{"PUT", C + "/prod/follows/tenant", "", channelAdmins, 400},
 		{"PUT", C + "/prod/follows/tenant:other", "", channelAdmins, 200}, // spec 0053 phase 5b-5: another tenant's own source
 		{"PUT", C + "/prod/follows/tenant:acme", "", channelAdmins, 200},
 		{"PUT", C + "/prod/follows/upstream:nope", "", channelAdmins, 400},
-		{"GET", "/api/v1/tenants/acme/catalogue/tenant:acme/extensions/tresor", "", []string{"tenant admin", "server admin"}, 200},
+		{"GET", "/api/v1/tenants/acme/catalogue/tenant:acme/extensions/tresor", "", channelAdmins, 200},
 		{"POST", C + "/staging/extensions/tresor/releases/place", `{"source":"tenant:acme","version":"1.2"}`, []string{"server admin"}, 201},
 		{"GET", C + "/staging/duckdb-versions", "", []string{"tenant admin", "server admin"}, 200},
 		{"GET", C + "/prod/keys", "", channelAdmins, 200},

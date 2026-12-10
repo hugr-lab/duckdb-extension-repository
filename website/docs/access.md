@@ -231,7 +231,9 @@ A grant has a **package type** (`package_type` in the API, `-type` in the CLI; s
   types existed), or of one type: then it covers that type's channels and packages only, and
   nothing tenant-level, so creating channels, groups and grants, managing issuers,
   reading the log and listing or importing licences take a `*` grant. `audit` is never granted on a
-  grant of one type (`400`): the log has no type.
+  grant of one type (`400`): the log has no type. An `admin` grant of one type reads the
+  [catalogue](catalogue.md) as an administrator of that type's channels does: their rules and
+  placements only.
 - A grant on a channel covers the channel's type only. Without a name, `package_type` set to the
   channel's type is the same grant as `*` there: it is stored, and answered, as `*`, so adding the
   other is a duplicate (`409`).
@@ -326,6 +328,13 @@ gets `404`. See [HTTP API](api.md).
   decisions
   (`GET …/channels/{c}/decisions`). The decision queue and writing decisions are the tenant's
   administrators'.
+- A channel's administrator, of a channel of any package type, reads the [catalogue](catalogue.md)
+  as the tenant's administrators do, with a fresh token as any management read: every entry, source
+  and build, an entry's metadata and icon (with `set_by`, of the tenant's own source) and the
+  [sources list](catalogue.md#the-sources-a-tenant-reads), with the rules and placements of the
+  channels it administers only. It writes none of it. An extension's or an extension group's
+  administrator, in a channel or in every channel, an auditor, and a holder of `promote` or
+  `install` alone get `404` on each of those reads.
 - `created_by`, and an event's `actor`, take these forms for a tenant's readers:
   `principal:<tenant>/<issuer id>|<sub>` (the token's bare `sub`; `client:<id>` for a token without
   a `sub`; `sub:<sub>` only when the `sub` itself begins with `client:` or `sub:`; the issuer

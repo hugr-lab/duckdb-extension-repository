@@ -87,7 +87,8 @@ type entryMetaJSON struct {
 	// SignedAt is the mark a signed write must not be older than: the last signed write's signed-at,
 	// or a token's write's time (to the microsecond)
 	SignedAt string `json:"signed_at,omitempty"`
-	// SetBy is who wrote it last: to tenant administrators and server administrators only, never to a
+	// SetBy is who wrote it last: to the tenant's readers of the metadata (its administrators; spec
+	// 0053 phase 5c-3: its channels' administrators too) and server administrators, never to a
 	// publisher key, and only of the tenant's own sources (spec 0053 phase 5b-5)
 	SetBy string `json:"set_by,omitempty"`
 	// Limits are what a write is checked against (spec 0050)

@@ -8,6 +8,9 @@ export interface Grant {
   extension?: string
   /** spec 0017: a grant on an extension group */
   extension_group?: string
+  /** spec 0034: a grant's package type, answered only when it is not its shape's default (a
+   * tenant-wide grant of one type: no tenant administrator's) */
+  package_type?: string
 }
 
 /** What a caller may administer in a tenant (from whoami's grants; a server administrator: all).
@@ -22,8 +25,10 @@ export class Perms {
   private admin(g: Grant) {
     return g.verbs.includes('admin')
   }
+  /** A tenant-wide admin grant of every type: a tenant-wide grant of one type covers that type's
+   * channels and packages, nothing tenant-level (spec 0034; the API answers its tenant reads 404). */
   get tenantAdmin() {
-    return this.server || this.grants.some((g) => this.admin(g) && !g.channel && !g.extension && !g.extension_group)
+    return this.server || this.grants.some((g) => this.admin(g) && !g.channel && !g.extension && !g.extension_group && !g.package_type)
   }
   channelAdmin(c: string) {
     return this.tenantAdmin || this.grants.some((g) => this.admin(g) && g.channel === c && !g.extension && !g.extension_group)

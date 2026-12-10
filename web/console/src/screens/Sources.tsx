@@ -88,8 +88,9 @@ export function followBody(mode: string) {
   return mode ? { body: { mode } } : {}
 }
 
-/** The sources a tenant administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
- * channel, a channel follows it; phase 5b-5: the live sources it reads, GET …/catalogue/sources): the
+/** The sources a channel's administrator is offered to follow (spec 0053 phase 4d: an upstream is in no
+ * channel, a channel follows it; phase 5b-5: the live sources it reads, GET …/catalogue/sources, which
+ * phase 5c-3 opens to a channel's administrators; a passthrough channel's, a tenant administrator's): the
  * tenants listed, as tenant:<name> (its own: its keys' publications and its administrators' builds;
  * another's own), and every live upstream, as upstream:<name> (phase 5b-6: the server's); a
  * passthrough channel's, the upstreams it may follow. A source not listed (another tenant's with no
@@ -301,8 +302,11 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const home = useHome()
   const path = `${api}/channels/${seg(channel)}/follows`
   const own = ownSource(tenant)
-  // every source suggested, read for a tenant administrator only (they read the catalogue)
-  const offered = useLoad(() => (perms.tenantAdmin ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, perms.tenantAdmin])
+  // every source suggested, from the sources list, which the catalogue's readers read: gated as the
+  // catalogue's + Rule… is, a signed channel's administrators (spec 0053 phase 5c-3, P34); a passthrough
+  // channel's upstream is a tenant administrator's choice (the API refuses anyone else's)
+  const suggests = fixed ? perms.tenantAdmin : perms.channelAdmin(channel)
+  const offered = useLoad(() => (suggests ? followChoices(client, api, fixed) : Promise.resolve([])), [api, fixed, suggests])
   const choices = [...new Set([...known, ...(offered.data ?? [])])].sort()
   const [source, setSource] = useState('')
   const [mode, setMode] = useState('')
@@ -317,8 +321,9 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const follows = list.data ?? []
   const followed = follows.find((f) => f.source === source.trim())
   // a passthrough channel follows again only once its follow is gone, as read for it (not a read
-  // still on its way, nor one made before its kind was known)
-  const offer = !fixed || (!list.loading && list.data !== undefined && follows.length === 0)
+  // still on its way, nor one made before its kind was known), and by a tenant administrator's choice
+  // (the API refuses its channel's administrators: spec 0053 phase 4c)
+  const offer = !fixed || (perms.tenantAdmin && !list.loading && list.data !== undefined && follows.length === 0)
   return (
     <Card title="Follows">
       <div className="flex flex-col gap-4">
@@ -326,7 +331,8 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
           <Note>A passthrough channel has at most one follow, of its DuckDB core upstream: everything the upstream brings, byte-identical,
             never changed here. The upstream is the server's: while a server administrator's change leaves it private or lazy the channel
             serves and takes nothing, and once it fits again it serves, what arrived meanwhile placed; removing it ends the follow, and the channel serves nothing until it follows a
-            public DuckDB core upstream again (an eager mirror or a bundle-mode one).</Note>
+            public DuckDB core upstream again (an eager mirror or a bundle-mode one).
+            {!perms.tenantAdmin && ' Which upstream it follows is a tenant administrator\'s choice.'}</Note>
         ) : (
           <Note>A follow takes a name of its source the channel has no rule for once the source has a build of it the channel can serve
             (fitting its DuckDB versions or C API, not taken back or blocked): <b>auto</b> places each new version once the

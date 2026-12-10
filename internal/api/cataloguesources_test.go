@@ -143,9 +143,10 @@ func TestCatalogueSources(t *testing.T) {
 	if s := sources(oa, "other")["tenant:solo"]; s != nil {
 		t.Fatalf("a source holding tombstones only: %v", s)
 	}
-	for _, who := range []string{"install", "ext admin", "channel adm"} {
+	for _, who := range []string{"install", "ext admin"} {
 		call(404, "GET", "/api/v1/tenants/acme/catalogue/sources", m.toks[who], "")
 	}
+	call(200, "GET", "/api/v1/tenants/acme/catalogue/sources", m.toks["channel adm"], "") // spec 0053 phase 5c-3 (P34)
 
 	// other reads acme's entry, follows acme's own source and places from it; and any upstream (spec
 	// 0053 phase 5b-6: the server's)
