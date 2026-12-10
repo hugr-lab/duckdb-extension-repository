@@ -438,25 +438,29 @@ Both are file-only. On a single-tenant server:
   same bytes and `ETag`, the same access rules. The tenant stays in every other place: the API's
   `/api/v1/tenants/<tenant>/…`, a token's canonical audience (`<public_url>/<tenant>`), the
   console's paths and the events.
-- **A fresh store gets the tenant.** When the store holds no tenant at all and the
+- **A fresh store gets the tenant.** When the store holds no tenant row at all and the
   [bootstrap](#bootstrap) section is not the tenant's, `kista admin migrate` and the start of
   `kista serve` make it, as `tenant create` would, with the event `tenant.create` by
-  `system:bootstrap`. When that fails, `serve` logs the command to run (`kista admin tenant create
-  <tenant>`) and starts; the tenant's channels answer `404` until it is there.
+  `system:bootstrap`. When that fails, `serve` does not start (the orchestrator starts it again).
+  A deleted tenant's row counts: a store holding deleted tenants and no row of the tenant is not
+  fresh, and `serve` does not start, naming `kista admin tenant create <tenant>`.
 - **One tenant.** `tenant create` (and `POST /api/v1/tenants`) refuses any other name, and `tenant
   delete` refuses the tenant while it is the default (`409`). This lives in each process's
   configuration: a `kista admin` run with a multi-tenant file can make another tenant, and the next
   start of `serve` is refused.
 - **No channel is made with a tenant's name** (a deleted tenant's included): `/main/…` would be the
-  long form.
+  long form. On any server, no tenant is made with the name of a channel of the tenant that holds
+  the host's short prefixes (below).
 - **`kista serve` refuses to start**, naming the tenants and the settings, when another tenant is
   active or suspended (set `multi_tenant: true`, or `default_tenant` to the one tenant there is);
   when the tenant is being deleted or was deleted; or when another tenant holds the host's short
   prefixes. Another tenant that is being deleted, or was deleted, does not block: delete the
-  others, and the server starts once their deletion has started. `kista admin` always runs: it is the tool that fixes a store.
-- **The short prefixes are one tenant's for good.** At its first single-tenant start a server marks
-  the tenant's row; a later single-tenant start under another tenant is refused, as a deleted
-  tenant's name is never reused.
+  others, and the server starts once their deletion has started. `kista admin` always runs, unless
+  its file is refused at load: it is the tool that fixes a store.
+- **The short prefixes are one tenant's for good.** A single-tenant server marks its tenant's row
+  where it makes the tenant, or at its first start; a later single-tenant start under another
+  tenant is refused, as a deleted tenant's name is never reused. `tenant show` and the tenant's API
+  answer show the mark (`short_prefix_at`).
 
 `GET /api/v1/console` names a single-tenant server's tenant as `default_tenant`. Switching flavours
 later, and what it costs, is in

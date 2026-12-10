@@ -124,8 +124,8 @@ half read: the command runs where its operator chose the release.
 - **The config file stays strict.** A misspelt security key must not start a server without it.
   There is no version field: there is nothing to switch on.
 - **The reserved first segments** are `api`, `ui`, `healthz`, `readyz` (routes), `admin`,
-  `metrics`, `static` (reserved, unused), and, for a tenant or a channel made from `v0.2.0` on,
-  `livez`, `v2`, `auth`, `oauth`, `login` and `assets`. `-` and `.well-known` are no names. A later
+  `metrics`, `static` (reserved, unused), and, for a tenant or a channel being made, `livez`, `v2`,
+  `auth`, `oauth`, `login` and `assets`. `-` and `.well-known` are no names. A later
   top-level route is at a reserved word, under `/-/…` or under `/.well-known/`, never at a name a
   channel or a tenant may have.
 - **Rule 2 is a promise, not a check.** A producer that narrowed by an added member in major 1

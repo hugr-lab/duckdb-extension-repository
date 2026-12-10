@@ -8,6 +8,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: the Home channel (New upstream, the list, the page), the Hold cards and held chips, the early checkbox and **Place early…**, the Skipped column, the queue's **Names a follow skips** and source holds, and the Signed request card go; **Promote…** places, through the place route, what the channel's previous channel serves.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-2): one storage domain and the channels limit: the tenants list and the new tenant form lose the storage domain; the Limits page shows channels only.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: the Publishers screen becomes the tenant's **Publisher keys** (list, add, remove with purge held); the grant forms take no publisher principal; sources read `tenant:<tenant>`.
+- **Changed by** [0051](../0051-single-tenant/spec.md) (2026-12-10, PR 2): `GET /api/v1/console` names a single-tenant server's tenant as `default_tenant` (absent on a multi-tenant server); the console does not read it yet (0051's PR 4).
 - **Date**: 2026-10-10
 - **Author**: vgsml, Claude
 

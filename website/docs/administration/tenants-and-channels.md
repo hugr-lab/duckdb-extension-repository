@@ -23,7 +23,7 @@ is never reused, not even after its tenant is [deleted](#deleting-a-tenant); the
 channels yet. Names are public: anyone can learn that a
 tenant or channel exists; the list of tenants is not public.
 
-Two more rules apply where a tenant or a channel is made, never to one that exists (spec 0051):
+More rules apply where a tenant or a channel is made, never to one that exists:
 
 - `livez`, `v2`, `auth`, `oauth`, `login` and `assets` are refused for a new tenant or channel:
   a later release may give them a route at the server's root. A tenant or channel made before
@@ -31,6 +31,9 @@ Two more rules apply where a tenant or a channel is made, never to one that exis
 - On a single-tenant server no channel is made with a tenant's name, a deleted tenant's included:
   its short address would be that tenant's long one. A channel made before with such a name is
   served at its long address alone (`kista serve` logs each at start).
+- On any server no tenant is made with the name of a channel of the tenant that holds the host's
+  short prefixes ([One tenant or several](#one-tenant-or-several)): that channel's short address
+  is its own for good.
 
 ## One tenant or several
 
@@ -38,7 +41,8 @@ A server is single-tenant unless its configuration says `serve.multi_tenant: tru
 ([The server's flavour](../configuration.md#the-servers-flavour)). A single-tenant server has one
 tenant, `main` unless `serve.default_tenant` names another, made on a fresh store by `kista admin
 migrate` or the first start; `tenant create` makes no other, and `tenant delete` refuses it while
-it is the default. Its channels answer at `https://<host>/<channel>` and at
+it is the default. The tenant is marked as the holder of the host's short prefixes where it is
+made, or at the server's first start (`tenant show`'s `short prefixes`), for good. Its channels answer at `https://<host>/<channel>` and at
 `https://<host>/<tenant>/<channel>`, the same answers. A multi-tenant server has the long form
 only.
 

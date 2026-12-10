@@ -98,8 +98,11 @@ serve:
 - **A fresh store gets `T`.** When the store holds no tenant at all and the configuration has
   no `bootstrap` section that is `T`'s (below), `kista admin migrate` and the start of `kista
   serve` create `T` with the defaults of `tenant create`, as the event `tenant.create` by the
-  bootstrap's actor. If that cannot be done (the default storage domain is not configured) the
-  server starts, logs the one command to run, and answers `404`.
+  bootstrap's actor, marked where it is made. *(coordinator, review)*: if that fails, the start
+  is refused and the orchestrator starts it again; a store that holds tenant rows but none of
+  `T` (deleted tenants' tombstones alone) is not fresh, and its start is refused, naming `kista
+  admin tenant create T` (when `T` itself is a tombstone, the refusal below: a deleted tenant's
+  name is never made again).
 - **A bootstrap's tenant is `T`.** `bootstrap.tenant.name` may be left out; given, it must be
   `T`, or the configuration is refused. *(Spec 0053, the plan of phase 5c; the owner, 2026-12-10)*:
   a section without a tenant is `T`'s when it names `channels`, `issuer`, `grants` or
@@ -123,7 +126,9 @@ serve:
 **What an existing deployment sees after upgrading without a line.** With several tenants: the
 new pods refuse to start and say `serve.multi_tenant: true`; the old pods keep serving. With one
 tenant `acme`: the same, and the message says `serve.default_tenant: acme`. Enterest and our
-benches write their line before the upgrade.
+benches write their line in the same change that moves the image to this release
+*(coordinator, review)*: the older loader refuses an unknown key, so a rollback to an older image
+needs the line removed.
 
 **The short-prefix mark.** At its first single-tenant start a server marks `T`'s row: one
 nullable column on `tenants`, on three dialects, an expand-only migration. A server never
@@ -175,11 +180,11 @@ alone. The server logs each such channel at start and does not refuse.
 ### Names
 
 **One rule, where rows are made.** On a single-tenant server a channel is never created with
-the name of a tenant row, tombstones included. A tenant is never created with the name of a
-channel of the default tenant; in `v0.2.0` only `T` can be created, so this half matters when a
-later release admits more tenants: a name a channel of `T` holds is lost to tenants for good. A
-multi-tenant server has no short form and no such rule. A bootstrap checks its channels against
-the rule before it applies anything, not at every start.
+the name of a tenant row, tombstones included. *(coordinator, review)*: on every server a tenant
+is never created with the name of a channel of the tenant that holds the short-prefix mark: a
+name such a channel holds is lost to tenants for good, so a server that turns multi-tenant and
+back keeps `https://host/<channel>` that tenant's. A bootstrap checks its channels and its tenant
+against the rules before it applies anything, not at every start.
 
 **The reserved first segments, reviewed once for the major.** A reservation can be lifted
 later and never added.
@@ -507,49 +512,69 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
   scripts (the chart's notes and a bootstrap case, the kind job through a bootstrap, the live
   recipes following the tenant's own source); PR 6 its templates (Bicep's and Terraform's bootstrap) and the removal of spec 0053's
   history from every docs page but `upgrading.md`.
-- **Enterest**: `serve.multi_tenant: true` in its kista's configuration, before the upgrade.
+- **Enterest**: `serve.multi_tenant: true` in its kista's configuration, in the same change that
+  moves the image to this release *(coordinator, review)*.
   Nothing else: it manages through the API and builds long prefixes itself. Two things to check
   there, not changes: any bench script that calls `kista admin` with a positional tenant, and
   that its forms refuse the six new reserved words (kista refuses them as it refuses `api`).
 - **The `v0.2.0` tag waits for**: the pin on v2.0.1; by host, install and load; a private
   channel with a secret; a licensed extension's licence after a registration by host; `UPDATE
-  EXTENSIONS`.
+  EXTENSIONS`; *(coordinator, review)* the short prefix end to end (`e2e/shortprefix_test.go`:
+  register, install and load; a private extension with a secret scoped to the short prefix and to
+  the host, and `401` with one scoped to the long prefix; a licence; `UPDATE EXTENSIONS`; the long
+  form answering the same bytes).
 
 ### As built (PR 2)
 
-*(drafting, 2026-12-10)* The choices the text left open, each marked:
+*(drafting, 2026-12-10)* The choices the text left open, and the decisions of the pull request's
+three reviews, each marked:
 
 - **The settings** are `serve.multi_tenant` and `serve.default_tenant`, file-only; both set, or a
   default tenant that fails the creation rules, is refused at load. `config.Config.DefaultTenant()`
   is `T` (`""` on a multi-tenant server), and every service built from the configuration takes it:
   `tenants.Service.DefaultTenant` refuses another tenant's creation, `T`'s deletion and a channel
-  named as a tenant with a `Refusal` (`409`, the CLI's exit `1`).
-- **The mark** is `tenants.short_prefix_at`, the time of the first single-tenant start, in
-  migration `0076_short_prefix_mark` on three dialects: additive, `min_reader` kept at 75 (an older
-  replica is multi-tenant and reads tenants by their columns), no precheck (not a migration of spec
-  0053 that changes meaning). `Store.MarkShortPrefix` sets it under the lock `kista/short-prefix`, so
-  two servers of two tenants starting together never both mark; a row marked already refuses it
-  (`ErrShortPrefix`) with nothing written; a tenant whose deletion started is not marked.
-  *(drafting)*
+  named as a tenant with a `Refusal` (`409`, the CLI's exit `1`). *(drafting)*
+- **The order of the refusals** *(coordinator, review)*: a tenant's creation meets one tenant
+  (`409`) first, then the name's rules (`400`), then the short-prefix holder's channels (`409`); a
+  channel's meets a tenant's name (`409`) before the name's rules (`400`).
+- **The mark** is `tenants.short_prefix_at`, in migration `0076_short_prefix_mark` on three
+  dialects: additive, `min_reader` kept at 75 (an older replica is multi-tenant and reads tenants by
+  their columns), no precheck (not a migration of spec 0053 that changes meaning). *(drafting)*
+  - *(coordinator, review)* It is written where `T` is made: `tenants.Service`, with `DefaultTenant`
+    set, makes the tenant and marks it in one transaction under the lock `kista/short-prefix`
+    (`store.ShortPrefixLock`), refused (`409`) when another row is marked; so `FreshTenant`, the
+    bootstrap, the API and the CLI all mark it. `kista serve` also marks an existing `T` at its
+    start (`Store.MarkShortPrefix`, the same lock): a store upgraded from a multi-tenant server.
+    Another row marked refuses it (`ErrShortPrefix`) with nothing written; a tenant whose deletion
+    started is not marked. `tenant show` (`short prefixes`) and the tenant's API answer
+    (`short_prefix_at`) print it.
+  - *(coordinator, review)* On every server `Tx.CreateTenant` refuses a name that is a channel of the
+    tenant holding the mark (one query, three dialects), and the bootstrap's plan refuses such a
+    tenant, and one to make while another row is marked: `https://host/<channel>` stays that
+    tenant's when a server turns multi-tenant and back.
 - **A fresh store** is one holding no tenant row, a tombstone included (the text's "no tenant at
   all"). `app.FreshTenant` makes `T` there, as `system:bootstrap`, from `kista admin migrate` and
   the start of `kista serve`, unless the bootstrap section is `T`'s; another replica's make is no
-  error. A store holding only tombstones gets no `T`: `serve` logs the command that makes it, and its
-  channels answer `404`. *(drafting)*
+  error. *(drafting)* *(coordinator, review)*: a make that fails refuses the start (the
+  orchestrator starts it again); a store holding tenant rows but none of `T` (deleted tenants
+  alone) refuses the start, naming `kista admin tenant create T`, unless the bootstrap section is
+  `T`'s and makes it. The text's old reason for starting anyway (the default storage domain) went
+  with spec 0053's one domain.
 - **The start**: the refusals and `T` on a fresh store before the bootstrap; the mark and the
-  layout after it (the bootstrap may make `T`). The refusal offers `serve.default_tenant: <it>`
-  for the one live tenant (while `T` is not live), and only when no other row holds the host's
-  short prefixes. Each channel of `T` named as a tenant is logged. *(drafting)*
+  layout after it (the bootstrap may make `T`). Each channel of `T` named as a tenant is logged.
+  *(drafting)* The refusal offers `serve.default_tenant: <x>` only for the one live tenant while
+  `T` is not live, only when `x` passes the creation rules, and only when no other row holds the
+  short prefixes, in the holder's clause too *(coordinator, review)*.
 - **The layout** (`internal/layout`): `Server.SingleTenant(T, names)`, the names every tenant row's
   read at start, and `T`'s always (a `T` made through the API while the server runs stays the long
   form). `Prefix` prints the short form for `T`'s channels but for one named as a tenant (long only),
   and nothing for a tenant it did not read; `ParsePrefix` takes both forms of `T`'s channels.
   `serve.Options.Layout` reads requests by it; `upstream.ExportOptions.Layout` reads a plan's own
-  channel by it (`kista admin bundle export` reads the names from the store). *(drafting)*
+  channel by it (`kista admin bundle export` reads the names from the store, and its usage names
+  both forms). *(drafting)*
 - **The creation rules**: `store.ValidNewName` (`ValidName` and the six words), in the store's
   `CreateTenant` and `CreateChannel`, so the API, the CLI and the bootstrap meet it alike (`400`).
-  The half "no tenant named as a channel of `T`" is not written: only `T` is made in `v0.2.0`, so it
-  guards nothing until a release admits more tenants (Follow-ups). *(drafting)*
+  *(drafting)*
 - **The bootstrap**: on a single-tenant server a section naming `channels`, an `issuer`, `grants` or
   any of the tenant's fields is `T`'s, its name filled in at load so the digest is the same written
   or left out; `publisher_keys` and `credentials` join the rule with 5c's sections. A section without
@@ -558,24 +583,41 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
   is refused by its channel check: until spec 0053's 5c-5 an upstream of the section is a channel's
   sugar. The plan refuses a channel to make whose name is one of the six words or, on a
   single-tenant server, a tenant's (the section's own tenant, made in the same run, included), and
-  a tenant to make with one of the six words; an existing channel is not checked again.
-  *(drafting)*
+  a tenant to make with one of the six words or the name of the holder's channel; an existing
+  channel is not checked again. *(drafting)*
 - **CI and templates**: `serve.multi_tenant: true` in the kind job's values, the console e2e's
-  configuration, the air-gapped page (a `ci=config` yaml block `deploy/air-gapped/test.sh` appends
-  to both sides' `kista.yaml`) and the Terraform recipes' `examples/trial.tfvars`, through a new
-  variable `multi_tenant` (default `false`, always rendered; each `tests/plan.tftest.hcl` holds both
-  values). Bicep sets `serve.default_tenant` to its bootstrap's tenant (none without a bootstrap).
-  The DuckDB end-to-end harness builds its services directly, multi-tenant by their zero values.
-  *(drafting)*
-- **Docs**: the settings (`configuration.md`, "The server's flavour"), the compatibility rows and
-  reserved first segments, the names and "One tenant or several" (`tenants-and-channels.md`), the
-  commands, the API, `upgrading.md`, and the two first-run pages a default configuration would
-  break (`getting-started.md`, the Kubernetes page's administration block), in the single-tenant
-  form now. The other pages' examples keep `acme`, a multi-tenant server's, until PR 6.
-  *(drafting)*
-- **Left for PR 3**: the chart's `NOTES.txt` and job example, `deploy/helm/kind/run.sh`'s commands
-  (the values say `multi_tenant`), and the live recipes, which make tenant `acme` over the API on a
-  configuration that is now single-tenant.
+  configuration and the air-gapped page (a `ci=config` yaml block `deploy/air-gapped/test.sh` appends
+  to both sides' `kista.yaml`) *(drafting)*. The Terraform recipes' new variable `multi_tenant`
+  (default `false`) is rendered only when true, so a deployment that leaves it out does not roll,
+  and has no `default_tenant` companion; `examples/trial.tfvars` sets it, and each
+  `tests/plan.tftest.hcl` holds both values *(coordinator, review)*. Bicep sets
+  `serve.default_tenant` to its bootstrap's tenant (none without a bootstrap). The Marketplace form
+  refuses a tenant or channel name kista reserves and a channel named as the tenant
+  *(coordinator, review)*. The chart's `NOTES.txt` makes its channel in `main`, as the docs' first
+  runs do *(coordinator, review)*. `make test` runs with `-timeout 25m`, as CI's store suite.
+- **The live recipes** *(coordinator, review)*: the AWS recipe's EKS values and ECS tfvars and the
+  GCP recipe's tfvars say `multi_tenant`; the Azure live recipe gets a `multiTenant` parameter in
+  PR 6, and until then fails at its tenant (`POST tenants` of `acme`, `409`).
+- **End to end** *(coordinator, review)*: the DuckDB harness serves acme single-tenant
+  (`kistaOpts.single`), and `e2e/shortprefix_test.go` registers, installs and loads over the short
+  prefix, installs a private extension with a secret scoped to it and one scoped to the host, is
+  answered `401` with a secret scoped to the long prefix, reads a licensed extension's licence, runs
+  a bare `UPDATE EXTENSIONS` and compares the long form's bytes. The rest of the suite stays long.
+- **Docs**: `configuration.md` ("The server's flavour", whose section a bootstrap is),
+  `compatibility.md` (the serving URL layout and the flavour, the reserved first segments),
+  `administration/tenants-and-channels.md` (the names, "One tenant or several", deleting the
+  default), `administration/commands.md` (`migrate`, `tenant create|delete`, `channel create`,
+  `kista serve`'s refusals), `administration/index.md` (the setup's tenant step),
+  `administration/upgrading.md` (schema 76, the line in the same change as the image), `api.md`
+  (`GET console`'s `default_tenant`, `POST tenants`, `DELETE tenants/{t}`, `POST …/channels`,
+  `short_prefix_at`), `observability.md` (the bootstrap's subject, the fresh tenant's actor),
+  `duckdb.md` (both prefixes, the host-wide scope's caveat), `development.md` (`ci=config`,
+  `ci=site-config`), `getting-started.md` and `deployment/kubernetes.md` (their first runs in
+  `main`), `deployment/air-gapped.md` (the line under `serve:`), `deployment/aws.md`, `gcp.md`
+  (`multi_tenant`) and `azure.md` (the default tenant, the form's names). The other pages' examples
+  keep `acme`, a multi-tenant server's, until PR 6. *(coordinator, review)*
+- **Left for PR 3**: the chart's job example and `deploy/helm/kind/run.sh`'s commands (the values say
+  `multi_tenant`); for PR 6, the Azure live recipe's `multiTenant`.
 
 ## Security
 
@@ -718,7 +760,8 @@ None.
 ## Follow-ups
 
 - A single-tenant server that admits more tenants and keeps the short form: `multi_tenant: true`
-  with `default_tenant`; the first segment looked up as it changes; the name rule's second half.
+  with `default_tenant`; the first segment looked up as it changes (the name rule's second half,
+  no tenant named as the holder's channel, is in force from PR 2).
 - The console's and the Marketplace form's remaining "tenant" words, the audience's
   explanation included.
 - One by-host statement in a live cloud run.

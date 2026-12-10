@@ -201,7 +201,9 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
 `https://<host>/<tenant>/<channel>`. A server of several tenants says `serve.multi_tenant: true`
 ([The server's flavour](../configuration.md#the-servers-flavour)).
 
-- **Before the upgrade, change the configuration** (both settings are file-only):
+- **Change the configuration in the same change that moves the image to this release** (both
+  settings are file-only; an older kista refuses them as unknown keys, so a rollback to an older
+  image needs the line removed):
   - a store with several tenants: `serve.multi_tenant: true`;
   - a store whose one tenant is not `main` (say `acme`): `serve.default_tenant: acme`, or
     `serve.multi_tenant: true`;
@@ -217,8 +219,10 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   alone is the server's, and its events have the subject `server`. On a multi-tenant server a
   section naming `channels`, an `issuer`, `grants` or the tenant's fields still needs the name.
 - **Migration `0076_short_prefix_mark`** adds a nullable column to `tenants`. It keeps
-  `min_reader` (75): older replicas run beside it. A single-tenant server marks its tenant's row at
-  its first start, and a later single-tenant start under another tenant is refused.
+  `min_reader` (75): older replicas run beside it. A single-tenant server marks its tenant's row
+  where it makes the tenant, or at its first start (an upgraded store's tenant), and a later
+  single-tenant start under another tenant is refused. `tenant show` and the tenant's API answer
+  show it (`short_prefix_at`).
 - **Before the upgrade, change what you run:**
   - `kista admin tenant create <name>` and `POST /api/v1/tenants` with any name but the server's
     tenant's, on a single-tenant server: `409` (the CLI exits `1`), naming `serve.default_tenant`.
@@ -227,11 +231,14 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
     `409`.
   - A new tenant or channel named `livez`, `v2`, `auth`, `oauth`, `login` or `assets`: `400` (any
     server); one that exists keeps being served. On a single-tenant server a new channel named as a
-    tenant (a deleted one's too): `409`, and the bootstrap's plan refuses it.
+    tenant (a deleted one's too): `409`, and the bootstrap's plan refuses it. On any server a new
+    tenant named as a channel of the tenant holding the short prefixes: `409`.
 - **What changes:**
   - On a single-tenant server, `kista admin migrate` and the first start of `kista serve` make
     the tenant on a store that holds none, unless the bootstrap section is that tenant's
-    (`tenant.create` by `system:bootstrap`).
+    (`tenant.create` by `system:bootstrap`); a make that fails stops the start. A store of deleted
+    tenants alone, without the tenant, does not start: make it with `kista admin tenant create
+    <tenant>`.
   - The short form: on a single-tenant server a path's first segment that is a tenant's name (a
     deleted one's included) is the long form, and any other is a channel of the tenant; both forms
     give the same answers. A channel named as a tenant is reachable by its long address alone, and

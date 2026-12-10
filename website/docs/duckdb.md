@@ -21,7 +21,8 @@ LOAD tresor FROM corp;
 ```
 
 The prefix is `<public_url>/<tenant>/<channel>`; on a single-tenant server (the default) its
-tenant's channels are also at `<public_url>/<channel>`, here `https://extensions.example.com/prod`
+tenant's channels are also at `<public_url>/<channel>`: when `acme` is the server's tenant, here
+also `https://extensions.example.com/prod`
 ([The server's flavour](configuration.md#the-servers-flavour)). Without `USING PUBLIC KEY`, DuckDB
 reads the keys from the channel's `.well-known` file, which needs httpfs (see [Keys](#keys)).
 
@@ -31,7 +32,9 @@ Every channel answers these paths under its prefix, `/<tenant>/<channel>` or, on
 server, also `/<channel>` for its tenant's channels. Both prefixes give the same answers, byte for
 byte. They are two strings wherever a client compares prefixes: a DuckDB secret's `SCOPE`
 `'https://host/main/'` does not match `https://host/prod/…`, so scope a secret to the prefix the
-client registered, or to `'https://host/'` on a single-tenant server.
+client registered, or to `'https://host/'` on a single-tenant server. A host-wide scope also sends
+the token to the server's `/api/` and `/ui/`, which is the party it was issued for; use it only on
+a host that serves kista alone, never on a host shared with something else.
 
 | Path | What |
 | --- | --- |

@@ -210,7 +210,7 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
 | --- | --- |
 | `GET info` | public |
 | `GET whoami` | a server token |
-| `GET console`, `GET tenants/{t}/console` | public: the console's sign-in configuration; `GET console` names a single-tenant server's tenant as `default_tenant` (absent on a multi-tenant server, [spec 0051](configuration.md#the-servers-flavour)) |
+| `GET console`, `GET tenants/{t}/console` | public: the console's sign-in configuration; `GET console` names a single-tenant server's tenant as `default_tenant` (absent on a multi-tenant server; [the server's flavour](configuration.md#the-servers-flavour)) |
 | `GET duckdb-versions`, `GET duckdb-versions/{v}` | public |
 | `POST duckdb-versions`, `POST duckdb-versions/{v}/c-apis` | server: [DuckDB versions](#duckdb-versions) |
 | `GET tenants[?state=]`, `POST tenants`; `POST tenants/{t}/suspend`, `/resume` | server |
@@ -238,6 +238,8 @@ All paths are relative to `/api/v1`. `{t}` is a tenant, `{c}` a channel.
   while only a server administrator adds and removes the tenant's publisher keys and no tenant
   principal uploads a build by hand (the console hides those controls then).
 - `suspended_at` is set while the tenant is suspended (it stays set once its deletion started).
+- `short_prefix_at` is set on the tenant that holds the host's short prefixes: when a single-tenant
+  server made it or first started with it ([the server's flavour](configuration.md#the-servers-flavour)).
 - Server administrators only: `deletable_at`, when a suspended tenant may be
   deleted (`suspended_at` plus `tenants.min_suspended`; absent for a tenant suspended by an older
   kista); and, on `GET tenants/{t}` and `DELETE tenants/{t}` of a deleting or deleted tenant,

@@ -57,8 +57,8 @@ administrator at the site blocks it or a server administrator there takes it bac
 Each side runs a configured kista: a store, a blob domain with its spool, and on the gateway a
 signer source for its mirror's channel ([Getting started](../getting-started.md),
 [Configuration](../configuration.md)). Both kistas on this page are multi-tenant: each holds a
-tenant of its own (`gw`, `acme`), which every command names, so each `kista.yaml` says so
-([The server's flavour](../configuration.md#the-servers-flavour)):
+tenant of its own (`gw`, `acme`), which every command names, so each `kista.yaml` says so, the
+line under its `serve:` ([The server's flavour](../configuration.md#the-servers-flavour)):
 
 ```yaml title="/etc/kista/kista.yaml on both sides" ci=config
 serve:

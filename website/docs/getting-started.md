@@ -5,8 +5,8 @@ title: Getting started
 # Getting started
 
 This page runs kista on your machine with the smallest setup: SQLite for the metadata, a local
-directory for extension bodies and a signing key in a file. You create a tenant and a signed
-channel, put an extension into it (your own build, or one mirrored from DuckDB), start the server,
+directory for extension bodies and a signing key in a file. You create a signed channel in the
+server's one tenant, put an extension into it (your own build, or one mirrored from DuckDB), start the server,
 and install the extension from DuckDB.
 
 The setup uses `profile: dev`, which is meant for development only. For a real deployment, read
@@ -91,7 +91,7 @@ A few settings (the store, `azure.cloud` and the Azure identity's ids, the rotat
 `serve.public_url`) can also be given as `KISTA_` environment variables; the rest are file-only.
 See [Configuration](configuration.md).
 
-## Create the schema, a tenant and a channel
+## Create the schema and a channel
 
 `kista admin` is the server administrator's command line. It runs with the server's configuration
 and talks to the database directly; the server does not need to be running.
