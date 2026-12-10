@@ -29,7 +29,7 @@ func TestBundleLicenceWithinDelay(t *testing.T) {
 			g.repo.put("v2.0.0", "linux_amd64", "tresor", signedWith(t, g.key, cpp("1.0", "v2.0.0"), lic.block, "tresor_duckdb_cpp_init"))
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "sub"
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -43,12 +43,12 @@ func TestBundleLicenceWithinDelay(t *testing.T) {
 			if _, err := g.rel.SetChannelHold(ctx, admin, "site", "prod", 24*time.Hour); err != nil {
 				t.Fatal(err)
 			}
-			p, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{Licenses: true}, []string{g.fp})
+			p, err := g.up.Plan(ctx, admin, upstream.PlanTargets{Licenses: true}, []string{g.fp})
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, data := g.export(t, p, upstream.ExportOptions{Private: []string{g.repo.srv.URL}, Licenses: true})
-			res, err := g.up.Import(ctx, admin, "site", bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test"})
+			res, err := g.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ func TestBundleLicenceWithinDelay(t *testing.T) {
 				}
 			}
 			// importing the same bundle again within the delay changes nothing
-			res, err = g.up.Import(ctx, admin, "site", bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test"})
+			res, err = g.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +83,7 @@ func TestRelayKeepsLicenceAfterYank(t *testing.T) {
 			en.repo.put("v2.0.0", "linux_amd64", "tresor", signedWith(t, en.key, cpp("1.0", "v2.0.0"), lic.block, "tresor_duckdb_cpp_init"))
 			sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Credential = "sub"
-			u, err := en.up.Add(ctx, admin, "acme", sp)
+			u, err := en.add(sp)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -18,7 +18,7 @@ func TestCredentialLockThroughServices(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			te := newRowEnv(t, e)
-			if _, err := te.up.Add(ctx, admin, "acme", te.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			if _, err := te.add(te.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 				t.Fatal(err)
 			}
 			// while a transaction holds the lock, a write naming a row waits for it, and is made once it is
@@ -52,19 +52,19 @@ func TestCredentialLockThroughServices(t *testing.T) {
 				}
 			}
 			waits("a credential change", func() error {
-				_, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "enterest", 0)
+				_, err := te.up.SetCredential(ctx, admin, "acme-repo", "enterest", 0)
 				return err
 			})
-			if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
+			if _, err := te.up.SetCredential(ctx, admin, "acme-repo", "", 0); err != nil {
 				t.Fatal(err)
 			}
 			waits("an add", func() error {
 				sp := te.spec(store.UpstreamEntry{Name: "tresor"})
 				sp.Name, sp.Credential = "locked", "enterest"
-				_, err := te.up.Add(ctx, admin, "acme", sp)
+				_, err := te.add(sp)
 				return err
 			})
-			if err := te.up.Remove(ctx, admin, "acme", "locked", 0); err != nil {
+			if err := te.up.Remove(ctx, admin, "locked", 0); err != nil {
 				t.Fatal(err)
 			}
 
@@ -86,11 +86,11 @@ func TestCredentialLockThroughServices(t *testing.T) {
 				go func() { defer wg.Done(); removeErr = te.creds.Remove(ctx, admin, "raced", 0) }()
 				go func() {
 					defer wg.Done()
-					_, nameErr = te.up.SetCredential(ctx, admin, "acme", "acme-repo", "raced", 0)
+					_, nameErr = te.up.SetCredential(ctx, admin, "acme-repo", "raced", 0)
 				}()
 				wg.Wait()
 				dangling(i, "a credential change", removeErr, nameErr)
-				if _, err := te.up.SetCredential(ctx, admin, "acme", "acme-repo", "", 0); err != nil {
+				if _, err := te.up.SetCredential(ctx, admin, "acme-repo", "", 0); err != nil {
 					t.Fatal(err)
 				}
 				_ = te.creds.Remove(ctx, admin, "raced", 0)
@@ -101,11 +101,11 @@ func TestCredentialLockThroughServices(t *testing.T) {
 				sp.Name, sp.Credential = "added", "raced"
 				wg.Add(2)
 				go func() { defer wg.Done(); removeErr = te.creds.Remove(ctx, admin, "raced", 0) }()
-				go func() { defer wg.Done(); _, nameErr = te.up.Add(ctx, admin, "acme", sp) }()
+				go func() { defer wg.Done(); _, nameErr = te.add(sp) }()
 				wg.Wait()
 				dangling(i, "an add", removeErr, nameErr)
 				if nameErr == nil {
-					if err := te.up.Remove(ctx, admin, "acme", "added", 0); err != nil {
+					if err := te.up.Remove(ctx, admin, "added", 0); err != nil {
 						t.Fatal(err)
 					}
 				}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -29,17 +30,17 @@ func TestUploads(t *testing.T) {
 			g.put(t, "tresor", "1.0", 1)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
 			g.air(t, "tresor")
 			_, data := g.export(t, g.plan(t), upstream.ExportOptions{})
-			runner := &upstream.UploadRunner{Service: g.up, Holder: "r1", BundleKeys: func(string) []string { return []string{g.fp} },
+			runner := &upstream.UploadRunner{Service: g.up, Holder: "r1", BundleKeys: func() []string { return []string{g.fp} },
 				Log: slog.New(slog.DiscardHandler)}
 
 			chunk := int64(4096)
-			u, err := g.up.CreateUpload(ctx, admin, "site", int64(len(data)), hexOf(data), chunk, upstream.UploadOptions{})
+			u, err := g.up.CreateUpload(ctx, admin, int64(len(data)), hexOf(data), chunk, upstream.UploadOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +49,7 @@ func TestUploads(t *testing.T) {
 			}
 			part := func(n int64) []byte { return data[n*chunk : min(int64(len(data)), (n+1)*chunk)] }
 			put := func(n int64, b []byte) error {
-				return g.up.PutUploadChunk(ctx, admin, "site", u.ID, n, bytes.NewReader(b), int64(len(b)), hexOf(b))
+				return g.up.PutUploadChunk(ctx, admin, u.ID, n, bytes.NewReader(b), int64(len(b)), hexOf(b))
 			}
 			// out of order; a retry is a no-op; another digest, a wrong size or number are refused
 			for n := u.Chunks() - 1; n >= 1; n-- {
@@ -64,7 +65,7 @@ func TestUploads(t *testing.T) {
 			if err := put(1, other); !errors.Is(err, store.ErrConflict) {
 				t.Fatalf("another digest: %v", err)
 			}
-			if err := g.up.PutUploadChunk(ctx, admin, "site", u.ID, 0, bytes.NewReader(part(0)), int64(len(part(0))), hexOf(other)); !errors.Is(err, blob.ErrDigest) {
+			if err := g.up.PutUploadChunk(ctx, admin, u.ID, 0, bytes.NewReader(part(0)), int64(len(part(0))), hexOf(other)); !errors.Is(err, blob.ErrDigest) {
 				t.Fatalf("a digest that does not match: %v", err)
 			}
 			if err := put(0, part(0)[:10]); !errors.Is(err, store.ErrInvalid) {
@@ -73,17 +74,17 @@ func TestUploads(t *testing.T) {
 			if err := put(u.Chunks(), part(0)); !errors.Is(err, upstream.ErrUploadChunk) {
 				t.Fatalf("a chunk past the last: %v", err)
 			}
-			if _, err := g.up.CompleteUpload(ctx, admin, "site", u.ID); !errors.Is(err, store.ErrUploadState) {
+			if _, err := g.up.CompleteUpload(ctx, admin, u.ID); !errors.Is(err, store.ErrUploadState) {
 				t.Fatalf("complete with a chunk missing: %v", err)
 			}
 			if err := put(0, part(0)); err != nil {
 				t.Fatal(err)
 			}
-			u, err = g.up.CompleteUpload(ctx, admin, "site", u.ID)
+			u, err = g.up.CompleteUpload(ctx, admin, u.ID)
 			if err != nil || u.State != store.UploadQueued {
 				t.Fatalf("complete: %+v %v", u, err)
 			}
-			if again, err := g.up.CompleteUpload(ctx, admin, "site", u.ID); err != nil || again.State != store.UploadQueued {
+			if again, err := g.up.CompleteUpload(ctx, admin, u.ID); err != nil || again.State != store.UploadQueued {
 				t.Fatalf("complete again: %+v %v", again, err)
 			}
 			if err := put(0, part(0)); err == nil {
@@ -92,11 +93,11 @@ func TestUploads(t *testing.T) {
 
 			// the runner imports it as the CLI does
 			runner.Once(ctx)
-			u, chunks, err := g.up.GetUpload(ctx, admin, "site", u.ID)
+			u, chunks, err := g.up.GetUpload(ctx, admin, u.ID)
 			if err != nil || u.State != store.UploadImported || u.InputSHA256 != hexOf(data) || len(chunks) != int(u.Chunks()) {
 				t.Fatalf("imported: %+v %v", u, err)
 			}
-			rec, err := g.up.GetImport(ctx, admin, "site", u.ImportID)
+			rec, err := g.up.GetImport(ctx, admin, u.ImportID)
 			if err != nil || rec.State != store.ImportDone || rec.Actor != admin.String() {
 				t.Fatalf("the import record: %+v %v", rec, err)
 			}
@@ -113,38 +114,38 @@ func TestUploads(t *testing.T) {
 			}
 
 			// a declared SHA-256 that differs: nothing is imported
-			bad, err := g.up.CreateUpload(ctx, admin, "site", int64(len(data)), hexOf([]byte("another")), chunk, upstream.UploadOptions{})
+			bad, err := g.up.CreateUpload(ctx, admin, int64(len(data)), hexOf([]byte("another")), chunk, upstream.UploadOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			for n := int64(0); n < bad.Chunks(); n++ {
-				if err := g.up.PutUploadChunk(ctx, admin, "site", bad.ID, n, bytes.NewReader(part(n)), int64(len(part(n))), hexOf(part(n))); err != nil {
+				if err := g.up.PutUploadChunk(ctx, admin, bad.ID, n, bytes.NewReader(part(n)), int64(len(part(n))), hexOf(part(n))); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, err := g.up.CompleteUpload(ctx, admin, "site", bad.ID); err != nil {
+			if _, err := g.up.CompleteUpload(ctx, admin, bad.ID); err != nil {
 				t.Fatal(err)
 			}
 			runner.Once(ctx)
-			if b, _, _ := g.up.GetUpload(ctx, admin, "site", bad.ID); b.State != store.UploadFailed || b.Error != "sha256" {
+			if b, _, _ := g.up.GetUpload(ctx, admin, bad.ID); b.State != store.UploadFailed || b.Error != "sha256" {
 				t.Fatalf("a differing SHA-256: %+v", b)
 			}
 
 			// the limits: two live uploads per tenant (the failed one counts)
-			if _, err := g.up.CreateUpload(ctx, admin, "site", 10, "", 0, upstream.UploadOptions{}); err != nil {
+			if _, err := g.up.CreateUpload(ctx, admin, 10, "", 0, upstream.UploadOptions{}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.CreateUpload(ctx, admin, "site", 10, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrConflict) {
+			if _, err := g.up.CreateUpload(ctx, admin, 10, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrConflict) {
 				t.Fatalf("a third live upload: %v", err)
 			}
-			if _, err := g.up.CreateUpload(ctx, admin, "site", 1<<50, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrInvalid) {
+			if _, err := g.up.CreateUpload(ctx, admin, 1<<50, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrInvalid) {
 				t.Fatalf("over max_size: %v", err)
 			}
 			// an abort frees the room; a failed upload can be completed again
-			if err := g.up.AbortUpload(ctx, admin, "site", bad.ID); err != nil {
+			if err := g.up.AbortUpload(ctx, admin, bad.ID); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.CreateUpload(ctx, admin, "site", 10, "", 0, upstream.UploadOptions{}); err != nil {
+			if _, err := g.up.CreateUpload(ctx, admin, 10, "", 0, upstream.UploadOptions{}); err != nil {
 				t.Fatalf("after an abort: %v", err)
 			}
 		})
@@ -161,31 +162,31 @@ func TestUploadRetries(t *testing.T) {
 			g.put(t, "tresor", "1.0", 1)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
 			g.air(t, "tresor")
 			_, data := g.export(t, g.plan(t), upstream.ExportOptions{})
-			runner := &upstream.UploadRunner{Service: g.up, Holder: "r1", BundleKeys: func(string) []string { return []string{g.fp} },
+			runner := &upstream.UploadRunner{Service: g.up, Holder: "r1", BundleKeys: func() []string { return []string{g.fp} },
 				Log: slog.New(slog.DiscardHandler)}
-			u, err := g.up.CreateUpload(ctx, admin, "site", int64(len(data)), "", int64(len(data)), upstream.UploadOptions{})
+			u, err := g.up.CreateUpload(ctx, admin, int64(len(data)), "", int64(len(data)), upstream.UploadOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := g.up.PutUploadChunk(ctx, admin, "site", u.ID, 0, bytes.NewReader(data), int64(len(data)), hexOf(data)); err != nil {
+			if err := g.up.PutUploadChunk(ctx, admin, u.ID, 0, bytes.NewReader(data), int64(len(data)), hexOf(data)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.CompleteUpload(ctx, admin, "site", u.ID); err != nil {
+			if _, err := g.up.CompleteUpload(ctx, admin, u.ID); err != nil {
 				t.Fatal(err)
 			}
-			air, _ := g.up.Get(ctx, admin, "site", "air")
+			air, _ := g.up.Get(ctx, admin, "air")
 			if ok, err := g.st.AcquireLease(ctx, "kista/upstream/"+air.ID, "a run", time.Hour); err != nil || !ok {
 				t.Fatal(err)
 			}
 			for attempt := 1; attempt <= 3; attempt++ {
 				runner.Once(ctx)
-				cur, _, _ := g.up.GetUpload(ctx, admin, "site", u.ID)
+				cur, _, _ := g.up.GetUpload(ctx, admin, u.ID)
 				want := store.UploadQueued
 				if attempt == 3 {
 					want = store.UploadFailed
@@ -196,7 +197,7 @@ func TestUploadRetries(t *testing.T) {
 			}
 			_ = g.st.ReleaseLease(ctx, "kista/upstream/"+air.ID, "a run")
 			// completed again, it imports
-			if _, err := g.up.CompleteUpload(ctx, admin, "site", u.ID); err != nil {
+			if _, err := g.up.CompleteUpload(ctx, admin, u.ID); err != nil {
 				t.Fatal(err)
 			}
 			// a replica took it and died: no lease held, it is taken again
@@ -205,20 +206,20 @@ func TestUploadRetries(t *testing.T) {
 			}
 			runner.Once(ctx) // requeued
 			runner.Once(ctx) // imported
-			if cur, _, _ := g.up.GetUpload(ctx, admin, "site", u.ID); cur.State != store.UploadImported {
+			if cur, _, _ := g.up.GetUpload(ctx, admin, u.ID); cur.State != store.UploadImported {
 				t.Fatalf("after a dead replica: %+v", cur)
 			}
 
 			// taken three times by replicas that died: failed, interrupted; an older attempt's end
 			// changes nothing
-			u2, err := g.up.CreateUpload(ctx, admin, "site", int64(len(data)), "", int64(len(data)), upstream.UploadOptions{})
+			u2, err := g.up.CreateUpload(ctx, admin, int64(len(data)), "", int64(len(data)), upstream.UploadOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := g.up.PutUploadChunk(ctx, admin, "site", u2.ID, 0, bytes.NewReader(data), int64(len(data)), hexOf(data)); err != nil {
+			if err := g.up.PutUploadChunk(ctx, admin, u2.ID, 0, bytes.NewReader(data), int64(len(data)), hexOf(data)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.CompleteUpload(ctx, admin, "site", u2.ID); err != nil {
+			if _, err := g.up.CompleteUpload(ctx, admin, u2.ID); err != nil {
 				t.Fatal(err)
 			}
 			var first string
@@ -246,7 +247,7 @@ func TestUploadRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			runner.Once(ctx)
-			if cur, _, _ := g.up.GetUpload(ctx, admin, "site", u2.ID); cur.State != store.UploadFailed || cur.Error != "interrupted" || cur.Attempts != 3 {
+			if cur, _, _ := g.up.GetUpload(ctx, admin, u2.ID); cur.State != store.UploadFailed || cur.Error != "interrupted" || cur.Attempts != 3 {
 				t.Fatalf("attempts used up by dead replicas: %+v", cur)
 			}
 		})
@@ -256,8 +257,8 @@ func TestUploadRetries(t *testing.T) {
 // An upload's life past its import: a chunk that cannot be read for now puts it back in the
 // queue, one gone fails it; a bundle refused before its record keeps no import; idle and failed
 // uploads expire (each an event) and a completed one does not; the collector deletes the chunks
-// of aborted and expired uploads and the objects no chunk names; max_bytes and a suspended tenant
-// refuse new uploads, and a suspended tenant's queued upload waits.
+// of aborted and expired uploads and the objects no chunk names; max_bytes refuses new uploads, a
+// suspended tenant none (spec 0053 phase 5b-6: uploads are the server's, their events too).
 func TestUploadLifecycle(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -266,19 +267,19 @@ func TestUploadLifecycle(t *testing.T) {
 			g.put(t, "tresor", "1.0", 1)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
 			g.air(t, "tresor")
 			_, data := g.export(t, g.plan(t), upstream.ExportOptions{})
-			runner := &upstream.UploadRunner{Service: g.up, Holder: "r1", BundleKeys: func(string) []string { return []string{g.fp} },
+			runner := &upstream.UploadRunner{Service: g.up, Holder: "r1", BundleKeys: func() []string { return []string{g.fp} },
 				Log: slog.New(slog.DiscardHandler)}
 			const chunk = int64(4096)
 			part := func(b []byte, n int64) []byte { return b[n*chunk : min(int64(len(b)), (n+1)*chunk)] }
 			create := func(b []byte, sha string) store.BundleUpload {
 				t.Helper()
-				u, err := g.up.CreateUpload(ctx, admin, "site", int64(len(b)), sha, chunk, upstream.UploadOptions{})
+				u, err := g.up.CreateUpload(ctx, admin, int64(len(b)), sha, chunk, upstream.UploadOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -286,7 +287,7 @@ func TestUploadLifecycle(t *testing.T) {
 			}
 			putN := func(u store.BundleUpload, b []byte, n int64) {
 				t.Helper()
-				if err := g.up.PutUploadChunk(ctx, admin, "site", u.ID, n, bytes.NewReader(part(b, n)), int64(len(part(b, n))), hexOf(part(b, n))); err != nil {
+				if err := g.up.PutUploadChunk(ctx, admin, u.ID, n, bytes.NewReader(part(b, n)), int64(len(part(b, n))), hexOf(part(b, n))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -296,14 +297,14 @@ func TestUploadLifecycle(t *testing.T) {
 				for n := int64(0); n < u.Chunks(); n++ {
 					putN(u, b, n)
 				}
-				if _, err := g.up.CompleteUpload(ctx, admin, "site", u.ID); err != nil {
+				if _, err := g.up.CompleteUpload(ctx, admin, u.ID); err != nil {
 					t.Fatal(err)
 				}
 				return u
 			}
 			get := func(u store.BundleUpload) (store.BundleUpload, []store.UploadChunk) {
 				t.Helper()
-				cur, chunks, err := g.up.GetUpload(ctx, admin, "site", u.ID)
+				cur, chunks, err := g.up.GetUpload(ctx, admin, u.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -348,7 +349,7 @@ func TestUploadLifecycle(t *testing.T) {
 			if cur.State != store.UploadFailed || cur.Error == "" || cur.Error == "storage" {
 				t.Fatalf("not a bundle: %+v", cur)
 			}
-			if _, err := g.up.GetImport(ctx, admin, "site", cur.ImportID); !errors.Is(err, store.ErrNotFound) {
+			if _, err := g.up.GetImport(ctx, admin, cur.ImportID); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("the import of a refusal before its record: %v", err)
 			}
 
@@ -361,12 +362,12 @@ func TestUploadLifecycle(t *testing.T) {
 			putN(old, data, 0)
 			aborted := create(data, "")
 			putN(aborted, data, 0)
-			if err := g.up.AbortUpload(ctx, admin, "site", aborted.ID); err != nil {
+			if err := g.up.AbortUpload(ctx, admin, aborted.ID); err != nil {
 				t.Fatal(err)
 			}
 			again := full(junk, "")
 			runner.Once(ctx) // fails it
-			if _, err := g.up.CompleteUpload(ctx, admin, "site", again.ID); err != nil {
+			if _, err := g.up.CompleteUpload(ctx, admin, again.ID); err != nil {
 				t.Fatal(err)
 			}
 			orphan, err := g.blob.PutChunk(ctx, "default", bytes.NewReader(junk), int64(len(junk)), hexOf(junk))
@@ -408,27 +409,22 @@ func TestUploadLifecycle(t *testing.T) {
 			if cur, chunks := get(again); cur.State != store.UploadQueued || len(chunks) == 0 {
 				t.Errorf("a queued upload past the grace: %+v", cur)
 			}
-			tn, _ := g.st.GetTenant(ctx, "site")
-			if evs, _ := g.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "bundle.upload_expire", Limit: 100}); len(evs) != 4 {
+			if evs, _ := g.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "bundle.upload_expire", Limit: 100}); len(evs) != 4 {
 				t.Errorf("expire events: %d", len(evs))
 			}
 
 			// max_bytes: the queued upload takes the room
 			g.up.Uploads.MaxBytes = int64(len(junk)) + 5
-			if _, err := g.up.CreateUpload(ctx, admin, "site", 10, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrConflict) {
+			if _, err := g.up.CreateUpload(ctx, admin, 10, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrConflict) {
 				t.Fatalf("over max_bytes: %v", err)
 			}
 			g.up.Uploads.MaxBytes = 0
-			// a suspended tenant takes no upload; its queued one waits
+			// a suspended tenant refuses none
 			if _, err := g.ten.SetTenantState(ctx, admin, "site", store.TenantSuspended, 0); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.CreateUpload(ctx, admin, "site", 10, "", 0, upstream.UploadOptions{}); !errors.Is(err, store.ErrConflict) {
-				t.Fatalf("a suspended tenant's upload: %v", err)
-			}
-			runner.Once(ctx)
-			if cur, _ := get(again); cur.State != store.UploadQueued || cur.Attempts != 0 {
-				t.Fatalf("a suspended tenant's queued upload: %+v", cur)
+			if _, err := g.up.CreateUpload(ctx, admin, 10, "", 0, upstream.UploadOptions{}); err != nil {
+				t.Fatalf("an upload, a tenant suspended: %v", err)
 			}
 		})
 	}

@@ -14,7 +14,7 @@ import (
 
 func (en *env) discovered(t *testing.T) []string {
 	t.Helper()
-	u, err := en.up.Get(ctx, admin, "acme", "acme-repo")
+	u, err := en.up.Get(ctx, admin, "acme-repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func (en *env) kista() {
 func TestDiscovery(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		// not a kista: "*" refused
-		if _, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "*"})); !errors.Is(err, store.ErrInvalid) ||
+		if _, err := en.add(en.specOne(store.UpstreamEntry{Name: "*"})); !errors.Is(err, store.ErrInvalid) ||
 			!strings.Contains(err.Error(), "not a kista") {
 			t.Fatalf("a mirror of no kista with *: %v", err)
 		}
@@ -55,13 +55,13 @@ func TestDiscovery(t *testing.T) {
 		}
 		other := en.specOne(store.UpstreamEntry{Name: "other"})
 		other.Name = "second"
-		if _, err := en.up.Add(ctx, admin, "acme", other); err != nil {
+		if _, err := en.add(other); err != nil {
 			t.Fatal(err)
 		}
 		en.repo.mu.Lock()
 		en.repo.names, en.repo.namesPage = []string{"tresor", "geo", "zzz", "http", "httpfs", "own", "other", "Bad"}, 2
 		en.repo.mu.Unlock()
-		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "*"}))
+		u, err := en.add(en.specOne(store.UpstreamEntry{Name: "*"}))
 		if err != nil || !u.RemoteKista || !u.AnyMirror() {
 			t.Fatalf("add: %+v %v", u, err)
 		}
@@ -78,21 +78,21 @@ func TestDiscovery(t *testing.T) {
 		if len(en.releases(t, "geo")) != 1 || len(en.releases(t, "tresor")) != 1 || len(en.releases(t, "httpfs")) != 1 {
 			t.Fatalf("releases: %v %v %v", en.releases(t, "geo"), en.releases(t, "tresor"), en.releases(t, "httpfs"))
 		}
-		// the matrix's cells count the discovered names
+		// the matrix's cells count the discovered names (spec 0053 phase 5b-6, P23: per upstream)
 		var cells int
 		if err := en.st.InTx(ctx, "", func(tx *store.Tx) error {
 			var err error
-			cells, err = tx.TenantCells(ctx, en.tenantID(t), "")
+			cells, err = tx.UpstreamCells(ctx, u.ID)
 			return err
-		}); err != nil || cells != 6+1 {
-			t.Fatalf("tenant cells: %d %v", cells, err)
+		}); err != nil || cells != 6 {
+			t.Fatalf("the upstream's cells: %d %v", cells, err)
 		}
 		// another upstream listing a discovered name: no collision (spec 0053 phase 4d: a channel's rule
 		// decides)
-		if _, err := en.up.PutEntry(ctx, admin, "acme", "second", store.UpstreamEntry{Name: "geo"}); err != nil {
+		if _, err := en.up.PutEntry(ctx, admin, "second", store.UpstreamEntry{Name: "geo"}); err != nil {
 			t.Fatalf("listing a discovered name: %v", err)
 		}
-		if err := en.up.RemoveEntry(ctx, admin, "acme", "second", "geo"); err != nil {
+		if err := en.up.RemoveEntry(ctx, admin, "second", "geo"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -114,10 +114,10 @@ func TestDiscovery(t *testing.T) {
 			t.Fatalf("geo's release kept: %v", en.releases(t, "geo"))
 		}
 		// the API names them; "*" removed forgets them
-		if _, err := en.up.Get(ctx, admin, "acme", "acme-repo"); err != nil {
+		if _, err := en.up.Get(ctx, admin, "acme-repo"); err != nil {
 			t.Fatal(err)
 		}
-		if err := en.up.RemoveEntry(ctx, admin, "acme", "acme-repo", "*"); err != nil {
+		if err := en.up.RemoveEntry(ctx, admin, "acme-repo", "*"); err != nil {
 			t.Fatal(err)
 		}
 		if got := en.discovered(t); len(got) != 0 {
@@ -141,7 +141,7 @@ func TestDiscoveryCap(t *testing.T) {
 		en.repo.mu.Unlock()
 		sp := en.spec(store.UpstreamEntry{Name: "*"})
 		sp.FetchMode = store.FetchLazy // nothing asked: nothing fetched
-		if _, err := en.up.Add(ctx, admin, "acme", sp); err != nil {
+		if _, err := en.add(sp); err != nil {
 			t.Fatal(err)
 		}
 		if r := en.sync(t, false); r.Counts["discovered"] != store.MaxDiscoveredNames || hasProblem(r, "names") {

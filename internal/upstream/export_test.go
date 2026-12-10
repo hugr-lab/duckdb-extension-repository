@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/bundle"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -76,14 +77,14 @@ func (g *gateway) air(t *testing.T, entries ...string) {
 	t.Helper()
 	sp := g.bundleSpec("air", entries...)
 	sp.Prefix = g.repo.srv.URL
-	if _, err := g.up.Add(ctx, admin, "site", sp); err != nil {
+	if _, err := g.addTo(sp, "site", "prod"); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (g *gateway) plan(t *testing.T) bundle.Plan {
 	t.Helper()
-	p, err := g.up.Plan(ctx, admin, "site", upstream.PlanTargets{}, []string{g.fp})
+	p, err := g.up.Plan(ctx, admin, upstream.PlanTargets{}, []string{g.fp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func (g *gateway) export(t *testing.T, p bundle.Plan, o upstream.ExportOptions) 
 		o.Version = "kista test"
 	}
 	var buf bytes.Buffer
-	res, err := g.up.Export(ctx, admin, "acme", &buf, o)
+	res, err := g.up.Export(ctx, admin, &buf, o)
 	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
@@ -124,10 +125,11 @@ func (g *gateway) export(t *testing.T, p bundle.Plan, o upstream.ExportOptions) 
 
 func (g *gateway) importSite(t *testing.T, data []byte) upstream.ImportResult {
 	t.Helper()
-	res, err := g.up.Import(ctx, admin, "site", bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test"})
+	res, err := g.up.Import(ctx, admin, bytes.NewReader(data), upstream.ImportOptions{BundleKeys: []string{g.fp}, Holder: "test"})
 	if err != nil {
 		t.Fatalf("import: %v", err)
 	}
+	placePass(g.env) // a signed channel's arrivals: the placement pass's (spec 0053 phase 5b-6, P22)
 	return res
 }
 
@@ -193,7 +195,7 @@ func TestExport(t *testing.T) {
 			g.put(t, "acl", "1.0", 2)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "gone"})
 			sp.Credential = "sub"
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -226,7 +228,7 @@ func TestExport(t *testing.T) {
 				t.Fatalf("with -private: %+v", res)
 			}
 			m, cells, files := g.open(t, data)
-			if m.Exporter.Version != "kista test" || m.Plan.Tenant != "site" || m.Plan.SHA256 != res.PlanSHA256 || m.ID != res.ID {
+			if m.Exporter.Version != "kista test" || m.Plan.Tenant != "" || m.Plan.SHA256 != res.PlanSHA256 || m.ID != res.ID { // a plan names no tenant (spec 0053 phase 5b-6)
 				t.Fatalf("the manifest: %+v", m)
 			}
 			for _, name := range []string{"tresor", "acl"} {
@@ -299,30 +301,29 @@ func TestExport(t *testing.T) {
 			// refusals before anything is read
 			_, other, _ := ed25519.GenerateKey(rand.Reader)
 			var buf bytes.Buffer
-			if _, err := g.up.Export(ctx, admin, "acme", &buf, upstream.ExportOptions{Plan: planBytes(t, plan), Key: other}); !errors.Is(err, upstream.ErrExportKey) || buf.Len() != 0 {
+			if _, err := g.up.Export(ctx, admin, &buf, upstream.ExportOptions{Plan: planBytes(t, plan), Key: other}); !errors.Is(err, upstream.ErrExportKey) || buf.Len() != 0 {
 				t.Errorf("an unpinned key: %v, %d bytes", err, buf.Len())
 			}
-			if _, err := g.up.Export(ctx, admin, "acme", &buf, upstream.ExportOptions{Plan: planBytes(t, plan), Private: []string{"https://other.example/x"}}); !errors.Is(err, upstream.ErrExportPrivate) {
+			if _, err := g.up.Export(ctx, admin, &buf, upstream.ExportOptions{Plan: planBytes(t, plan), Private: []string{"https://other.example/x"}}); !errors.Is(err, upstream.ErrExportPrivate) {
 				t.Errorf("-private of no source: %v", err)
 			}
 			bad := plan
 			bad.Tenant = "Not A Name"
-			if _, err := g.up.Export(ctx, admin, "acme", &buf, upstream.ExportOptions{Plan: planBytes(t, bad)}); !errors.Is(err, bundle.ErrInvalid) {
+			if _, err := g.up.Export(ctx, admin, &buf, upstream.ExportOptions{Plan: planBytes(t, bad)}); !errors.Is(err, bundle.ErrInvalid) {
 				t.Errorf("a plan with a bad grammar: %v", err)
 			}
-			if _, err := g.up.Export(ctx, admin, "acme", &buf, upstream.ExportOptions{Plan: []byte(`{"format":"kista-bundle-plan/v1","extra":1}`)}); !errors.Is(err, bundle.ErrInvalid) {
+			if _, err := g.up.Export(ctx, admin, &buf, upstream.ExportOptions{Plan: []byte(`{"format":"kista-bundle-plan/v1","extra":1}`)}); !errors.Is(err, bundle.ErrInvalid) {
 				t.Errorf("a plan with an unknown field: %v", err)
 			}
 			if buf.Len() != 0 {
 				t.Errorf("a refused export wrote %d bytes", buf.Len())
 			}
 
-			// the event, with no credential in it or the bundle
-			tn, _ := g.st.GetTenant(ctx, "acme")
-			evs, _ := g.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "bundle.export", Limit: 100})
+			// the event, the server's (spec 0053 phase 5b-6), with no credential in it or the bundle
+			evs, _ := g.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "bundle.export", Limit: 100})
 			if len(evs) != 6 || !strings.Contains(evs[0].Data, `"manifest":"`+res.ID+`"`) || !strings.Contains(evs[0].Data, `"bundle_key":"`+g.fp+`"`) ||
 				!strings.Contains(evs[0].Data, `"plan":"`+res.PlanSHA256+`"`) || !strings.Contains(evs[0].Data, `"counts":{`) ||
-				evs[0].Subject != "tenant:acme" {
+				evs[0].Subject != "manifest:"+res.ID {
 				t.Fatalf("events: %+v", evs)
 			}
 			if bytes.Contains(data, []byte("T-sub")) {
@@ -334,9 +335,10 @@ func TestExport(t *testing.T) {
 
 // Spec 0014, spec 0053 phase 4d: an upstream's cells decide, by its builds in the catalogue, not a
 // channel's releases: a channel's yank, deprecation, current release or rule of another source
-// changes nothing; a body blocked in the tenant and a version taken back reject the build (spec 0053
-// phase 5b-1: a bundle carries no revoked rows); the mirror's refusals; filters; an upstream no
-// channel follows exports as any, private only with -private.
+// changes nothing, nor a body blocked in a tenant (spec 0053 phase 5b-6: the export is the server's);
+// a version taken back rejects the build (spec 0053 phase 5b-1: a bundle carries no revoked rows); the
+// mirror's refusals; filters; an upstream no channel follows exports as any, private only with
+// -private.
 func TestExportOutcomes(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -353,42 +355,42 @@ func TestExportOutcomes(t *testing.T) {
 			}
 			sp := g.spec(entries...)
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			// a second mirror of the source, followed in another channel: it alone lists "only", and
 			// holds "older" at 1.1 as acme-repo, first by name, does
 			b := g.spec(store.UpstreamEntry{Name: "older"}, store.UpstreamEntry{Name: "only"})
-			b.Name, b.FollowIn, b.Visibility = "b-repo", "other", store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", b); err != nil {
+			b.Name, b.Visibility = "b-repo", store.Public
+			if _, err := g.addIn(b, "other"); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
 			g.put(t, "older", "1.1", 20)
 			g.sync(t, false)
-			if _, err := g.up.Sync(ctx, admin, "acme", "b-repo", false); err != nil {
+			if _, err := g.up.Sync(ctx, admin, "b-repo", false); err != nil {
 				t.Fatal(err)
 			}
 			g.run.Once(ctx)
 			// a third mirror of the source that no channel follows, private
 			g.put(t, "free", "1.0", 30)
 			c := g.spec(store.UpstreamEntry{Name: "free"})
-			c.Name, c.FollowIn, c.Visibility = "c-repo", "", store.Private
-			if _, err := g.up.Add(ctx, admin, "acme", c); err != nil {
+			c.Name, c.Visibility = "c-repo", store.Private
+			if _, err := g.addIn(c, ""); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.Sync(ctx, admin, "acme", "c-repo", false); err != nil {
+			if _, err := g.up.Sync(ctx, admin, "c-repo", false); err != nil {
 				t.Fatal(err)
 			}
 			g.run.Once(ctx)
 			// a pull-through upstream of the same source never asked for "lazy"
 			pt := g.spec(store.UpstreamEntry{Name: "*"})
-			pt.Name, pt.FollowIn, pt.Mode, pt.Visibility = "pt", "other", store.ModePullThrough, store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", pt); err != nil {
+			pt.Name, pt.Mode, pt.Visibility = "pt", store.ModePullThrough, store.Public
+			if _, err := g.addIn(pt, "other"); err != nil {
 				t.Fatal(err)
 			}
 			// "takenback" taken back here by the server (spec 0053 phase 5b-1)
-			repo, err := g.up.Get(ctx, admin, "acme", "acme-repo")
+			repo, err := g.up.Get(ctx, admin, "acme-repo")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -430,7 +432,7 @@ func TestExportOutcomes(t *testing.T) {
 			want := map[string][2]string{
 				"yanked":     {bundle.Fetched, ""},
 				"deprecated": {bundle.Fetched, ""},
-				"blocked":    {bundle.Rejected, "blocked on the exporting kista"},
+				"blocked":    {bundle.Fetched, ""},
 				"takenback":  {bundle.Rejected, "taken back on the exporting kista: recalled"},
 				"older":      {bundle.Fetched, ""},
 				"wrongkey":   {bundle.Rejected, g.cell(t, "wrongkey").Detail},
@@ -479,9 +481,9 @@ func TestExportOutcomes(t *testing.T) {
 
 // Spec 0053 phase 4d: an export from an upstream reads its builds in the catalogue, no channel
 // involved: an upstream no channel follows exports its fetched cells, each the source's file (its body
-// and original signature); a body blocked in the tenant rejects its cell (spec 0053 phase 5b-1: no
-// revoked row), and so does a taken-back build, its detail carrying the take-back's reason (never
-// who took it back).
+// and original signature); a body blocked in a tenant does not reject its cell (spec 0053 phase 5b-6:
+// the export is the server's), a taken-back build does (spec 0053 phase 5b-1: no revoked row), its
+// detail carrying the take-back's reason (never who took it back).
 func TestExportUnfollowed(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -489,8 +491,8 @@ func TestExportUnfollowed(t *testing.T) {
 			g.put(t, "tresor", "1.0", 1)
 			g.put(t, "acl", "1.0", 2)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})
-			sp.FollowIn, sp.Visibility = "", store.Public
-			u, err := g.up.Add(ctx, admin, "acme", sp)
+			sp.Visibility = store.Public
+			u, err := g.addIn(sp, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -530,14 +532,14 @@ func TestExportUnfollowed(t *testing.T) {
 				t.Fatalf("the import: %+v", tr)
 			}
 
-			// a body blocked in the tenant: its cell rejected, no revoked row
+			// a body blocked in a tenant: the tenant's, not the server's export's; no revoked row
 			hash := g.cell(t, "acl").BodyHash
 			if _, _, err := g.rel.Block(ctx, admin, "acme", hash, "bad"); err != nil {
 				t.Fatal(err)
 			}
 			res, data = g.export(t, plan, upstream.ExportOptions{})
 			m, cells, _ = g.open(t, data)
-			if c := cells["acl"]; c.Outcome != bundle.Rejected || c.Detail != "blocked on the exporting kista" || cells["tresor"].Outcome != bundle.Fetched {
+			if c := cells["acl"]; c.Outcome != bundle.Fetched || cells["tresor"].Outcome != bundle.Fetched {
 				t.Fatalf("the cells after the block: %+v", cells)
 			}
 			if m.Format != bundle.ManifestFormat || outcomes(res)["revocations"] != 0 {
@@ -557,14 +559,15 @@ func TestExportUnfollowed(t *testing.T) {
 	}
 }
 
-// Spec 0014: sources a gateway cannot serve fail as a whole and are left out; an own signed channel
-// is a source, signed by its own key; an own passthrough channel never is.
+// Spec 0014: sources a gateway cannot serve fail as a whole and are left out; a signed channel of
+// this server is a source, signed by its own key (any tenant's: spec 0053 phase 5b-6, P26); a
+// passthrough channel never is.
 func TestExportSources(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
 			g := newGateway(t, e)
 			g.put(t, "tresor", "1.0", 1)
-			if _, err := g.up.Add(ctx, admin, "acme", g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			if _, err := g.add(g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -575,13 +578,14 @@ func TestExportSources(t *testing.T) {
 			prodFP := keys[0].Fingerprint
 			sp := g.bundleSpec("own", "tresor")
 			sp.Prefix, sp.Keys = "https://kista.example/acme/prod", []string{prodFP}
-			if _, err := g.up.Add(ctx, admin, "site", sp); err != nil {
+			if _, err := g.addTo(sp, "site", "prod"); err != nil {
 				t.Fatal(err)
 			}
 			cell := []bundle.PlanCell{{DuckDBVersion: "v2.0.0", Platform: "linux_amd64", Name: "tresor", Versions: []string{}}}
 			own := "https://kista.example/acme"
-			// no own channel of acme (spec 0051: the prefix is parsed exactly): another tenant's channel
-			// on this server, a path under an own channel, and a host that starts as this server's
+			// no channel of this server (spec 0051: the prefix is parsed exactly): a path under a channel,
+			// and a host that starts as this server's; another tenant's channel is one as any (spec 0053
+			// phase 5b-6, P26: an export names no tenant), its own key the plan does not list
 			siteProd, lookalike := "https://kista.example/site/prod", "https://kista.example.evil.test/acme/prod"
 			if chs, err := g.st.ListChannels(ctx, "site"); err != nil || !slices.ContainsFunc(chs, func(c store.Channel) bool { return c.Name == "prod" }) {
 				t.Fatalf("the other tenant has a channel prod: %+v %v", chs, err)
@@ -603,7 +607,7 @@ func TestExportSources(t *testing.T) {
 			}
 			if errs[own+"/mirror"] != "a passthrough channel has no key of its own and is never a source" ||
 				errs[own+"/other"] != "the .well-known file lists none of the plan's keys" || errs[own+"/prod"] != "" ||
-				errs["https://nowhere.example/x"] != "not mirrored here" || errs[siteProd] != "not mirrored here" ||
+				errs["https://nowhere.example/x"] != "not mirrored here" || errs[siteProd] != "the .well-known file lists none of the plan's keys" ||
 				errs[own+"/prod/x"] != "not mirrored here" || errs[lookalike] != "not mirrored here" || len(errs) != 7 || !res.Failed() {
 				t.Fatalf("sources: %v", errs)
 			}
@@ -688,15 +692,15 @@ func TestExportChecks(t *testing.T) {
 			g.put(t, "httpfs", "1.0", 3)
 			sp := g.spec(store.UpstreamEntry{Name: "tresor"}, store.UpstreamEntry{Name: "acl"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := g.up.Add(ctx, admin, "acme", upstream.Spec{Name: "core", Kind: store.UpstreamCore, FollowIn: "other", Visibility: store.Public,
-				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "httpfs"}}}); err != nil {
+			if _, err := g.addIn(upstream.Spec{Name: "core", Kind: store.UpstreamCore, Visibility: store.Public,
+				Platforms: []string{"linux_amd64"}, Entries: []store.UpstreamEntry{{Name: "httpfs"}}}, "other"); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
-			if _, err := g.up.Sync(ctx, admin, "acme", "core", false); err != nil {
+			if _, err := g.up.Sync(ctx, admin, "core", false); err != nil {
 				t.Fatal(err)
 			}
 			g.run.Once(ctx)
@@ -741,7 +745,7 @@ func TestExportChecks(t *testing.T) {
 // releasesPrefix is the repository's prefix as upstreams store it.
 func (g *gateway) releasesPrefix(t *testing.T) string {
 	t.Helper()
-	u, err := g.up.Get(ctx, admin, "acme", "acme-repo")
+	u, err := g.up.Get(ctx, admin, "acme-repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +762,7 @@ func TestExportConflictKeptBody(t *testing.T) {
 			g.put(t, "acl", "1.0", 1)
 			sp := g.spec(store.UpstreamEntry{Name: "acl"})
 			sp.Visibility = store.Public
-			if _, err := g.up.Add(ctx, admin, "acme", sp); err != nil {
+			if _, err := g.add(sp); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
@@ -778,8 +782,9 @@ func TestExportConflictKeptBody(t *testing.T) {
 			if c := cells["acl"]; c.Outcome != bundle.Fetched || c.BodyHash != newer || c.ETag != "" {
 				t.Fatalf("acl exported as %+v, want the newest kept body, 2.0's %s", c, newer[:8])
 			}
-			// the newest's body blocked: the newest that may leave
-			if _, _, err := g.rel.Block(ctx, admin, "acme", newer, "bad"); err != nil {
+			// the newest taken back (a tenant's block is not the server's export's: spec 0053 phase 5b-6):
+			// the newest that may leave
+			if _, err := g.rel.TakeBack(ctx, admin, "", "upstream:acme-repo", "", "acl", "2.0", "bad"); err != nil {
 				t.Fatal(err)
 			}
 			_, data = g.export(t, plan, upstream.ExportOptions{})

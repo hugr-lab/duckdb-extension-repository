@@ -50,7 +50,7 @@ func TestLicenseSources(t *testing.T) {
 	en.repo.put("v2.0.0", "linux_amd64", "tresor", signedWith(t, en.key, cpp("1.0", "v2.0.0"), lic.block, "tresor_duckdb_cpp_init"))
 	sp := en.spec(store.UpstreamEntry{Name: "tresor"})
 	sp.Credential = "sub"
-	u, err := en.up.Add(ctx, admin, "acme", sp)
+	u, err := en.add(sp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +59,8 @@ func TestLicenseSources(t *testing.T) {
 	}
 	// a pull-through upstream of every name, in channel other
 	pt := en.spec(store.UpstreamEntry{Name: "*"})
-	pt.Name, pt.FollowIn, pt.Mode = "pt", "other", store.ModePullThrough
-	if _, err := en.up.Add(ctx, admin, "acme", pt); err != nil {
+	pt.Name, pt.Mode = "pt", store.ModePullThrough
+	if _, err := en.addIn(pt, "other"); err != nil {
 		t.Fatal(err)
 	}
 	svc := &licenses.Service{Store: en.st, Authz: authz.ServerAdmin{}, Enabled: true, Fetch: en.up.Fetch,
@@ -228,15 +228,15 @@ func TestLicenseSources(t *testing.T) {
 	})
 	must(t, func() error { _, err := en.ks.Add(ctx, admin, "acme", "nightly", "file:nightly.pem", true); return err })
 	sp2 := en.spec(store.UpstreamEntry{Name: "tresor"})
-	sp2.Name, sp2.FollowIn, sp2.Credential = "acme-nightly", "nightly", "sub"
-	u2, err := en.up.Add(ctx, admin, "acme", sp2)
+	sp2.Name, sp2.Credential = "acme-nightly", "sub"
+	u2, err := en.addIn(sp2, "nightly")
 	if err != nil {
 		t.Fatal(err)
 	}
 	us2 := store.UpstreamSource(u2.ID)
 	syncNightly := func() {
 		t.Helper()
-		if _, err := en.up.Sync(ctx, admin, "acme", "acme-nightly", false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, "acme-nightly", false); err != nil {
 			t.Fatal(err)
 		}
 		en.run.Once(ctx)
@@ -302,7 +302,7 @@ func TestLicenseSources(t *testing.T) {
 	if res, err := svc.RunUpstream(ctx, u2.ID); err != nil || res.Counts["stored"] != 1 {
 		t.Fatalf("the second upstream's relay again: %+v %v", res, err)
 	}
-	if err := en.up.Remove(ctx, admin, "acme", "acme-nightly", 0); err != nil {
+	if err := en.up.Remove(ctx, admin, "acme-nightly", 0); err != nil {
 		t.Fatal(err)
 	}
 	// named from its source's row (the coordinator's review of the fix round), in a read and the list
@@ -326,7 +326,7 @@ func TestLicenseSources(t *testing.T) {
 			return tx.PutLicense(ctx, &l, 0)
 		})
 	})
-	u3, err := en.up.Add(ctx, admin, "acme", sp2)
+	u3, err := en.addIn(sp2, "nightly")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestLicenseSources(t *testing.T) {
 	}
 	// a server administrator reaches the removed upstream's server row by its id, and removes it
 	if vs, err := svc.ServerList(ctx, admin, "", "upstream-id:"+u2.ID); err != nil || len(vs) != 1 || vs[0].Upstream != "acme-nightly" ||
-		vs[0].UpstreamTenant != "acme" || vs[0].Entry != "upstream-id:"+u2.ID {
+		vs[0].Entry != "upstream-id:"+u2.ID {
 		t.Fatalf("the removed upstream's server rows: %+v %v", vs, err)
 	}
 	if err := svc.ServerRemove(ctx, admin, "", "tresor", "upstream-id:"+u2.ID, 0); err != nil {
@@ -354,7 +354,7 @@ func TestLicenseSources(t *testing.T) {
 	if _, err := svc.Import(ctx, admin, "acme", "", ul, imported, licenses.Create); err != nil {
 		t.Fatal(err)
 	}
-	if err := en.up.Remove(ctx, admin, "acme", "acme-repo", 0); err != nil {
+	if err := en.up.Remove(ctx, admin, "acme-repo", 0); err != nil {
 		t.Fatal(err)
 	}
 	gone := "upstream-id:" + u.ID

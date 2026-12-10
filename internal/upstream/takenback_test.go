@@ -21,7 +21,7 @@ func TestCellTakenBack(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		path := cellPath("v2.0.0", "linux_amd64", "tresor")
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +45,7 @@ func TestCellTakenBack(t *testing.T) {
 		if evs := en.events(t, "upstream.rejected"); len(evs) != 1 || !strings.Contains(evs[0].Data, `"outcome":"taken_back"`) {
 			t.Fatalf("the refusal's event: %+v", evs)
 		}
-		if cs, err := en.up.Cells(ctx, admin, "acme", "acme-repo", store.CellTakenBack, [3]string{}, 10); err != nil || len(cs) != 1 {
+		if cs, err := en.up.Cells(ctx, admin, "acme-repo", store.CellTakenBack, [3]string{}, 10); err != nil || len(cs) != 1 {
 			t.Fatalf("the cells filter: %+v %v", cs, err)
 		}
 
@@ -75,7 +75,7 @@ func TestCellTakenBack(t *testing.T) {
 
 		// a pull-through fetch of a taken-back version records it as a run does
 		en.repo.put("v2.0.0", "linux_amd64", "geo", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "geo_duckdb_cpp_init"))
-		pu, err := en.up.Add(ctx, admin, "acme", en.pullSpec(store.UpstreamEntry{Name: "geo"}))
+		pu, err := en.add(en.pullSpec(store.UpstreamEntry{Name: "geo"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestCellTakenBack(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := en.puller()
-		p.Offer(release.Miss{TenantID: pu.TenantID, UpstreamID: pu.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
+		p.Offer(release.Miss{TenantID: en.tenantID(t), UpstreamID: pu.ID, ChannelID: en.chID(t, "prod"), DuckDBVersion: "v2.0.0",
 			Platform: "linux_amd64", Name: "geo"})
 		p.Drain(ctx)
 		if c := en.cellOf(t, "pull", "geo", "v2.0.0"); c.Outcome != store.CellTakenBack || c.ETag == "" {
@@ -101,7 +101,7 @@ func TestCellTakenBack(t *testing.T) {
 func TestLiftRefetchesRefusedCell(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.spec(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.spec(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,8 +138,7 @@ func TestLiftAfterCollect(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		sp := en.spec(store.UpstreamEntry{Name: "tresor"})
-		sp.FollowIn = "" // placed nowhere: no release holds it
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "") // placed nowhere: no release holds it
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,16 +183,15 @@ func TestLiftAfterCollect(t *testing.T) {
 func TestRemovedUpstreamTrimmed(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		sp := en.spec(store.UpstreamEntry{Name: "acl"})
-		sp.FollowIn = ""
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		en.sync(t, false)
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("2.0", "v2.0.0"), 2, "acl_duckdb_cpp_init"))
 		en.sync(t, false)
-		if err := en.up.Remove(ctx, admin, "acme", "acme-repo", 0); err != nil {
+		if err := en.up.Remove(ctx, admin, "acme-repo", 0); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 2 {
@@ -216,7 +214,7 @@ func TestLiftDuringRun(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		path := cellPath("v2.0.0", "linux_amd64", "tresor")
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.specOne(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +228,7 @@ func TestLiftDuringRun(t *testing.T) {
 		en.repo.mu.Lock()
 		en.repo.gate[path] = gate
 		en.repo.mu.Unlock()
-		if _, err := en.up.Sync(ctx, admin, "acme", "acme-repo", false); err != nil {
+		if _, err := en.up.Sync(ctx, admin, "acme-repo", false); err != nil {
 			t.Fatal(err)
 		}
 		done := make(chan struct{})
@@ -260,9 +258,8 @@ func TestLiftDuringRun(t *testing.T) {
 func TestTakenBackBeforeIntake(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		sp := en.specOne(store.UpstreamEntry{Name: "acl"}, store.UpstreamEntry{Name: "tresor"})
-		sp.FollowIn = ""
 		en.repo.put("v2.0.0", "linux_amd64", "acl", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "acl_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -284,7 +281,7 @@ func TestTakenBackBeforeIntake(t *testing.T) {
 		if n, err := en.rel.TrimLanded(ctx); err != nil || n != 1 {
 			t.Fatalf("trim: %d %v", n, err)
 		}
-		used, err := en.st.SourceUsage(ctx, u.TenantID, src)
+		used, err := en.st.SourceUsage(ctx, src)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -312,8 +309,7 @@ func TestTakenBackNotRefetched(t *testing.T) {
 		path := cellPath("v2.0.0", "linux_amd64", "tresor")
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
 		sp := en.specOne(store.UpstreamEntry{Name: "tresor"})
-		sp.FollowIn = ""
-		u, err := en.up.Add(ctx, admin, "acme", sp)
+		u, err := en.addIn(sp, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,7 +352,7 @@ func TestTakenBackNotRefetched(t *testing.T) {
 func TestRefusalRecordedAfterLift(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		en.repo.put("v2.0.0", "linux_amd64", "tresor", signed(t, en.key, cpp("1.0", "v2.0.0"), 1, "tresor_duckdb_cpp_init"))
-		u, err := en.up.Add(ctx, admin, "acme", en.specOne(store.UpstreamEntry{Name: "tresor"}))
+		u, err := en.add(en.specOne(store.UpstreamEntry{Name: "tresor"}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +365,7 @@ func TestRefusalRecordedAfterLift(t *testing.T) {
 			t.Fatalf("the refusal: %+v", refused)
 		}
 		// still taken back: recorded with its ETag
-		if ok, err := en.up.RecordCell(ctx, u.TenantID, refused, refused, "1.0"); err != nil || !ok {
+		if ok, err := en.up.RecordCell(ctx, refused, refused, "1.0"); err != nil || !ok {
 			t.Fatalf("recorded: %v %v", ok, err)
 		}
 		if rec := en.cellOf(t, "acme-repo", "tresor", "v2.0.0"); rec.ETag != refused.ETag {
@@ -385,7 +381,7 @@ func TestRefusalRecordedAfterLift(t *testing.T) {
 		if _, err := en.rel.LiftTakeBack(ctx, admin, "upstream:"+u.Name, "", "tresor", "1.0"); err != nil {
 			t.Fatal(err)
 		}
-		if ok, err := en.up.RecordCell(ctx, u.TenantID, refused, prev, "1.0"); err != nil || !ok {
+		if ok, err := en.up.RecordCell(ctx, refused, prev, "1.0"); err != nil || !ok {
 			t.Fatalf("recorded: %v %v", ok, err)
 		}
 		if rec := en.cellOf(t, "acme-repo", "tresor", "v2.0.0"); rec.ETag != "" || rec.Outcome != store.CellTakenBack {
@@ -405,13 +401,13 @@ func TestBundleLiftRefetches(t *testing.T) {
 		t.Run(e.Name, func(t *testing.T) {
 			g := newGateway(t, e)
 			g.put(t, "tresor", "1.0", 1)
-			if _, err := g.up.Add(ctx, admin, "acme", g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
+			if _, err := g.add(g.spec(store.UpstreamEntry{Name: "tresor"})); err != nil {
 				t.Fatal(err)
 			}
 			g.sync(t, false)
 			sp := g.bundleSpec("air", "tresor")
 			sp.Prefix = g.repo.srv.URL
-			air, err := g.up.Add(ctx, admin, "site", sp)
+			air, err := g.addTo(sp, "site", "prod")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -420,7 +416,7 @@ func TestBundleLiftRefetches(t *testing.T) {
 			}
 			cell := func() store.UpstreamCell {
 				t.Helper()
-				cs, err := g.up.Cells(ctx, admin, "site", "air", "", [3]string{}, 10)
+				cs, err := g.up.Cells(ctx, admin, "air", "", [3]string{}, 10)
 				if err != nil || len(cs) != 1 {
 					t.Fatalf("air's cells: %+v %v", cs, err)
 				}
