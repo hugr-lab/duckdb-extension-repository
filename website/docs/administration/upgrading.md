@@ -250,6 +250,26 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   - The API's routes, a token's canonical audience (`<public_url>/<tenant>`), the console's paths and
     the events keep the tenant's name.
 
+### The server's reads: downloads by source, an upstream's followers (spec 0053, phase 5c-2)
+
+No migration: the schema stays at 75. Two routes are added, a server administrator's; nothing is
+removed or changed.
+
+- **Downloads by source** ([Observability](../observability.md#downloads-by-source)): `GET
+  /api/v1/stats/downloads?source=…&from=&to=&type=&group=` reads downloads across tenants, by any of
+  a source's forms (repeated, or left out for every source, grouped by `source`), `tenant` a
+  dimension. It is what spec 0036's distributor statistics (`GET /api/v1/distributor-stats/downloads`,
+  removed in phase 2) became: daily rows, no weeks, no minimum number of tenants, no public tenants
+  (`statistics.distributor_min_tenants` and `statistics.public_tenants` stay gone). A reader that
+  showed the weekly figures sums the days into ISO weeks, reads `count − authenticated` as the
+  anonymous downloads, and applies its own anonymity floor (by `tenant`, a dimension). The rows are
+  aggregated before the bound: more than 100,000 rows in the answer is `400`.
+  There is no command: the route is the API's. A tenant's own `GET …/stats/downloads` is unchanged.
+- **An upstream's followers** ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)):
+  `GET /api/v1/upstreams/{name}/followers` and `kista admin upstream followers <name>` list the
+  channels of any tenant that follow the upstream, rule its names or hold its releases; a removed
+  upstream by `upstream-id:<id>`.
+
 ### One label for a source, a deleted tenant's builds, what kista says (spec 0053, phase 5c-1)
 
 No migration: the schema stays at 75.

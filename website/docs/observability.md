@@ -439,6 +439,38 @@ GET /api/v1/tenants/{t}/stats/releases?channel=&extension=
 The console's **Statistics** section shows these. Counts are not evidence: anyone may download a
 public release.
 
+### Downloads by source
+
+A server administrator reads downloads across tenants by **source**, whose entry was downloaded,
+over the API only (no command and no console page):
+
+```text
+GET /api/v1/stats/downloads?source=<s>[&source=<s>…]&from=&to=&type=&group=<d>[,<d>]
+    d: day | tenant | channel | source | extension | version | platform | duckdb_version
+    → {from, to, group, rows: [{dimensions…, count, authenticated, installers}]}
+```
+
+- `source` names a source in any of its [forms](api.md#a-sources-forms) (`upstream:<name>`,
+  `tenant:<name>`, a removed upstream's `upstream-id:<id>`, a deleted tenant's `tenant:<name>`);
+  repeated, the sources' rows are summed unless `group` holds `source`; left out, every source is
+  read, grouped by `source` (the answer's `group` says so), with `unknown` for what was counted
+  before kista recorded the source. A source no form resolves is `404`.
+- `tenant` is a dimension: a tenant's name; `channel` brings `tenant` with it (the answer's `group`
+  lists both). The other dimensions, `from`, `to` and `type` are the tenant's read's.
+- The rows are aggregated in the database by the asked dimensions, each source's by its
+  `(source, day)` index, before the bound: more than 100,000 rows **in the answer** is refused
+  (`400`), however many rows are stored; narrow the range, the sources or `group`. The bounds
+  (366 days, 100,000 rows) are the API's on one answer, not limits on what is stored.
+- `installers` are the daily installers summed over the rows' days and tenants: a principal
+  installing on two days, or in two tenants, counts twice; never distinct people. Absent when
+  grouping by `duckdb_version`.
+- A tenant whose deletion has started counts for nothing; a deleted tenant's source, downloaded in
+  other tenants, is read by `tenant:<name>`.
+- No minimum number of tenants is applied: a reader that shows the figures to others (Enterest,
+  to a developer) applies its own anonymity floor.
+
+Any other caller is answered `404`; a tenant's own read (above) is unchanged.
+
 Usage reports from licensed extensions' SDKs are counted the same way, with a budget of their own,
 and read at `GET /api/v1/tenants/{t}/stats/usage`: see [Licensing](licensing.md#usage-reports).
 `statistics.usage_accept: false` keeps none of them. Usage counts and users follow
