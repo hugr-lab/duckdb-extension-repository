@@ -109,8 +109,10 @@ func (r *Runner) one(ctx context.Context, id string) {
 		return
 	}
 	defer func() { _ = st.ReleaseLease(context.WithoutCancel(ctx), lease, r.Holder) }()
+	// renewed, never taken again (spec 0053 phase 5b-6, the coordinator's review): a removal that
+	// deleted the lease's row ends the run, which re-inserts nothing
 	renew := func(ctx context.Context) error {
-		if ok, err := st.AcquireLease(ctx, lease, r.Holder, leaseTTL); err != nil || !ok {
+		if ok, err := st.RenewLease(ctx, lease, r.Holder, leaseTTL); err != nil || !ok {
 			return errors.New("upstream: the run's lease was lost")
 		}
 		return nil

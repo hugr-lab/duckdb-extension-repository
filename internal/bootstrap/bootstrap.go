@@ -1166,9 +1166,11 @@ func classify(err error, ub config.BootstrapUpstream, item func(kind, name strin
 }
 
 // upstreamDiff names the first field an existing upstream has otherwise than the section's
-// (defaulted, so normalised as upstream add normalises it); more keys, platforms or entries than the
-// section lists are the administrator's, and so are the channels following it (spec 0053 phase 4d:
-// it has no home channel; the section's channel is its follow, made with it).
+// (defaulted, so normalised as upstream add normalises it): P27 reuses an upstream only when its spec
+// is the section's, its keys, platforms and allowlist equal to the section's, more of them than the
+// section lists differing too (spec 0053 phase 5b-6, the coordinator's review). The channels
+// following it are the administrators' (spec 0053 phase 4d: it has no home channel; the section's
+// channel is its follow, made with it).
 func upstreamDiff(cur store.Upstream, want config.BootstrapUpstream) string {
 	switch {
 	case cur.Kind != want.Kind:

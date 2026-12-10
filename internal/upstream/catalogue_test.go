@@ -488,7 +488,8 @@ func TestAddVersionAtCaps(t *testing.T) {
 // answered 200 or 503, never 404, while its build is coming or already landed. A run lands the cells
 // someone asked for and places them in no signed channel; a request's retry meanwhile is coming (a
 // cell the run's lease holds, or one it landed), and its offer places the landed cell in the asking
-// channel (the fetch finds it unchanged), so the retry after that is served. b's later body, of a
+// channel from the catalogue, so a later retry is served (DuckDB's retries, each awaited: no fixed
+// sleep decides the outcome). b's later body, of a
 // version sorting lower, is the newer once the pass places it (its cell's record orders the
 // upstream's versions).
 func TestLazyFirstInstall(t *testing.T) {
@@ -516,6 +517,20 @@ func TestLazyFirstInstall(t *testing.T) {
 			p.Drain(ctx)
 			return coming
 		}
+		// an install: requests until one is served, each a 503 meanwhile (a 404 fails it), as DuckDB
+		// retries, within a deadline
+		install := func(name string) bool {
+			t.Helper()
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				if served(name) {
+					return true
+				}
+				if !retry(name) {
+					return false // answered 404
+				}
+			}
+			return false
+		}
 		gate := make(chan struct{})
 		en.repo.mu.Lock()
 		en.repo.gate[cellPath("v2.0.0", "linux_amd64", "c")] = gate
@@ -542,15 +557,15 @@ func TestLazyFirstInstall(t *testing.T) {
 		if !retry("c") {
 			t.Fatal("c while the run holds its lease: not coming")
 		}
-		if !retry("b") || !served("b") {
-			t.Fatalf("b landed by the run: coming and placed by the retry's offer: %+v", en.releases(t, "b"))
+		if !install("b") {
+			t.Fatalf("b landed by the run: coming and placed by a retry's offer: %+v", en.releases(t, "b"))
 		}
 		free()
 		<-done
 		if served("c") {
 			t.Fatal("c placed by the run")
 		}
-		if !retry("c") || !served("c") {
+		if !install("c") {
 			t.Fatalf("c landed by the run: %+v", en.releases(t, "c"))
 		}
 		// b's cell brings another body, of a version sorting lower: the newer once placed
@@ -740,10 +755,11 @@ func TestPassthroughPlacedByPass(t *testing.T) {
 }
 
 // A lazy mirror's miss in a channel that follows it once another channel's fetch landed the build:
-// the source answers 304, and the asking channel places it (spec 0053 phase 4b). A follow's set and
-// removal renew the channel's snapshot at once. The worker fetches nothing for a channel whose rule
-// of the name names another source, nor for another tenant's miss.
-func TestLazyAskPlacesOnNotModified(t *testing.T) {
+// the asking channel places it (spec 0053 phase 4b), from the catalogue, asking the source nothing
+// (phase 5b-6, the coordinator's review: the run keeps the cell current). A follow's set and removal
+// renew the channel's snapshot at once. The worker fetches nothing for a channel whose rule of the
+// name names another source, nor for another tenant's miss.
+func TestLazyAskPlacesFromCatalogue(t *testing.T) {
 	each(t, func(t *testing.T, en *env) {
 		u := lazySetup(t, en)
 		other, err := en.st.GetChannel(ctx, "acme", "other")
@@ -788,11 +804,11 @@ func TestLazyAskPlacesOnNotModified(t *testing.T) {
 		before, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "b"))
 		p.Offer(miss(other.ID, en.tenantID(t)))
 		p.Drain(ctx)
-		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "b")); g != before+1 {
+		if g, _ := en.repo.count(cellPath("v2.0.0", "linux_amd64", "b")); g != before {
 			t.Fatalf("other's ask asked the source %d times", g-before)
 		}
 		if rs := en.channelReleases(t, "other", "b"); len(rs) != 1 {
-			t.Fatalf("other after its ask, answered 304: %+v", rs)
+			t.Fatalf("other after its ask, from the catalogue: %+v", rs)
 		}
 		if err := en.rel.RemoveFollow(ctx, admin, "acme", "other", "upstream:acme-repo"); err != nil {
 			t.Fatal(err)
@@ -1061,6 +1077,71 @@ func TestPassthroughRecoveryLaterNames(t *testing.T) {
 		sync("pub2")
 		if code, body := served("parquet"); code != 200 || string(body) != string(pq2) {
 			t.Fatalf("parquet 1.1 through pub2: %d", code)
+		}
+	})
+}
+
+// Spec 0053 phase 5b-6 (the coordinator's review): a lazy cell the server holds is served from the
+// catalogue while its upstream is unreachable: acme's ask lands it, the repository then closes, and
+// beta's and gamma's first requests are coming and their offers place the build, asking the source
+// nothing; the cell keeps its body.
+func TestLazyServedWhileUpstreamDown(t *testing.T) {
+	each(t, func(t *testing.T, en *env) {
+		u := lazySetup(t, en)
+		mk := func(tenant string) (release.Miss, store.Channel) {
+			t.Helper()
+			tn, err := en.st.GetTenant(ctx, tenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch, err := en.st.GetChannel(ctx, tenant, "prod")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return release.Miss{TenantID: tn.ID, UpstreamID: u.ID, ChannelID: ch.ID, DuckDBVersion: "v2.0.0", Platform: "linux_amd64",
+				Name: "b", Principal: "user:" + tenant, Lazy: true}, ch
+		}
+		served := func(tenant string) bool {
+			t.Helper()
+			_, ch := mk(tenant)
+			snap, err := (&release.Snapshots{Store: en.st}).Get(ctx, ch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return snap.Flat("v2.0.0", "linux_amd64", "b", release.Everything) != nil
+		}
+		p := en.puller()
+		m, _ := mk("acme")
+		if c, err := p.Ask(ctx, true, m); err != nil || !c {
+			t.Fatalf("acme's first request: %v %v", c, err)
+		}
+		p.Offer(m)
+		p.Drain(ctx)
+		if !served("acme") {
+			t.Fatal("acme's retry is not served")
+		}
+		body := en.cell(t, "b").BodyHash
+		for _, tn := range []string{"beta", "gamma"} {
+			en.tenant(t, tn)
+			if _, err := en.rel.SetFollow(ctx, admin, tn, "prod", store.SourceUpstreamPrefix+u.Name, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		en.repo.srv.Close() // the upstream unreachable
+		q := en.puller()    // another replica's: no key read yet
+		for _, tn := range []string{"beta", "gamma"} {
+			m, _ := mk(tn)
+			if c, err := q.Ask(ctx, true, m); err != nil || !c {
+				t.Fatalf("%s's first request: %v %v", tn, c, err)
+			}
+			q.Offer(m)
+			q.Drain(ctx)
+			if !served(tn) {
+				t.Fatalf("%s's retry is not served from the catalogue", tn)
+			}
+		}
+		if c := en.cell(t, "b"); c.BodyHash != body || c.Outcome != store.CellLanded {
+			t.Fatalf("the cell: %+v", c)
 		}
 	})
 }

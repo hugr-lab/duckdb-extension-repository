@@ -1019,8 +1019,8 @@ func (s *Service) runNow(ctx context.Context, a authz.Actor, u store.Upstream, h
 			return err
 		}
 		if held {
-			renew := func(ctx context.Context) error {
-				if ok, err := s.Store.AcquireLease(ctx, lease, holder, leaseTTL); err != nil || !ok {
+			renew := func(ctx context.Context) error { // renewed, never taken again, as a scheduled run's
+				if ok, err := s.Store.RenewLease(ctx, lease, holder, leaseTTL); err != nil || !ok {
 					return errors.New("upstream: the run's lease was lost")
 				}
 				return nil

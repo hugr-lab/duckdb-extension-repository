@@ -182,10 +182,11 @@ const askWindow = 2 * time.Minute
 // Ask records a lazy mirror's ask for a missed cell (spec 0032) and tells whether its build is
 // coming: a fetch holds the cell's lease, or the cell was never fetched and was asked for within
 // askWindow (a request on the plain path, which is offered, opens it), or (spec 0053 phase 5b-6, the
-// coordinator's review) on the plain path the cell's record holds a body (another tenant's ask or a
-// run brought it) that the asking channel places by itself (store.PlacesArrival) and has not blocked:
-// the request's offer places it (the fetch finds the cell unchanged, a 304), so a first install is
-// answered 503, never 404, while its build is coming or already landed. Every replica answers alike,
+// coordinator's reviews) on the plain path the cell's record holds a body (another tenant's ask or a
+// run brought it) that the asking channel can still take by itself (store.TakesLanded: its rule or
+// follow places it, and the build has no release there in any state, is not withdrawn, purged for
+// good or blocked): the request's offer places it from the catalogue, so a first install is answered
+// 503, never 404, while its build is coming or already landed. Every replica answers alike,
 // from the database; the cell is read outside any write transaction, and the ask written only when
 // it is new, due a renewal, or reopens the window.
 func (p *Puller) Ask(ctx context.Context, plain bool, m release.Miss) (bool, error) {
@@ -222,11 +223,7 @@ func (p *Puller) Ask(ctx context.Context, plain bool, m release.Miss) (bool, err
 	if !plain || st.BodyHash == "" {
 		return false, nil
 	}
-	if places, err := p.Service.Store.PlacesArrival(ctx, m.ChannelID, store.UpstreamSource(m.UpstreamID), m.Name); err != nil || !places {
-		return false, err
-	}
-	blocked, err := p.Service.Store.Blocked(ctx, m.TenantID, st.BodyHash)
-	return err == nil && !blocked, err
+	return p.Service.Store.TakesLanded(ctx, m.TenantID, m.ChannelID, store.UpstreamSource(m.UpstreamID), m.Name, m.Platform, st.BodyHash)
 }
 
 // Answered503 counts a request answered 503 because its build is coming (metrics).
@@ -402,7 +399,11 @@ func (p *Puller) work(ctx context.Context, m release.Miss) {
 // not fetched: another replica holds the cell, or the upstream or the asking channel no longer takes
 // it). Spec 0053 phase 4b: the build lands in the catalogue as the upstream's, and the channels that
 // take the upstream's name (the asking one among them) place it at once, so the caller's next request
-// is served.
+// is served. Spec 0053 phase 5b-6 (the coordinator's reviews): a cell whose record holds a body is
+// placed from the catalogue first, before any network I/O, so an unreachable upstream does not keep
+// a tenant from a build the server holds; a lazy mirror's cell then fetches nothing (its run keeps it
+// current, and no tenant's request costs a conditional GET), and no failure of a fetch that cannot
+// start replaces the body its record holds.
 func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	s := p.Service
 	var u store.Upstream
@@ -431,14 +432,36 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	if takes, err := p.channelTakes(ctx, m, listed); err != nil || !takes {
 		return "", err
 	}
+	var prev store.UpstreamCell
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+		var err error
+		prev, err = tx.GetCell(ctx, u.ID, m.DuckDBVersion, m.Platform, m.Name)
+		if errors.Is(err, store.ErrNotFound) {
+			err = nil
+		}
+		return err
+	}); err != nil {
+		return "", err
+	}
+	if holds(prev) { // the catalogue's build first
+		p.place(ctx, u, m)
+		if lazy {
+			return store.CellUnchanged, nil
+		}
+	}
+	// failed keeps a lazy cell's body, as a run's failure does (fail): only a cell holding none is
+	// recorded failed by a fetch that cannot start
+	putFailed := func(detail string) {
+		if lazy && !holds(prev) {
+			p.putFailed(ctx, u, m, detail)
+		}
+	}
 	versions, err := s.Store.MatrixVersions(ctx, u) // the matrix: the server's DuckDB versions, or the upstream's own list
 	if err != nil {
 		return "", err
 	}
 	if !slices.Contains(versions, m.DuckDBVersion) {
-		if lazy { // a first request is answered 404 now, not 503 while nothing comes (spec 0032)
-			p.putFailed(ctx, u, m, "the DuckDB version is not in the upstream's matrix")
-		}
+		putFailed("the DuckDB version is not in the upstream's matrix") // a first request is answered 404 now, not 503 while nothing comes (spec 0032)
 		return store.CellFailed, nil
 	}
 	// one fetch of a cell at a time across replicas
@@ -451,20 +474,15 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	// spec 0044: a host off egress.hosts is a fetch that cannot start (a pull-through miss records
 	// nothing; either is not tried again for a while)
 	if err := egress.CheckHost(s.Hosts, s.prefix(u), s.Log, "upstream", u.Name); err != nil {
-		if lazy {
-			p.putFailed(ctx, u, m, err.Error())
-		}
+		putFailed(err.Error())
 		return store.CellFailed, err
 	}
 	keys, err := p.upstreamKeys(ctx, u)
 	if err != nil {
-		if lazy { // spec 0032: a first request is answered 404 now, not 503 while nothing comes
-			p.putFailed(ctx, u, m, "upstream: the repository's keys cannot be read")
-		}
+		putFailed("upstream: the repository's keys cannot be read") // spec 0032: a first request is answered 404 now, not 503 while nothing comes
 		return store.CellFailed, err
 	}
-	var prev store.UpstreamCell
-	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error {
+	if err := s.Store.InTx(ctx, "", func(tx *store.Tx) error { // read again under the cell's lease
 		var err error
 		prev, err = tx.GetCell(ctx, u.ID, m.DuckDBVersion, m.Platform, m.Name)
 		if errors.Is(err, store.ErrNotFound) {
@@ -483,9 +501,7 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 	}
 	room, err := s.newBodyRoom(ctx, u) // spec 0038: checked before the download
 	if err != nil {
-		if lazy { // a fetch that cannot start, as above
-			p.putFailed(ctx, u, m, "the catalogue's use could not be read")
-		}
+		putFailed("the catalogue's use could not be read") // a fetch that cannot start, as above
 		return store.CellFailed, err
 	}
 	var refusedVersion string
@@ -494,16 +510,15 @@ func (p *Puller) fetch(ctx context.Context, m release.Miss) (string, error) {
 		return "", nil // stopping, or the lease was lost: nothing is recorded
 	}
 	if rec.Outcome == atLimit { // spec 0038: no room for a cell holding no body: not requested
-		if lazy && prev.Outcome == "" { // a first request is answered 404 now, not 503 while nothing comes (spec 0032)
-			p.putFailed(ctx, u, m, room.noRoom().Error())
+		if prev.Outcome == "" { // a first request is answered 404 now, not 503 while nothing comes (spec 0032)
+			putFailed(room.noRoom().Error())
 		}
 		return store.CellFailed, room.noRoom()
 	}
 	if rec.Outcome == "" { // the identity provider refuses kista's own client: logged, nothing recorded
-		if lazy { // but a lazy mirror's cell is failed (spec 0032), as above
-			// a credential row says its own words, with the outcome (spec 0049)
-			p.putFailed(ctx, u, m, cmp.Or(rec.Detail, "upstream.auth: kista's client is refused"))
-		}
+		// but a lazy mirror's cell is failed (spec 0032), as above; a credential row says its own
+		// words, with the outcome (spec 0049)
+		putFailed(cmp.Or(rec.Detail, "upstream.auth: kista's client is refused"))
 		return "", refused(rec.Detail)
 	}
 	if rec.FetchedAt.Equal(prev.FetchedAt) && prev.Outcome != "" {

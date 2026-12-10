@@ -19,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/blob"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
@@ -505,51 +504,10 @@ func (s *Service) checkCells(ctx context.Context, tx *store.Tx, u store.Upstream
 	return nil
 }
 
-// renew renews the snapshots of the channels that take an upstream, of any tenant (spec 0053 phase
-// 5b-6: serving's pull-through follows, allowlists, platforms, states and a passthrough channel's
-// fit), and tells each tenant whose passthrough channel follows it when the change made it unfit or
-// fit again (P25: store.PassthroughUpstream; the channel serves nothing and takes nothing while unfit,
-// and recovers by itself): follow.unfit with the reason, or follow.fit, in the channel's tenant; fit
-// again, the channel's follow is looked at afresh, so the pass places what arrived meanwhile with the
-// upstream's visibility now (the coordinator's review).
+// renew renews the snapshots of the channels that take an upstream, of any tenant, and tells and
+// re-looks the passthrough channels its change made unfit or fit again (release.UpstreamChanged).
 func renew(ctx context.Context, tx *store.Tx, a authz.Actor, u store.Upstream, fitBefore bool) error {
-	src := store.UpstreamSource(u.ID)
-	ids, err := tx.ChannelsTaking(ctx, src)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := tx.BumpReleaseVersion(ctx, id); err != nil {
-			return err
-		}
-	}
-	unfit := store.PassthroughUpstream(u)
-	if (unfit == nil) == fitBefore {
-		return nil
-	}
-	chs, err := tx.Followers(ctx, src, true)
-	if err != nil {
-		return err
-	}
-	for _, ch := range chs {
-		if ch.Kind != store.ChannelPassthrough {
-			continue
-		}
-		kind, f := audit.Kind("follow.fit"), map[string]any{"source": store.SourceUpstreamPrefix + u.Name}
-		if unfit != nil {
-			kind, f["reason"] = "follow.unfit", strings.TrimPrefix(unfit.Error(), store.ErrInvalid.Error()+": ")+
-				": the passthrough channel serves nothing until its upstream fits again"
-		}
-		if err := tx.Event(ctx, ch.TenantID, a.String(), kind, "channel:"+ch.Name, f); err != nil {
-			return err
-		}
-		if unfit == nil {
-			if err := tx.LookAgain(ctx, ch.ID, src); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return release.UpstreamChanged(ctx, tx, a, u, fitBefore)
 }
 
 // List lists the server's upstreams (a server administrator's).
