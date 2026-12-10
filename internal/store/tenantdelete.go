@@ -450,8 +450,8 @@ func (s *Store) ReapTenant(ctx context.Context, tn Tenant, d Deletion, progress 
 				tx.s.d.timeArg(now), tx.s.d.timeArg(now), total, tn.ID); err != nil {
 				return err
 			}
-			for _, l := range d.RunLeases { // held or not: their upstream is gone
-				if _, err := tx.exec(ctx, "DELETE FROM leases WHERE name = ? OR name LIKE ?", l, l+"/%"); err != nil {
+			for _, l := range d.RunLeases { // held or not: their channels are gone
+				if _, err := tx.exec(ctx, "DELETE FROM leases WHERE name = ?", l); err != nil {
 					return err
 				}
 			}
@@ -603,7 +603,7 @@ func (s *Store) DeletionPaused(ctx context.Context, tenantID string, next time.T
 
 // RunLeases are the leases of a tenant's channels' re-signers (spec 0053 phase 5b-6: the upstreams'
 // runs and relays are the server's, no tenant's).
-func (s *Store) RunLeases(ctx context.Context, tenantID string, channelIDs []string) ([]string, error) {
+func (s *Store) RunLeases(ctx context.Context, channelIDs []string) ([]string, error) {
 	var names []string
 	for _, id := range channelIDs {
 		names = append(names, "resign/"+id)
@@ -627,19 +627,13 @@ func (s *Store) HeldLeases(ctx context.Context, names []string) ([]string, error
 	return held, nil
 }
 
-// DeleteExpiredLeases removes the rows of the named leases, and of the pull-through cell leases
-// under an upstream's, that have expired.
+// DeleteExpiredLeases removes the rows of the named leases that have expired.
 func (s *Store) DeleteExpiredLeases(ctx context.Context, names []string) error {
 	return s.tx(ctx, nil, func(tx *Tx) error {
 		now := tx.s.d.timeArg(tx.Now())
 		for _, n := range names {
 			if _, err := tx.exec(ctx, "DELETE FROM leases WHERE name = ? AND expires_at < ?", n, now); err != nil {
 				return err
-			}
-			if strings.HasPrefix(n, "kista/upstream/") {
-				if _, err := tx.exec(ctx, "DELETE FROM leases WHERE name LIKE ? AND expires_at < ?", n+"/%", now); err != nil {
-					return err
-				}
 			}
 		}
 		return nil

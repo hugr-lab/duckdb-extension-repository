@@ -195,9 +195,11 @@ func TestTwoTenantsOneBody(t *testing.T) {
 		} {
 			noErr(t, store.ExecRaw(ctx, s, q[0].(string), q[1:]...))
 		}
+		// (spec 0053 phase 5b-6, the coordinator's review: a rule whose builds the channel released is
+		// not due for them: aProd's geo)
 		rules, err := s.DueRules(ctx, false)
 		if err != nil || !slices.ContainsFunc(rules, func(r store.DueRule) bool { return r.ChannelID == bProd.ID && r.Source == srcA && r.Name == "tile" }) ||
-			!slices.ContainsFunc(rules, func(r store.DueRule) bool { return r.ChannelID == aProd.ID && r.Source == srcB && r.Name == "geo" }) {
+			slices.ContainsFunc(rules, func(r store.DueRule) bool { return r.ChannelID == aProd.ID && r.Source == srcB && r.Name == "geo" }) {
 			t.Errorf("due rules: %+v %v", rules, err)
 		}
 		follows, err := s.DueFollows(ctx, false)

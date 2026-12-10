@@ -35,8 +35,10 @@ JOIN channels c ON c.id = cs.channel_id JOIN tenants t ON t.id = c.tenant_id
 WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
+		// a build since the last look the channel has no release of (as DueFollows)
 		q += ` AND (cs.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
-	AND b.source = cs.source AND b.name = cs.name AND b.purged_at IS NULL AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)))`
+	AND b.source = cs.source AND b.name = cs.name AND b.purged_at IS NULL AND (cs.checked_at IS NULL OR b.created_at > cs.checked_at)
+	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = cs.channel_id)))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
 	var rules []DueRule

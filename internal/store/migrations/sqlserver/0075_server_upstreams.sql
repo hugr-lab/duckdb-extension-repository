@@ -9,15 +9,17 @@
 -- are empty but sources, which holds the tenants' rows. An older replica reads an upstream, an upload
 -- or an import by its tenant, so it no longer runs here.
 -- The foreign keys to tenants and the UNIQUE (tenant_id, name) of upstreams, unnamed in their
--- migrations, have generated names: found by their tables.
-DECLARE @q nvarchar(max) = N'';
-DECLARE @n int = 0;
-SELECT @q = @q + N'ALTER TABLE ' + QUOTENAME(OBJECT_NAME(parent_object_id)) + N' DROP CONSTRAINT ' + QUOTENAME(name) + N';', @n = @n + 1
-FROM sys.foreign_keys WHERE referenced_object_id = OBJECT_ID('tenants')
+-- migrations, have generated names: found by their tables, listed once, counted, and joined by
+-- STRING_AGG (an aggregate: no variable assigned across rows, whose order and repetition SQL Server
+-- does not promise).
+DECLARE @c TABLE (tbl sysname NOT NULL, name sysname NOT NULL);
+INSERT INTO @c (tbl, name) SELECT OBJECT_NAME(parent_object_id), name FROM sys.foreign_keys
+WHERE referenced_object_id = OBJECT_ID('tenants')
 	AND parent_object_id IN (OBJECT_ID('upstreams'), OBJECT_ID('bundle_imports'), OBJECT_ID('bundle_uploads'), OBJECT_ID('license_syncs'));
-SELECT @q = @q + N'ALTER TABLE upstreams DROP CONSTRAINT ' + QUOTENAME(name) + N';', @n = @n + 1
-FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('upstreams') AND type = 'UQ';
+INSERT INTO @c (tbl, name) SELECT 'upstreams', name FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('upstreams') AND type = 'UQ';
+DECLARE @n int = (SELECT COUNT(*) FROM @c);
 IF @n <> 5 THROW 50000, 'migration 0075: the tenants foreign keys or the upstreams unique key were not found', 1;
+DECLARE @q nvarchar(max) = (SELECT STRING_AGG(CAST(N'ALTER TABLE ' + QUOTENAME(tbl) + N' DROP CONSTRAINT ' + QUOTENAME(name) + N';' AS nvarchar(max)), N'') FROM @c);
 EXEC (@q)
 -- +statement
 ALTER TABLE upstreams DROP COLUMN tenant_id

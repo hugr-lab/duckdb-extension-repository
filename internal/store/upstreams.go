@@ -154,11 +154,17 @@ type UpstreamCell struct {
 }
 
 // UpstreamLock is an upstream's one lock (spec 0053 phase 5b-1; phase 5b-6: it replaces the tenant's
-// upstream lock): every change of the upstream takes it, and so does every intake of its builds, a
-// take-back of its source and an insert of its builds into channels (sorted, when several), before
-// any channel lock. No lock spans the server's upstreams: an operation over every upstream takes them
-// one by one.
+// upstream lock), before any channel lock: exclusive for every change of the upstream, a take-back
+// of its source, a lift and its removal; shared (Shared) for every intake of its builds, an insert
+// of its builds into channels (sorted, when several) and a follow of it, which read what a change
+// writes and do not wait for each other (the coordinator's review of 5b-6: one upstream's arrivals
+// placed into many channels at once). No lock spans the server's upstreams but UpstreamsAddLock.
 func UpstreamLock(upstreamID string) string { return "kista/upstream/" + upstreamID }
+
+// UpstreamsAddLock is the lock an upstream's add takes (spec 0053 phase 5b-6, the coordinator's
+// review): adds one at a time, so limits.ceilings.upstreams, counted in the add's transaction, holds
+// under concurrent adds. Nothing else takes it.
+const UpstreamsAddLock = "kista/upstreams-add"
 
 const upstreamCols = `id, name, kind, prefix, mode, visibility, state, version, requested_at,
 request_dry_run, next_run_at, last_run_at, last_run, created_at, created_by, credential, bundle_id, bundle_created_at,
@@ -522,8 +528,16 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 		return ErrConflict
 	}
 	// spec 0053 phase 5a-4: its source's row first (the lock order of an arrival, which reads it
-	// first: SourceLive), kept, marked removed; nothing arrives from it any more
-	if err := t.removeSources(ctx, KeySourceUpstream, u.ID); err != nil {
+	// first: SourceLive), kept, marked removed; nothing arrives from it any more (a caller that marked
+	// it already, RemoveUpstreamSource, finds it marked)
+	if err := t.RemoveUpstreamSource(ctx, u.ID); err != nil {
+		return err
+	}
+	// its leases' rows, held or not (spec 0053 phase 5b-6, the coordinator's review): its runs', its
+	// cells' and its relay's; a run or a relay holding one loses it, and writes nothing of a removed
+	// upstream
+	if _, err := t.exec(ctx, "DELETE FROM leases WHERE name = ? OR name LIKE ? OR name = ?",
+		UpstreamLock(u.ID), UpstreamLock(u.ID)+"/%", LicenseRelayLease(u.ID)); err != nil {
 		return err
 	}
 	if err := t.DeleteLicenseKeysOf(ctx, KeySourceUpstream, u.ID); err != nil {
@@ -541,6 +555,13 @@ func (t *Tx) DeleteUpstream(ctx context.Context, u Upstream, expected int64) err
 	// spec 0033: nothing follows a gone source; spec 0041: its decisions after its row, which a
 	// decision being written holds (LiveSource), so that decision is deleted too
 	return t.dropFollows(ctx, UpstreamSource(u.ID))
+}
+
+// RemoveUpstreamSource marks an upstream's source removed (its row kept; spec 0053 phase 5a-4), the
+// first write of its removal: what reads the source live (an arrival, a follow) sees it removed from
+// then on, and the removal reads its followers and the channels taking it after it.
+func (t *Tx) RemoveUpstreamSource(ctx context.Context, upstreamID string) error {
+	return t.removeSources(ctx, KeySourceUpstream, upstreamID)
 }
 
 // SetUpstream changes an upstream's visibility or state (compare-and-set; expected 0 skips the
@@ -818,11 +839,14 @@ ON CONFLICT (upstream_id, duckdb_version, platform, name) DO NOTHING`, upstreamI
 }
 
 // AskState is what a lazy mirror's first request reads of a cell (spec 0032), outside any write
-// transaction: when it was last asked for (zero: never), whether it has a record, and whether a fetch
-// holds its lease.
+// transaction: when it was last asked for (zero: never), whether it has a record, whether a fetch
+// holds its lease, and the body its record holds ("" for none: a record of a body is landed or
+// unchanged; spec 0053 phase 5b-6, the coordinator's review: a cell another tenant's ask or a run
+// brought, which the asking channel has not placed yet).
 type AskState struct {
 	AskedAt          time.Time
 	Recorded, Leased bool
+	BodyHash         string
 }
 
 // ReadAsk reads a cell's AskState; lease is its lease's name.
@@ -833,12 +857,18 @@ AND platform = ? AND name = ?`), upstreamID, duckdbVersion, platform, name).Scan
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return st, err
 	}
-	var n int
-	if err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT COUNT(*) FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ?
-AND platform = ? AND name = ?`), upstreamID, duckdbVersion, platform, name).Scan(&n); err != nil {
+	var outcome string
+	var body sql.NullString
+	switch err := s.db.QueryRowContext(ctx, s.d.rebind(`SELECT outcome, body_hash FROM upstream_cells WHERE upstream_id = ? AND duckdb_version = ?
+AND platform = ? AND name = ?`), upstreamID, duckdbVersion, platform, name).Scan(&outcome, &body); {
+	case err == nil:
+		st.Recorded = true
+		if outcome == CellLanded || outcome == CellUnchanged {
+			st.BodyHash = body.String
+		}
+	case !errors.Is(err, sql.ErrNoRows):
 		return st, err
 	}
-	st.Recorded = n > 0
 	_, until, found, err := s.LeaseState(ctx, lease)
 	st.Leased = found && until.After(s.Now())
 	return st, err

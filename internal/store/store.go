@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -74,9 +75,19 @@ func (s *Store) InTx(ctx context.Context, lockKey string, fn func(*Tx) error) er
 
 // InTxLocks is InTx holding several lock keys, taken in the order given: callers that take the same
 // keys take them in one order (spec 0009; spec 0053 phase 5b-6: an upstream's lock, then a channel's).
+// A key made by Shared is taken shared.
 func (s *Store) InTxLocks(ctx context.Context, lockKeys []string, fn func(*Tx) error) error {
 	return s.tx(ctx, lockKeys, fn)
 }
+
+// sharedPrefix marks a lock key taken shared (Shared).
+const sharedPrefix = "shared:"
+
+// Shared is a lock key taken shared (spec 0053 phase 5b-6, the coordinator's review of the fan-out):
+// many transactions hold it at once, and the key's exclusive lock waits for them all and holds them
+// back. An upstream's lock is shared by what inserts its builds (an intake, a placement, a follow of
+// it) and exclusive for what changes what they read (its changes, a take-back, a lift, its removal).
+func Shared(key string) string { return sharedPrefix + key }
 
 func (s *Store) tx(ctx context.Context, lockKeys []string, fn func(*Tx) error) error {
 	if h := txHook.Load(); h != nil {
@@ -125,7 +136,8 @@ func (s *Store) once(ctx context.Context, lockKeys []string, fn func(*Tx) error)
 		return err
 	}
 	for _, k := range lockKeys {
-		if err = s.d.lock(ctx, sqlTx, k, s.LockTimeout); err != nil {
+		key, shared := strings.CutPrefix(k, sharedPrefix)
+		if err = s.d.lock(ctx, sqlTx, key, shared, s.LockTimeout); err != nil {
 			return err
 		}
 	}

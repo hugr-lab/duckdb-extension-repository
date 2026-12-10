@@ -162,6 +162,36 @@ func (t *Tx) ChannelSourceOf(ctx context.Context, channelID, name string) (Chann
 	return c, err == nil, err
 }
 
+// PlacesArrival reports whether a channel places a new build of a source's name by itself (spec 0053
+// phase 5b-6, the coordinator's review: what a lazy mirror's first request may wait for): its rule
+// of the name names the source in mode auto, or follow while its follow of the source is auto; or it
+// has no rule of the name (a removed source's counting as none) and follows the source in mode auto.
+// A manual rule or follow places nothing new, nor does another live source's rule.
+func (s *Store) PlacesArrival(ctx context.Context, channelID, source, name string) (bool, error) {
+	places := false
+	err := s.InTx(ctx, "", func(tx *Tx) error {
+		r, ruled, err := tx.ChannelSourceOf(ctx, channelID, name)
+		if err != nil {
+			return err
+		}
+		if ruled && r.Source != source {
+			if live, err := tx.LiveSource(ctx, r.Source); err != nil || live {
+				places = false
+				return err
+			}
+			ruled = false
+		}
+		if ruled && r.Mode != RuleFollow {
+			places = r.Mode == RuleAuto
+			return nil
+		}
+		mode, err := tx.FollowModeTx(ctx, channelID, source)
+		places = mode == RuleAuto
+		return err
+	})
+	return places, err
+}
+
 // SetChannelRule sets a channel's rule for a name: its source and mode (RuleNone: the rule's mode,
 // which a new rule must name), and returns the rule it had (Source "": none). A changed source or
 // mode is looked at again by the placement pass, and tells of what waits under it afresh (spec 0041:

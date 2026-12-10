@@ -238,8 +238,12 @@ func (s *Store) DueFollows(ctx context.Context, sweep bool) ([]DueFollow, error)
 JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') AND t.state = 'active' AND t.deleting_at IS NULL`
 	var args []any
 	if !sweep {
+		// a build since the last look (which records its start less the skew a late commit needs) the
+		// channel has no release of: once placed, a follow is not looked at again for it, so a pass
+		// with nothing new looks at nothing (spec 0053 phase 5b-6, the coordinator's review)
 		q += ` AND (f.due_at <= ? OR EXISTS (SELECT 1 FROM builds b WHERE b.package_type = c.package_type
-	AND b.source = f.source AND b.purged_at IS NULL AND (f.checked_at IS NULL OR b.created_at > f.checked_at)))`
+	AND b.source = f.source AND b.purged_at IS NULL AND (f.checked_at IS NULL OR b.created_at > f.checked_at)
+	AND NOT EXISTS (SELECT 1 FROM releases r WHERE r.build_id = b.id AND r.channel_id = f.channel_id)))`
 		args = append(args, s.d.timeArg(s.Now()))
 	}
 	var out []DueFollow
@@ -256,6 +260,17 @@ JOIN tenants t ON t.id = c.tenant_id WHERE c.kind IN ('signed', 'passthrough') A
 		return nil
 	})
 	return out, err
+}
+
+// LookAgain makes a channel's follow of a source and its rules naming the source looked at afresh by
+// the next pass, every build of the source (spec 0053 phase 5b-6, P25, the coordinator's review: a
+// passthrough channel's upstream fits it again, and what arrived while it did not is placed then).
+func (t *Tx) LookAgain(ctx context.Context, channelID, source string) error {
+	if _, err := t.exec(ctx, "UPDATE channel_follows SET checked_at = NULL WHERE channel_id = ? AND source = ?", channelID, source); err != nil {
+		return err
+	}
+	_, err := t.exec(ctx, "UPDATE channel_sources SET checked_at = NULL WHERE channel_id = ? AND source = ?", channelID, source)
+	return err
 }
 
 // FollowLook records the placement pass's look at a follow, begun at start: when (builds made after
