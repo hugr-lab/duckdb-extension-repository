@@ -3085,7 +3085,7 @@ take-backs.
 
 *(drafting, 2026-12-10, checked at `1845e6fc`, phase 5b-6's merge; revised the same day after three
 reviews and the owner's decisions, marked *(owner, 2026-12-10)* and *(coordinator, review)*.)* Its
-points are P29 to P54 at its end: each decided and marked, but P46, P53 and P54, still open.
+points are P29 to P54 at its end, each decided and marked.
 
 **What 5c does.** The surfaces over what 5b moved. No service moves and no migration: the read by
 source has its indexes since migration 0045 (`ix_download_counts_source` and
@@ -3456,9 +3456,9 @@ to four times the first estimates *(coordinator, review)*.
      **Remove…** (`DELETE`; a `409`'s upstreams named), **Check now** (`POST …/{name}/check`: the
      outcome in words, with `checked_at`, `retry_after_seconds`, `clock_skew_seconds`, `key_state`
      and `host`); a file entry offers none. The card shows this session's check only: a stored last
-     check and `state.md`'s per-replica token sources are out of 5c (P53). The **Client key** card
+     check and `state.md`'s per-replica token sources are out of 5c (P53, *(coordinator)*). The **Client key** card
      (`ServerClientKey`, `:81`) is unchanged.
-   - **The paste block** *(drafting, P54)*, the syntax a source prints and kista parses: a JSON object,
+   - **The paste block** *(coordinator, P54)*, the syntax a source prints and kista parses: a JSON object,
      `{"prefix": "https://…/<tenant>/<channel>", "keys": ["sha256:…"], "token_url": "https://…",
      "client_id": "…"}`; `prefix` and `keys` (one or more fingerprints: the channel's active and
      trusted keys) required, `token_url` and `client_id` both or neither; any other member ignored,
@@ -3518,7 +3518,7 @@ to four times the first estimates *(coordinator, review)*.
    - **Enterest**: none (its console mounts a tenant's scope).
 9. **5c-9, the console: a tenant's area and its final sections** (about 2,400 written, 800 removed;
    after 5c-2 and 5c-3).
-   - **Catalogue** (`Catalogue.tsx`' `Catalogue`, `:539`; P46, open): the home keeps reading the
+   - **Catalogue** (`Catalogue.tsx`' `Catalogue`, `:539`; P46, *(coordinator)*): the home keeps reading the
      sources the tenant has to do with (`homeSources`, `lib/home.tsx:36`: its own, and those its
      channels rule or follow; "until 5c" goes), so "In no channel" covers those; the source choice
      lists every source the tenant reads (`catalogueSources`), one the home did not read being read
@@ -3712,7 +3712,7 @@ one alternative:
 44. **P44** *(owner, 2026-12-10)* Twelve sections, `publisher-keys` its own, listed only while
     `tenant_keys` is on or the tenant holds a key; no id changes; Design's row and spec 0047 amended.
 45. **P45** *(coordinator, review)* Dropped: Limits stays `channels` only, no `catalogue_bytes`.
-46. **P46** *(open)* The home reads the sources the tenant has to do with (`homeSources`), any other
+46. **P46** *(coordinator)* The home reads the sources the tenant has to do with (`homeSources`), any other
     on demand; "In no channel" covers the former. Alternative: every source's entries on the home (the
     catalogue unfiltered, 83 ms at 900 sources in 5b-5's probe, at every home load).
 47. **P47** *(coordinator, review)* A `bootstrap` variable in the Terraform recipes (0051's PR 6), the
@@ -3722,15 +3722,19 @@ one alternative:
     changed once in 0051's PR 3, re-runs guarded, run live once.
 49. **P49** *(coordinator, review)* The Marketplace form unchanged by 5c; Bicep (0051's PR 6) passes
     the new sections, and a section without a tenant as 0051's rule reads it (`:351`, *(drafting)*).
+    Between 0051's PR 2 and PR 6 the Marketplace's section, whose tenant is not `main`, stays valid:
+    in 0051's PR 2 the Bicep template sets `serve.default_tenant` to the section's tenant, so a
+    Marketplace install is single-tenant under the customer's name *(coordinator)*.
 50. **P50** *(owner, 2026-12-10)* The docs' history in spec 0051's PR 6.
 51. **P51** *(owner, 2026-12-10)* Replaced: spec 0051 in the same pass (its PR 2 before 5c's
     bootstrap; 5c's scripts in its PR 3, its templates and the docs' history in its PR 6).
 52. **P52** *(coordinator, review)* Spec 0049's end-to-end case in 5c-6, hermetic.
-53. **P53** *(open)* A credential row's stored last check and `state.md`'s per-replica token sources
-    are out of 5c: the card shows this session's check (no migration in 5c). Alternative: a migration
+53. **P53** *(coordinator)* A credential row's stored last check and `state.md`'s per-replica token sources
+    are out of 5c: the card shows this session's check (no migration in 5c); a stored last check is
+    additive later, so the frozen API is unaffected. Alternative: a migration
     keeping a row's last check (`checked_at`, `outcome`) as members of its answer, before the API
     freezes.
-54. **P54** *(open)* The paste block is a JSON object (`prefix`, `keys`, optional `token_url` and
+54. **P54** *(coordinator)* The paste block is a JSON object (`prefix`, `keys`, optional `token_url` and
     `client_id`, other members ignored), which Enterest prints and kista parses. Alternative: lines of
     `member: value`, as spec 0050's "one block to paste" reads.
 
