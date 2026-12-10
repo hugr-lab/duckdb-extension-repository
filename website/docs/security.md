@@ -339,8 +339,9 @@ Details: [Access](access.md).
 - **Blobs are never reachable by hash.** A body is resolved only through a release the caller may
   see, and whether another tenant stores the same body is not observable: every commit uploads.
 - **Every tenant reads every source** (spec 0053 phase 5b-5). A tenant's administrators read the
-  whole catalogue: every source's name, removed ones included (`GET …/catalogue/sources`: in a
-  hosted kista, the organisations' names), every entry's names, summary, icon, links and versions,
+  whole catalogue: every source's name (`GET …/catalogue/sources` lists those with a build and the
+  reader's own, removed ones of its own included: in a hosted kista, the organisations' names;
+  another is named by typing it), every entry's names, summary, icon, links and versions,
   every build's facts (version, platform, ABI, DuckDB version or C API, body hash and length,
   visibility, arrival, whether it is taken back, and a take-back's reason), and a live upstream's
   kind, mode, fetch mode and visibility. Accepted. A document only by the three rules

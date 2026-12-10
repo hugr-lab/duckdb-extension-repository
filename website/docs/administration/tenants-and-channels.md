@@ -142,7 +142,11 @@ From the moment of the delete the tenant is **closed**: DuckDB routes and every 
 `404` exactly as for a tenant that never existed, every change is refused, and its upstreams and
 re-signing stop. Its **sources** (the tenant's own, `tenant:<tenant>`, and each of its upstreams')
 are removed at that moment: nothing arrives from them any more; a publication or a fetch in flight
-gets the closed tenant's answer. Only server administrators still read its record
+gets the closed tenant's answer. Other tenants' follows of its own source, and their decisions of
+it, go then too (spec 0053 phase 5b-5); the versions their channels took stay, and so do its
+licence keys there: a licence another tenant imported for one keeps working
+([Licensing](../licensing.md#a-deleted-tenants-keys)). A follow or a placement by hand naming the
+source from then on is `400` ("… was removed"). Only server administrators still read its record
 (`GET /api/v1/tenants/{t}`, `ka tenant show`) and its events (`ka events list acme`). Its state
 shows as `deleting`.
 
@@ -176,7 +180,7 @@ for maintenance.
 | Key fingerprints | `key_fingerprints` | forever: a key that signed for this tenant never signs for another |
 | The tenant's events (actor names, reduced client addresses) | `events`, and every configured sink | `events.retention` in the database (sinks keep them as long as they keep anything) |
 | The tenant's sources: its own and its upstreams' | `sources` | forever, marked removed since the delete |
-| What its own source published: every build of it, taken back or not, released or not, with their bodies and licence keys; its take-backs; its entries' metadata and icons; the documents about its builds (spec 0053 phase 5b-2), the server's too; the identifiers they record (`created_by`, `provenance`, `set_by`, a document's `attached_by`, a take-back's `taken_by` and reason) | `builds`, `build_license_keys`, `taken_back`, `entry_meta`, `attachments`, blob storage | kept: they are the catalogue's, not the tenant's; another tenant's channel that took one keeps its release (spec 0053 phase 5b-5), and nothing more arrives from the source. A server administrator purges a build (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`: its body goes, its row stays a tombstone) and takes back its versions; the server's other catalogue routes come with spec 0053's phase 5c |
+| What its own source published: every build of it, taken back or not, released or not, with their bodies and licence keys; its take-backs; its entries' metadata and icons; the documents about its builds (spec 0053 phase 5b-2), the server's too; the identifiers they record (`created_by`, `provenance`, `set_by`, a document's `attached_by`, a take-back's `taken_by` and reason) | `builds`, `build_license_keys`, `taken_back`, `entry_meta`, `attachments`, blob storage | kept: they are the catalogue's, not the tenant's; another tenant's channel that took one keeps its release (spec 0053 phase 5b-5), its licence keys counting there as before, and nothing more arrives from the source (other tenants' follows of it go when the deletion starts). A server administrator purges a build (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`: its body goes, its row stays a tombstone) and takes back its versions; the server's other catalogue routes come with spec 0053's phase 5c |
 | Its upstreams' builds | `builds`, `build_license_keys` | its upstreams are removed with it, so the catalogue keeps none of their builds once no release holds them (the tenant's own releases are reaped): the collector takes each a `gc.grace` after the trim |
 | Bodies | blob storage | a kept build's body stays; another is collected on a collector pass at least `gc.grace` after its last build is gone, and its stream a grace later. With `gc.interval: 0`, nothing goes until `kista admin blob gc -apply` runs. |
 | Documents of its upstreams' builds | `attachments`, blob storage, `attachments/` | they go with the last build of their body (the collector) |

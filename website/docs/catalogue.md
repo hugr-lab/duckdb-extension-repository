@@ -24,7 +24,7 @@ This page walks through what a tenant's administrators do with it. The reference
 
 | Part | What it is |
 | --- | --- |
-| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's; its name unique among the server's live upstreams), or `tenant:<tenant>`, a tenant itself (what its CI publishes with its publisher keys and its administrators upload by hand: one source), the tenant's own or another's. A removed upstream is named `upstream-id:<id>`. `GET …/catalogue/sources` lists every source ([below](#see-every-source)). |
+| **Source** | where a build came from: `upstream:<name>` (a mirror of DuckDB's core or community repository, another repository, a bundle's; its name unique among the server's live upstreams), or `tenant:<tenant>`, a tenant itself (what its CI publishes with its publisher keys and its administrators upload by hand: one source), the tenant's own or another's. A removed upstream is named `upstream-id:<id>`. `GET …/catalogue/sources` lists the sources with builds and the tenant's own ([below](#see-every-source)). |
 | **Entry** | a build of a source: name, version, platform, DuckDB version or C API, verified once, at arrival, against its source's signature. A version is immutable within its source, a purged build's included. |
 | **Rule** | a channel's choice for a name: the source it serves it from, and a mode (below). |
 | **Follow** | a channel taking a whole source: every name of it the channel has no rule for, in a mode as a rule's (`auto` by default, or `manual`). |
@@ -142,21 +142,31 @@ kista admin release place acme/prod -name geo -source tenant:globex -version 1.2
 ```
 
 Another tenant's upstream is taken by no channel but its own tenant's until upstreams are the
-server's: a rule, a follow, a placement by hand or a passthrough channel naming it is `400` (its
-credential, privacy, licence relay and delays stay its tenant's meanwhile). Another tenant's
-source's entries are read, never written: its metadata is shown without who set it, and a write of
-it is `403`; a purge of its build is `404`; only its tenant (or a server administrator) takes back
-its versions.
+server's: a rule, a follow, a placement by hand, a passthrough channel or a licence import naming it
+is `400` (its credential, privacy, licence relay and delays stay its tenant's meanwhile). Another
+tenant's source's entries are read, never written: its metadata is shown without who set it, and a
+write of it is `403`; a purge of its build is `404`; only its tenant (or a server administrator)
+takes back its versions.
+
+A removed source brings no new release: a follow of it (a removed upstream by `upstream-id:<id>`, a
+deleted tenant by its name) is `400` ("… was removed"), and so is a placement by hand of its build
+("… was removed: it brings no new release"), except the channel's tenant's own removed upstream,
+whose leftovers its administrators still place. When a tenant's deletion starts, the other tenants'
+follows of its source and their decisions of it go; the releases they took stay, and so do the
+licences of them ([Licensing](licensing.md)).
 
 ### See every source
 
-`GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators)
-lists every source, removed ones included, by kind and name: its `source` as routes name it
-(`tenant:<name>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>`), `kind`, `name`,
-`removed`, and a live upstream's `upstream` (`kind`, `mode`, a mirror's `fetch`, `visibility`: what a
-follow and a passthrough channel depend on), never its prefix, credential, keys, platforms, entries
-or cells. The console's **Follow a source** suggestions and a new passthrough channel's upstream
-choice read it.
+`GET /api/v1/tenants/{t}/catalogue/sources` (the catalogue's readers: the tenant's administrators;
+`kista admin catalogue sources <tenant>`) lists, by kind and name, the sources with at least one
+build in the catalogue, and the tenant's own: its source and its upstreams, removed ones too, each
+marked `"own": true`. Each has its `source` as routes name it (`tenant:<name>`, `upstream:<name>`, a
+removed upstream's `upstream-id:<id>`), `kind`, `name`, `removed`, and a live upstream's `upstream`
+(`kind`, `mode`, a mirror's `fetch`, `visibility`: what a follow and a passthrough channel depend
+on), never its prefix, credential, keys, platforms, entries or cells. A source it does not list
+(another tenant with no build yet) is still followed or ruled by typing its name. The console's
+**Follow a source** suggestions (the live tenants and the tenant's own upstreams) and a new
+passthrough channel's upstream choice (the tenant's own upstreams that fit) read it.
 
 ### Choose versions by hand
 
@@ -280,6 +290,13 @@ tenant's administrators, of its own sources (the console's **Purge…**, `DELETE
 body is deleted and its row kept as a tombstone: the version stays immutable, so another body of it
 is refused for every tenant, and the same body published again brings the build back.
 
+A held build's purge is `409`. Held by the tenant's own channels: "a release holds the build: yank
+and purge its releases first". Held only by another tenant's channel, which took it from the
+tenant's source: "a release holds the build, in another tenant's channel: take the version back,
+after which a server administrator drops its releases" (with
+`DELETE /api/v1/catalogue/builds/{id}?releases=drop`, or
+`kista admin catalogue purge <build-id> -drop-releases`). The console's **Purge…** says so.
+
 **Room.** Each source's backlog, the stored bodies of its builds no release holds, is bounded by
 `catalogue.max_bytes` (`429`, `catalogue-full`); a released build counts nothing, and purging a
 build frees its room at once. The tenant's own builds stay until purged.
@@ -367,24 +384,29 @@ The lengths and the icon's bounds below are the defaults of the
   characters: `Apache-2.0`, `MIT OR Apache-2.0`, `Proprietary`. It is text, not an SPDX identifier,
   and nothing reads it for meaning; it is not a [licence](licensing.md) that lets an extension run.
 - Every write that changes something is a `catalogue.meta` event in the tenant, naming the writer
-  and, for a signed write, the key.
+  and, for a signed write, the key. It shows at once in the [index](index-files.md) of every signed
+  channel of the type, of any tenant, whose rule, follow or release names the entry's source and
+  name (spec 0053 phase 5b-5).
 
 ## In the console
 
-- **Catalogue** (tenant administrators: their home, spec 0041) is a matrix: every source and name,
-  any tenant's and every upstream's (spec 0053 phase 5b-5), with its icon, summary and versions (each
-  taken back one marked), against the tenant's signed channels, each cell the channel's rule, what waits under it, a failed placement, another
+- **Catalogue** (tenant administrators: their home, spec 0041) is a matrix: every name of the
+  sources the tenant has to do with, its own source and upstreams and those its channels rule or
+  follow (spec 0053 phase 5b-5; the [queue](#know-what-waits)'s "In no channel" covers those only),
+  with its icon, summary and versions (each taken back one marked), against the tenant's signed channels, each cell the channel's rule, what waits under it, a failed placement, another
   source's rule, and **+ Rule…**; filtered by a name prefix and a source. **Needs
   a decision** under it is the [queue](#know-what-waits), with its count. An entry's page is per
   name, every source side by side: each channel's rule for it edited in place, then per source its
   licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
   file, or removing the icon; it starts from the metadata and the bounds the API answers when it
-  opens) on the tenant's own sources (never on another tenant's), and each version's builds: platform, DuckDB version or C API,
+  opens) on the tenant's own sources (its source and its upstreams, never another tenant's), and each version's builds: platform, DuckDB version or C API,
   state (taken back, and when), visibility and the channels it is placed in; a taken-back version
   shows its reason, of any source, and the tenant's own also when and who took it back (from its
   take-backs, paged). **Place…** places an available version into a signed channel where the caller
   holds `promote` on the name (privately, or not current); **Purge…** deletes a build no release
-  holds (not offered on another tenant's source); the tenant's administrators take back a version of its own source with **Take back…** and
+  holds (offered on the tenant's own sources only; held by another tenant's channel, it says how
+  the build goes); **Place…**, **+ Rule…** and the licence are not offered on another tenant's
+  upstream until upstreams are the server's; the tenant's administrators take back a version of its own source with **Take back…** and
   a reason. A taken-back version says that a server administrator lifts it: the console offers no
   lift. While [`publishers.tenant_keys`](configuration.md#publishers) is off, **Add a build…** is
   not offered to the tenant's principals.
@@ -394,7 +416,8 @@ The lengths and the icon's bounds below are the defaults of the
   **Change…** switches the source or the mode, **Place…** places a version by hand, **Clear…**
   removes the rule. Beside it are the channel's **hold** and its **Follows**, each with its mode,
   followed and unfollowed there (an upstream too: a channel follows an upstream from here); **Follow
-  a source** suggests every live source the [sources list](#see-every-source) names (another
-  tenant's upstream is refused until upstreams are the server's).
+  a source** suggests the live tenants and the tenant's own upstreams of the
+  [sources list](#see-every-source) (another tenant's upstream is refused until upstreams are the
+  server's; another tenant not listed yet is followed by typing `tenant:<name>`).
 
 See [Administration console](console.md#screens).

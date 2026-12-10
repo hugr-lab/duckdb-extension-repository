@@ -64,7 +64,7 @@ registered (a development build only for a `repository` upstream):
 `POST …/upstreams/{name}/duckdb-versions` with `{"duckdb_versions": [...]}` (`[]`: the server's), or
 in the console, the new upstream's **DuckDB versions** and its page's card of that name (spec 0053
 phase 4c), set by the upstream's administrators (a tenant's,
-until spec 0053 phase 5a makes upstreams the server's). No channel drives the matrix: a channel serves
+until spec 0053 phase 5b-6 makes upstreams the server's). No channel drives the matrix: a channel serves
 what its DuckDB versions take of the catalogue, and adding a version to a channel changes no
 matrix. Registering a DuckDB version grows the matrix of every upstream without a list of its own
 and makes those mirrors due at once; it is refused (`400`, naming them) when it would take one of
@@ -157,9 +157,12 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:core
 kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:community
 ```
 
-An upstream's name is unique among the server's live upstreams, whatever their tenants (`409`
-otherwise; spec 0053 phase 5b-5): `upstream:<name>` names one source for every tenant. A removed
-one's name is free again, its source then named by its id, `upstream-id:<id>`.
+An upstream's name is unique among the server's live upstreams, whatever their tenants (spec 0053
+phase 5b-5; `409` otherwise, "an upstream of the name exists on the server: names are unique across
+tenants", and the [bootstrap](#from-the-bootstrap) refuses it the same way, writing nothing):
+`upstream:<name>` names one source for every tenant. A name shaped as an id (a UUID) is refused
+(`400`, "… is shaped as an id (a UUID): choose another"), so `upstream:<…>` never reads as an id. A
+removed one's name is free again, its source then named by its id, `upstream-id:<id>`.
 
 | Flag | Field | Meaning |
 | --- | --- | --- |
@@ -251,7 +254,9 @@ form, and the [server rows](licensing.md#server-rows) its relay or a bundle wrot
 ended by the expiry pass, removable by a server administrator
 (see [Licensing](licensing.md#a-licences-entry)). Its source stays, removed: nothing arrives from it, a fetch in
 flight included, and the tenant still lists and purges its builds until the collector or the trim
-takes them. An upstream added again, under the same name or another, is another source and another
+takes them. It brings no new release: no channel follows it again (`400`, "… was removed"), and a
+placement by hand of its build is `400` but in its own tenant's channels, whose administrators still
+place its leftovers (spec 0053 phase 5b-5). An upstream added again, under the same name or another, is another source and another
 entry: it takes none of the removed one's rules or releases, and its relay supplies a name only once
 a build of it the upstream fetched itself is in the catalogue.
 
@@ -703,8 +708,11 @@ A build no release holds may be purged, a once-released or taken-back one too: b
 administrators (`DELETE /api/v1/tenants/{t}/catalogue/builds/{id}`; until a later phase its
 upstreams' builds too; another tenant's build is `404`) or a server administrator, any source's, a deleted tenant's included
 (`DELETE /api/v1/catalogue/builds/{id}`, `kista admin catalogue purge <build-id>`). A build a
-release holds is `409`: yank and purge the releases first; for a taken-back build the server's
-`?releases=drop` (`-drop-releases`) purges its dead releases first, their slots kept. The purge
+release holds is `409`: "a release holds the build: yank and purge its releases first"; a tenant's
+build held only by another tenant's channel (spec 0053 phase 5b-5) is "a release holds the build,
+in another tenant's channel: take the version back, after which a server administrator drops its
+releases". For a taken-back build the server's `?releases=drop` (`-drop-releases`) purges its dead
+releases first, their slots kept. The purge
 deletes the body and keeps the build's row as a tombstone, so the version stays immutable: another
 body of it is refused for every tenant (`409`), and the same body published again, or fetched again
 by the mirror that brought it, brings the build back. A take-back's rows survive it. Each purge is a
@@ -757,8 +765,9 @@ kista admin -config /etc/kista/kista.yaml channel versions acme/autoload -add v1
 ```
 
 Over the API, `POST /api/v1/tenants/{t}/channels {"name": "autoload", "kind": "passthrough",
-"upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the upstreams
-that fit, from [every source](catalogue.md#see-every-source). The upstream is checked there:
+"upstream": "duckdb"}` (a tenant administrator); the console's **New channel** offers the tenant's own upstreams
+that fit, from the [sources list](catalogue.md#see-every-source) (`channel create -upstream` names one
+without reading it). The upstream is checked there:
 `duckdb-core`, an eager mirror or a bundle-mode one, public, the tenant's own until upstreams are the
 server's (`400` otherwise, another tenant's naming that, and for `upstream` on a signed channel).
 

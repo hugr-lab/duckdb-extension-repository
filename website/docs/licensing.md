@@ -46,17 +46,20 @@ itself. It **records** a build's keys only when a trusted source brought the bod
 | a `repository` upstream | a mirror run or a pull-through downloads the body, or a bundle import brings it |
 
 Nothing else records keys: DuckDB's core and community upstreams, and an upstream run that gets a
-`304` (it does not read the body). A key whose source is gone counts for nothing. The tenant's
+`304` (it does not read the body). A key whose upstream is removed counts for nothing (a deleted
+tenant's keep counting where its builds are released: [below](#a-deleted-tenants-keys)). The tenant's
 keys count only for its own [entry](#a-licences-entry), `tenant:<tenant>` (spec 0053: the
 licence-key mark is gone). See [Publishing](publishing.md#sources-of-licence-keys).
 
 - **A malformed key block** in a build of the tenant's own source is refused (`400`, `license_keys`).
-- **Removing a source** (an upstream) drops the keys it brought; a tenant being deleted brings none.
+- **Removing a source** (an upstream) drops the keys it brought; a tenant being deleted brings none,
+  and keeps those it recorded.
 
 A key is **live** for a [catalogue entry](upstreams.md#the-catalogue-and-a-channels-rules) (a
 source's builds of an extension in the tenant) when that source recorded it on **its own** builds
-of the extension, while the source exists, and a build that **counts** declares it, its body not
-blocked, not taken back:
+of the extension, while the source exists (an upstream not removed; a tenant's own source, its
+deletion started or not), and a build that **counts** declares it, its body not blocked, not taken
+back:
 
 - the **tenant's own** build counts once it is released: a release that is `active` or
   `deprecated`, in a signed channel of the tenant that serves the extension from the tenant's own
@@ -68,7 +71,17 @@ blocked, not taken back:
   released nowhere.
 
 A record one source made on another source's build counts for neither. A taken-back or blocked
-build makes no key live, and a removed source has none.
+build makes no key live, and a removed upstream has none.
+
+### A deleted tenant's keys
+
+A tenant's versions stay in the channels of other tenants that took them (spec 0053 phase 5b-5),
+so a paid extension keeps working there: once the tenant's deletion starts, its keys keep counting
+wherever a reading tenant still releases its build, as before the deletion, and that tenant's
+licences of `tenant:<the deleted tenant>` imported before are still served there (a new import
+into the entry is `400`: its source is removed). Nothing new arrives
+from the source: the other tenants' follows of it, and their decisions of it, go when the deletion
+starts, and a follow or a placement by hand naming it is `400` ("… was removed").
 Yanking or blocking every build that declares a key, once newer versions declare another, takes
 that key out (a rotation). A key in `licenses.refuse_keys` counts nowhere.
 
@@ -85,7 +98,9 @@ relayed from `org`.
   `tenant:<a tenant's name>` and `upstream-id:<id>`, resolved server-wide (spec 0053 phase 5b-5: an
   entry is the catalogue's, and any tenant may serve it). The entry must be a live upstream or a live
   tenant's own source, whose builds can declare keys: an unknown, removed or malformed source, or a
-  DuckDB core or community upstream answers `400` naming why. A removal also takes the id form of a
+  DuckDB core or community upstream answers `400` naming why. An import into another tenant's
+  upstream's entry is `400` too ("… is another tenant's upstream") until upstreams are the server's:
+  no channel of the tenant takes that source meanwhile. A removal also takes the id form of a
   removed upstream, or a deleted tenant's name, whose entry still holds a licence of the tenant.
 - **Only that entry's keys count**: an import or a relay verifies the licence against the keys live
   for its entry, and a channel serves the licence of the entry it serves the name from. No other
@@ -93,7 +108,7 @@ relayed from `org`.
 - **A copied key** (another source's build declaring the same key) is another entry, with no licence
   until one is put there: by its own upstream's relay of a licence its keys verify, or by an
   administrator's import. The copy takes nothing from the genuine entry.
-- **Removing a source** drops its keys, so its entries have no live key, and keeps its licences
+- **Removing a source** (an upstream) drops its keys, so its entries have no live key, and keeps its licences
   (spec 0053): a tenant's imports and the entry's server rows (relayed, or brought by a bundle) stay,
   bound to its id, listed under the id form, served nowhere, and gone at the end of their grace; the
   tenant removes its own, a server administrator a server row. Nothing passes to another
@@ -106,7 +121,9 @@ relayed from `org`.
 would accept at that moment: per name and key, the entries it is live for, any source's (spec 0053
 phase 5b-5: an upstream's in the catalogue, a tenant's own source's once the tenant releases its
 build), each with the number of
-its builds that count declaring it (the tenant's own build in the catalogue alone is not listed). A key
+its builds that count declaring it (the tenant's own build in the catalogue alone is not listed).
+Without `?source=`, the entries the tenant has to do with: its own sources, the entries its licences
+name, and the sources its channels take (by a rule, a follow or a release). A key
 listed for several entries is declared by several sources. Keys the server refuses are left out. With
 `?source=`, one entry's keys: an empty list when it has none, `400` as for a write (an unknown,
 removed or malformed source, a DuckDB core or community upstream). Being listed means the
