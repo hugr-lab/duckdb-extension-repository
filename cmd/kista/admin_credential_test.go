@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
@@ -33,12 +34,15 @@ func TestAdminCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a token endpoint on loopback TLS, reached through egress (allowlisted, its CA trusted): it gives a
-	// token, or refuses the client
-	var refuse atomic.Bool
+	// token, or refuses the client, its clock right or two minutes behind this one
+	var refuse, behind atomic.Bool
 	var asked atomic.Int32
 	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if behind.Load() {
+			w.Header().Set("Date", time.Now().Add(-2*time.Minute).UTC().Format(http.TimeFormat))
+		}
 		if refuse.Load() || r.PostFormValue("client_assertion") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
@@ -86,16 +90,17 @@ func TestAdminCredential(t *testing.T) {
 		t.Fatalf("a row without a client key: %q", got)
 	}
 
-	// the client key: its fingerprint and the PEM block of its public key
-	got := run(0, "credential", "client-key")
+	// the client key: the PEM block of its public key alone on standard output, its fingerprint and
+	// protection (a file key's: file) on standard error
+	got, info := exec(withKey, 0, "credential", "client-key")
 	pk, err := signer.Resolver{FileDir: keyDir, AllowFile: true}.Open(context.Background(), "file:client.pem")
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, rest := pem.Decode([]byte(got[strings.Index(got, "-----BEGIN"):]))
-	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 ||
-		!strings.HasPrefix(got, "fingerprint: "+extfile.Fingerprint(pk.Public())+"\n") {
-		t.Fatalf("credential client-key: %q", got)
+	block, rest := pem.Decode([]byte(got))
+	if block == nil || block.Type != "PUBLIC KEY" || !strings.HasPrefix(got, "-----BEGIN PUBLIC KEY-----\n") || len(rest) != 0 ||
+		!strings.HasSuffix(info, "\nfingerprint: "+extfile.Fingerprint(pk.Public())+"\nprotection: file\n") {
+		t.Fatalf("credential client-key: %q %q", got, info)
 	}
 	if pub, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil || !pk.Public().Equal(pub) {
 		t.Fatalf("the client key's public key: %v", err)
@@ -108,6 +113,17 @@ func TestAdminCredential(t *testing.T) {
 		t.Fatalf("credential add: %q", got)
 	}
 	run(1, add...) // the name is taken
+	// a row's every member from its add: -audience and -allow-public
+	if got := run(0, "credential", "add", "hub-2", "-prefix", "https://source.example/beta", "-token-url", tokenURL, "-client-id", "client-b",
+		"-audience", "api://kista-b", "-allow-public"); !strings.Contains(got, "scope: -\naudience: api://kista-b\n") ||
+		!strings.Contains(got, "allow_public: true\n") {
+		t.Fatalf("credential add -audience -allow-public: %q", got)
+	}
+	if got := run(0, "credential", "set", "hub-2", "-audience", ""); !strings.Contains(got, "audience: -\n") ||
+		!strings.Contains(got, "allow_public: true\n") || !strings.Contains(got, "version: 2\n") {
+		t.Fatalf("credential set -audience '': %q", got)
+	}
+	run(0, "credential", "remove", "hub-2")
 	if got := runErr(1, append([]string{"credential", "add", "src"}, add[3:]...)...); !strings.Contains(got, "configuration file") {
 		t.Fatalf("a file entry's name: %q", got)
 	}
@@ -153,7 +169,7 @@ func TestAdminCredential(t *testing.T) {
 	if got := show(); !strings.Contains(got, "version: 5\n") {
 		t.Fatalf("a set that changes nothing wrote: %q", got)
 	}
-	if got := run(0, "events", "list", "-server", "-kind", "credential.change"); strings.Count(got, "credential.change") != 4 ||
+	if got := run(0, "events", "list", "-server", "-kind", "credential.change"); strings.Count(got, `"name":"hub",`) != 4 ||
 		!strings.Contains(got, `"changed":["audience"]`) || !strings.Contains(got, `"changed":["scope","allow_public"]`) ||
 		!strings.Contains(got, `"changed":["client_id"]`) || !strings.Contains(got, `"changed":["client_id","scope","allow_public"]`) {
 		t.Fatalf("credential.change: %q", got)
@@ -176,10 +192,51 @@ func TestAdminCredential(t *testing.T) {
 		!strings.Contains(errw, "the check's outcome is client") {
 		t.Fatalf("a refused check: %q %q", out, errw)
 	}
+	// a refusal whose answer's Date is two minutes behind: the clock, with the skew
+	behind.Store(true)
+	if out, _ := exec(withKey, 1, "credential", "check", "hub"); !strings.HasPrefix(out, "outcome: clock\nstatus: 401\nerror: invalid_client\n") ||
+		!strings.Contains(out, "\nclock_skew_seconds: 1") {
+		t.Fatalf("a check across a clock skew: %q", out)
+	}
+	behind.Store(false)
+	// no client key: the row's check says the key is missing, and asks nothing
+	before := asked.Load()
+	if out, _ := exec(noKey, 1, "credential", "check", "hub"); !strings.HasPrefix(out, "outcome: key\nkey_state: missing\n") ||
+		asked.Load() != before {
+		t.Fatalf("a check without a client key: %q", out)
+	}
 	if got := runErr(1, "credential", "check", "src"); !strings.Contains(got, "upstreams.credentials' entry") {
 		t.Fatalf("check of a file entry: %q", got)
 	}
 	run(1, "credential", "check", "nope")
+
+	// set over a change made between its read and its write: refused, the other change kept
+	t.Cleanup(func() { credentialSetRead = nil })
+	credentialSetRead = func() {
+		ctx := context.Background()
+		st, err := store.OpenSQLite(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if err := st.InTx(ctx, store.CredentialLock(), func(tx *store.Tx) error {
+			c, err := tx.GetCredential(ctx, "hub")
+			if err != nil {
+				return err
+			}
+			c.ClientID = "other"
+			return tx.UpdateCredential(ctx, &c, c.Version, "os:1:other")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := runErr(1, "credential", "set", "hub", "-scope", "x"); !strings.Contains(got, "changed concurrently") {
+		t.Fatalf("set over a concurrent change: %q", got)
+	}
+	credentialSetRead = nil
+	if got := show(); !strings.Contains(got, "client_id: other\n") || !strings.Contains(got, "scope: repo.read\n") {
+		t.Fatalf("the other writer's change: %q", got)
+	}
 
 	// remove: refused while an upstream names it, then removed
 	upstreamNaming(t, db, "private-mirror", "hub")

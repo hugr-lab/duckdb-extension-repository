@@ -113,6 +113,18 @@ func TestAdminAttachmentSources(t *testing.T) {
 	// another source's document is none of this entry's
 	run(1, "attachment", "show", "upstream:core", "json", acmeDoc)
 	run(1, "attachment", "remove", "tenant:acme", "geo", coreDoc)
+	// a document the source wrote itself (its administrators', kept to them) is listed too, its writer
+	// the source
+	srcDoc := sourceDocument(t, d.db, "acme", "geo", geo)
+	if got := run(0, "attachment", "list", "tenant:acme", "geo"); !strings.Contains(got, srcDoc) {
+		t.Fatalf("the source's own document: %q", got)
+	} else {
+		for _, l := range strings.Split(got, "\n") {
+			if f := strings.Fields(l); len(f) > 6 && f[0] == srcDoc && (f[5] != "source" || f[6] != "administrators") {
+				t.Fatalf("the source's own document: %q", l)
+			}
+		}
+	}
 	// a purged build's tombstone keeps the server's document, listed as such
 	var buildID string
 	for _, l := range strings.Split(run(0, "catalogue", "show", "acme", "tenant:acme", "geo"), "\n")[1:] {
@@ -176,6 +188,101 @@ func TestAdminAttachmentSources(t *testing.T) {
 	run(1, "attachment", "list", "upstream-id:0192f0c4-1b2a-7c3d-8e4f-0123456789ab", "json")
 	run(2, "attachment", "list", "tenant:acme")
 	run(2, "attachment", "show", "tenant:acme", "geo")
+}
+
+// sourceDocument writes a document a tenant's own source wrote (its administrators' on its routes, kept
+// to them) about a body of its build, straight in the store (the CLI writes as the server), answering
+// its id.
+func sourceDocument(t *testing.T, db, tenant, name, bodyHash string) string {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	tn, err := st.GetTenant(ctx, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := store.Attachment{ID: store.NewID(), Source: store.TenantSource(tn.ID), PackageType: pkgtype.Default, Name: name, BodyHash: bodyHash,
+		Kind: store.KindNotes, MediaType: "text/markdown", Title: "Notes", Size: 5, ContentHash: strings.Repeat("0", 64), Summary: "{}",
+		WrittenBy: store.WriterSource, AttachedBy: "subject:kc|dev", Visibility: store.VisibleAdministrators}
+	if err := st.InTx(ctx, store.AttachmentLock(a.Source), func(tx *store.Tx) error { return tx.InsertAttachment(ctx, &a) }); err != nil {
+		t.Fatal(err)
+	}
+	return a.ID
+}
+
+// Spec 0053 phase 5c-4 (the coordinator's review): an entry's metadata on the server's route, any source:
+// an upstream's, and a deleted tenant's, which no tenant's route reaches.
+func TestAdminCatalogueMeta(t *testing.T) {
+	dir := t.TempDir()
+	db, cfg := filepath.Join(dir, "k.db"), filepath.Join(dir, "kista.yaml")
+	if err := os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+db+" } }\n"+
+		"tenants: { min_suspended: 0s }\nserve: { multi_tenant: true }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(want int, args ...string) string {
+		t.Helper()
+		var out, errw bytes.Buffer
+		if code := admin(append([]string{"-config", cfg}, args...), nil, &out, &errw); code != want {
+			t.Fatalf("%v: exit %d, want %d\n%s%s", args, code, want, out.String(), errw.String())
+		}
+		return out.String()
+	}
+	run(0, "migrate")
+	run(0, "upstream", "add", "core", "-kind", "duckdb-core", "-platforms", "linux_amd64", "-extensions", "json")
+	for _, l := range strings.Split(run(0, "upstream", "show", "core"), "\n") {
+		if id, ok := strings.CutPrefix(l, "id: "); ok {
+			upstreamBuild(t, db, id, "json", strings.Repeat("e", 64))
+		}
+	}
+	if got := run(0, "catalogue", "meta", "upstream:core", "json"); !strings.Contains(got, "summary: -\n") {
+		t.Fatalf("an upstream's entry: %q", got)
+	}
+	if got := run(0, "catalogue", "meta", "upstream:core", "json", "-summary", "JSON"); !strings.Contains(got, "summary: JSON\n") ||
+		!strings.Contains(got, "set: ") {
+		t.Fatalf("an upstream's entry written: %q", got)
+	}
+	run(0, "tenant", "create", "gone")
+	withdrawable(t, db, "gone", "geo", "1.0")
+	run(0, "catalogue", "meta", "tenant:gone", "geo", "-summary", "Geo")
+	run(0, "tenant", "suspend", "gone")
+	run(0, "tenant", "delete", "gone", "-confirm", "gone")
+	run(0, "tenant", "reap", "gone", "-force")
+	if got := run(0, "catalogue", "meta", "tenant:gone", "geo"); !strings.Contains(got, "summary: Geo\n") {
+		t.Fatalf("a deleted tenant's entry: %q", got)
+	}
+	if got := run(0, "catalogue", "meta", "tenant:gone", "geo", "-summary", "Geo kept"); !strings.Contains(got, "summary: Geo kept\n") {
+		t.Fatalf("a deleted tenant's entry written: %q", got)
+	}
+	run(1, "catalogue", "meta", "tenant:nope", "geo")
+}
+
+// Spec 0053 phase 5c-4 (the coordinator's review): one grammar: a malformed source is a usage error in
+// every command that takes one, as an argument or as -source; an unknown attachment command is said so
+// before its arguments are read.
+func TestSourceArguments(t *testing.T) {
+	d := newServerDocs(t)
+	d.run(0, "channel", "create", "acme/prod", "-kind", "signed")
+	for _, args := range [][]string{
+		{"catalogue", "meta", "core", "json"}, {"catalogue", "take-back", "core", "json", "1.0", "-reason", "x"},
+		{"catalogue", "lift", "core", "json", "1.0"}, {"catalogue", "show", "acme", "core", "json"}, {"catalogue", "take-backs", "-source", "core"},
+		{"catalogue", "list", "acme", "-source", "core"}, {"channel", "follow", "acme/prod", "core"}, {"channel", "unfollow", "acme/prod", "core"},
+		{"channel", "source", "acme/prod", "json", "-set", "core"},
+		{"release", "place", "acme/prod", "-name", "json", "-source", "core", "-version", "1.0"},
+		{"license", "list", "acme", "-source", "core"}, {"license", "import", "acme", "x.lic", "-source", "tenant"},
+		{"license", "list", "-server", "-source", "upstream:"}, {"attachment", "list", "core", "json"},
+		{"documents", "set", "acme", "core", "json"}, {"documents", "clear", "acme", "upstream-id:", "json"},
+	} {
+		if got := d.runErr(2, args...); !strings.Contains(got, "is no source") {
+			t.Errorf("%v: %q", args, got)
+		}
+	}
+	if got := d.runErr(2, "attachment", "feedable", "acme", "geo"); strings.Contains(got, "is no source") {
+		t.Errorf("an unknown attachment command: %q", got)
+	}
 }
 
 // Spec 0053 phase 5c-4: a tenant's visibility rows (documents list, set and clear), as their routes:
@@ -272,6 +379,7 @@ func TestAdminDocuments(t *testing.T) {
 	// usage, and what the service refuses
 	run(2, "documents", "list")
 	run(2, "documents", "list", "beta", "-type", "duckdb_extension") // every type's rows
+	run(2, "documents", "list", "beta", "-type", "")                 // even an empty one
 	run(2, "documents", "set", "beta", "upstream:core")
 	run(2, "documents", "show", "beta")
 	if got := runErr(2, "documents", "set", "beta", "acme", "geo"); !strings.Contains(got, "is no source") {

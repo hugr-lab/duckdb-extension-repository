@@ -60,12 +60,16 @@ func (a *adminCmd) credential(ctx context.Context, sub string, args []string) er
 		// the row read first, the flags given changing it and every other member kept (the API's PUT
 		// states every member: one left out is cleared there), then written with the version read, so
 		// a change made meanwhile is refused (store.ErrConflict), never overwritten
-		if err := svc.FileEntry(pos[0]); err != nil {
-			return err
+		if _, ok := a.fileEntry(pos[0]); ok { // before the read: no row has a file entry's name
+			return fmt.Errorf("%w: %s is upstreams.credentials' entry: it is changed in the configuration file", credential.ErrFileEntry,
+				pos[0])
 		}
 		cur, err := svc.Get(ctx, a.actor, pos[0])
 		if err != nil {
 			return err
+		}
+		if credentialSetRead != nil {
+			credentialSetRead()
 		}
 		sp := credential.Spec{Name: cur.Name, TokenURL: cur.TokenURL, ClientID: cur.ClientID, Scope: cur.Scope, Audience: cur.Audience,
 			Prefix: cur.Prefix, AllowPublic: cur.AllowPublic}
@@ -127,19 +131,26 @@ func (a *adminCmd) credential(ctx context.Context, sub string, args []string) er
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(a.out, "fingerprint: %s\n", k.Fingerprint)
-		if pr := keys.Protection(a.svc.Keys.Signers, k.Ref); pr != "" {
-			fmt.Fprintf(a.out, "protection: %s\n", pr) // spec 0026
-		}
-		// the PKIX PEM block a token endpoint registers for the client, last
+		// the PKIX PEM block a token endpoint registers for the client, alone on standard output (so
+		// > client.pub keeps it); its fingerprint and protection on standard error (the coordinator's
+		// review)
 		fmt.Fprint(a.out, string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: k.PublicKey})))
+		fmt.Fprintf(a.errw, "fingerprint: %s\n", k.Fingerprint)
+		if pr := keys.Protection(a.svc.Keys.Signers, k.Ref); pr != "" {
+			fmt.Fprintf(a.errw, "protection: %s\n", pr) // spec 0026
+		}
 	default:
 		return errUsage
 	}
 	return nil
 }
 
-// fileEntry is the configuration file's credential of a name, when there is one.
+// credentialSetRead runs between credential set's read and its write (tests: a change made between
+// the two is refused, never overwritten).
+var credentialSetRead func()
+
+// fileEntry is the configuration file's credential of a name, when there is one: show reads it, set
+// refuses it (the one name space, spec 0053 phase 5b-4).
 func (a *adminCmd) fileEntry(name string) (credential.Info, bool) {
 	for _, i := range a.svc.Upstreams.Credentials.Infos() {
 		if i.Name == name {

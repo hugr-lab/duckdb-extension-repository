@@ -67,10 +67,10 @@ func TestAdminPackageTypes(t *testing.T) {
 	run(0, "attachment", "list", "tenant:acme", "snowflake", "-type", "test_package")
 	run(1, "attachment", "list", "tenant:acme", "snowflake", "-type", "nope")
 	// a placement's builds are of the channel's type: another one is refused, and only place takes it
-	if got := run(1, "release", "place", "acme/prod", "-name", "snowflake", "-source", "tenant", "-version", "1.0", "-type", "test_package"); !strings.Contains(got, "package type") {
+	if got := run(1, "release", "place", "acme/prod", "-name", "snowflake", "-source", "tenant:acme", "-version", "1.0", "-type", "test_package"); !strings.Contains(got, "package type") {
 		t.Fatalf("a placement across types: %q", got)
 	}
-	run(1, "release", "place", "acme/prod", "-name", "snowflake", "-source", "tenant", "-version", "1.0", "-type", "nope")
+	run(1, "release", "place", "acme/prod", "-name", "snowflake", "-source", "tenant:acme", "-version", "1.0", "-type", "nope")
 	run(2, "release", "list", "acme/prod", "-type", "test_package")
 	// a downgrade: a channel of a type kista does not know is not listed
 	unregister()

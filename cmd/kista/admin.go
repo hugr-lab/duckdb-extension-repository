@@ -222,9 +222,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
   upstream extension add <name> <extension> [-versions <v,...>] [-eager]
   upstream extension remove <name> <extension>
   upstream platform|key add|remove <name> <platform|fingerprint>
-  credential list                                 the server's credentials: the file's entries (names, kinds, prefixes),
-                                                  then the credential rows with the upstreams that name each
-  credential show <name>                          a credential row's members, or a file entry's name, kind and prefixes
+  credential list                                 the server's credentials: the file's entries (names, kinds, prefixes,
+                                                  PUBLIC), then the credential rows with the upstreams that name each
+  credential show <name>                          a credential row's members, or a file entry's name, kind, prefixes
+                                                  and allow_public
   credential add <name> -prefix <https://...> -token-url <url> -client-id <id> [-scope s] [-audience a] [-allow-public]
                                                   a credential row (spec 0053): a client_credentials login whose
                                                   assertion the server's client key signs (upstreams.client_key)
@@ -233,8 +234,10 @@ const adminUsage = `usage: kista admin -config <file|env:NAME> <command> ...
                                                   -audience '' clear theirs; the name and the prefix never change
   credential remove <name>                        refused while an upstream names it
   credential check <name>                         one token request now, its outcome printed (exit 1 unless ok)
-  credential client-key                           the server's client key: its fingerprint, its protection and its
-                                                  public key, the PEM block a token endpoint registers
+  credential client-key                           the server's client key, opened and claimed as a start does (run it
+                                                  with the server's configuration): its public key's PEM block, which a
+                                                  token endpoint registers, on stdout; its fingerprint and protection
+                                                  on stderr
   license keys <tenant> [<name>] [-source s] [-type t]   the live licence keys of the catalogue's builds in the tenant, by name, each
                                                   with the entries it is live for and their builds declaring
                                                   it: what an import into each accepts (spec 0035)
@@ -371,6 +374,10 @@ func admin(args, env []string, stdout, stderr io.Writer) int {
 
 var errUsage = errors.New("usage")
 
+// errNoProgress ends a paged list whose next page would start where the previous one did (spec 0053
+// phase 5c-4, the coordinator's review): the table printed so far stands, and the command exits 1.
+var errNoProgress = errors.New("the list does not advance: a page ended where the previous one did")
+
 type adminCmd struct {
 	in    io.Reader
 	cfg   config.Config
@@ -391,6 +398,16 @@ func splitPath(p string) (string, string, error) {
 		return "", "", fmt.Errorf("%w: %q is not <tenant>/<channel>", errUsage, p)
 	}
 	return t, c, nil
+}
+
+// sourceArg refuses, as a usage error, an argument that is no source's form (spec 0053 phase 5c-4,
+// the coordinator's review: one grammar for every <source> argument and -source flag): a source is
+// tenant:<name>, upstream:<name> or a removed upstream's upstream-id:<id>.
+func sourceArg(s string) error {
+	if !store.SourceForm(s) {
+		return fmt.Errorf("%w: %q is no source: a source is tenant:<name>, upstream:<name> or upstream-id:<id>", errUsage, s)
+	}
+	return nil
 }
 
 // flags parses flags that may come after positional arguments.
@@ -849,6 +866,11 @@ func (a *adminCmd) channelSource(ctx context.Context, pos []string, set, mode st
 		a.logf("channel source %s/%s %s cleared", t, c, pos[1])
 		return nil
 	case set != "" || mode != "":
+		if set != "" {
+			if err := sourceArg(set); err != nil {
+				return err
+			}
+		}
 		if set == "" { // the mode alone: the rule's source stays
 			cur, err := a.svc.Releases.Source(ctx, a.actor, t, c, pos[1])
 			if err != nil {
@@ -1035,6 +1057,9 @@ func (a *adminCmd) release(ctx context.Context, sub string, args []string) error
 			}
 		})
 	case sub == "place" && len(pos) == 1 && *name != "" && *source != "" && *version != "":
+		if err := sourceArg(*source); err != nil {
+			return err
+		}
 		rs, existed, err := a.svc.Releases.Place(ctx, a.actor, t, c, *name, release.PlaceOptions{Source: *source, Version: *version,
 			PackageType: *ptype, Private: *private, NotCurrent: *notCurrent})
 		if err != nil {
@@ -1275,8 +1300,8 @@ func (a *adminCmd) attachment(ctx context.Context, sub string, args []string) er
 	content := fs.Bool("content", false, "")
 	ptype := fs.String("type", "", "") // spec 0034: the name's package type
 	pos, err := flags(fs, args)
-	if err != nil || len(pos) < 2 {
-		return errUsage
+	if err != nil || len(pos) < 2 || !slices.Contains([]string{"add", "list", "show", "readers", "administrators", "remove"}, sub) {
+		return errUsage // an unknown subcommand is said so before its arguments are read
 	}
 	// spec 0053 phase 5c-4: the server's scope, any source by its form (tenant:<name>, upstream:<name>, a
 	// removed upstream's upstream-id:<id>), as /api/v1/catalogue/{source}/extensions/{ext}/attachments
@@ -1844,7 +1869,8 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			return fmt.Errorf("%w: -outcome is one of %s", errUsage, strings.Join(append(upstream.CellOutcomes(), upstream.NotAsked), ", "))
 		}
 		// the first page before the table: an unknown upstream or a refusal fails the command (exit 1);
-		// a later page's failure is printed where it stopped
+		// a later page's failure, or a page that does not advance, ends the table and exits 1 (spec
+		// 0053 phase 5c-4, the coordinator's review)
 		cs, err := a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500)
 		if err != nil {
 			return err
@@ -1853,7 +1879,6 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 			for first := true; ; first = false {
 				if !first {
 					if cs, err = a.svc.Upstreams.Cells(ctx, a.actor, pos[0], *outcome, after, 500); err != nil {
-						fmt.Fprintf(w, "error: %v\n", err)
 						return
 					}
 				}
@@ -1864,16 +1889,24 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 					return
 				}
 				l := cs[len(cs)-1]
-				after = [3]string{l.DuckDBVersion, l.Platform, l.Name}
+				next := [3]string{l.DuckDBVersion, l.Platform, l.Name}
+				if next == after {
+					err = errNoProgress
+					return
+				}
+				after = next
 			}
 		})
+		return err
 	case sub == "channels" && len(pos) == 1: // spec 0053 phase 5c-2 (P35): a live upstream's name or upstream-id:<id>
-		// the first page before the table, as cells: an unknown upstream fails the command (exit 1)
+		// the first page before the table, as cells: an unknown upstream fails the command (exit 1); a
+		// later page's failure, or a page that does not advance, ends the table and exits 1
 		const page = 500
 		chs, err := a.svc.Upstreams.Channels(ctx, a.actor, pos[0], "", page)
 		if err != nil {
 			return err
 		}
+		prev := ""
 		a.table("TENANT\tCHANNEL\tFOLLOW\tRULES\tRELEASES", func(w io.Writer) {
 			for {
 				for _, ch := range chs {
@@ -1882,12 +1915,18 @@ func (a *adminCmd) upstream(ctx context.Context, sub string, args []string) erro
 				if len(chs) < page {
 					return
 				}
-				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], chs[len(chs)-1].ChannelID, page); err != nil {
-					fmt.Fprintf(w, "error: %v\n", err)
+				next := chs[len(chs)-1].ChannelID
+				if next == prev {
+					err = errNoProgress
+					return
+				}
+				prev = next
+				if chs, err = a.svc.Upstreams.Channels(ctx, a.actor, pos[0], next, page); err != nil {
 					return
 				}
 			}
 		})
+		return err
 	default:
 		return errUsage
 	}
@@ -2581,6 +2620,18 @@ func (a *adminCmd) catalogue(ctx context.Context, sub string, args []string) err
 	if sub == "sources" && len(set) > 0 { // every source, whatever its type
 		return errUsage
 	}
+	// spec 0053 phase 5c-4: a source in a malformed form is a usage error, an argument or -source
+	at := map[string]int{"meta": 0, "take-back": 0, "lift": 0, "show": 1}
+	if i, ok := at[sub]; ok && len(pos) > i {
+		if err := sourceArg(pos[i]); err != nil {
+			return err
+		}
+	}
+	if *source != "" {
+		if err := sourceArg(*source); err != nil {
+			return err
+		}
+	}
 	switch {
 	case sub == "sources" && len(pos) == 1: // spec 0053 phase 5b-5 (P24)
 		srcs, err := a.svc.Releases.CatalogueSources(ctx, a.actor, pos[0])
@@ -2880,6 +2931,11 @@ func (a *adminCmd) channelFollow(ctx context.Context, sub string, pos []string, 
 	t, c, err := splitPath(pos[0])
 	if err != nil {
 		return err
+	}
+	if len(pos) == 2 {
+		if err := sourceArg(pos[1]); err != nil {
+			return err
+		}
 	}
 	var vs []release.FollowView
 	switch {

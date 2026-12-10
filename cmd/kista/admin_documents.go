@@ -10,15 +10,6 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
-// sourceArg refuses, as a usage error, an argument that is no source's form (spec 0053 phase 5c-4):
-// a source is tenant:<name>, upstream:<name> or a removed upstream's upstream-id:<id>.
-func sourceArg(s string) error {
-	if !store.SourceForm(s) {
-		return fmt.Errorf("%w: %q is no source: a source is tenant:<name>, upstream:<name> or upstream-id:<id>", errUsage, s)
-	}
-	return nil
-}
-
 // documents manages a tenant's visibility rows (spec 0053 phase 5b-2; its CLI phase 5c-4): the entries,
 // of any source, whose documents the tenant sees beyond its own source's, as GET, PUT and DELETE
 // /api/v1/tenants/{t}/documents… do; documents.set and documents.clear are told in the tenant, at the
@@ -30,16 +21,19 @@ func (a *adminCmd) documents(ctx context.Context, sub string, args []string) err
 	if err != nil {
 		return err
 	}
+	typed := false
+	fs.Visit(func(f *flag.Flag) { typed = typed || f.Name == "type" })
 	att := a.svc.Attachments
 	switch {
-	case sub == "list" && len(pos) == 1 && *ptype == "": // every type's rows
+	case sub == "list" && len(pos) == 1 && !typed: // every type's rows; -type, even empty, is a usage error
 		// the first page before the table: an unknown tenant fails the command (exit 1); a later
-		// page's failure is printed where it stopped
+		// page's failure ends the table and exits 1, as a position that does not advance does
 		const page = 500
 		rows, err := att.TenantDocuments(ctx, a.actor, pos[0], store.TenantDocumentsAfter{}, page)
 		if err != nil {
 			return err
 		}
+		var prev store.TenantDocumentsAfter
 		a.table("SOURCE\tNAME\tTYPE\tSET BY\tSET AT", func(w io.Writer) {
 			for {
 				for _, r := range rows {
@@ -51,12 +45,17 @@ func (a *adminCmd) documents(ctx context.Context, sub string, args []string) err
 				// the keyset is the stored row's (type, source, name)
 				l := rows[len(rows)-1]
 				after := store.TenantDocumentsAfter{PackageType: l.PackageType, Source: l.Source, Name: l.Name}
+				if after == prev {
+					err = errNoProgress
+					return
+				}
+				prev = after
 				if rows, err = att.TenantDocuments(ctx, a.actor, pos[0], after, page); err != nil {
-					fmt.Fprintf(w, "error: %v\n", err)
 					return
 				}
 			}
 		})
+		return err
 	case (sub == "set" || sub == "clear") && len(pos) == 3:
 		if err := sourceArg(pos[1]); err != nil {
 			return err

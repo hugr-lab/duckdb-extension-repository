@@ -31,6 +31,11 @@ func (a *adminCmd) license(ctx context.Context, sub string, args []string) error
 	if err != nil {
 		return err
 	}
+	if *source != "" { // spec 0053 phase 5c-4: a malformed source is a usage error
+		if err := sourceArg(*source); err != nil {
+			return err
+		}
+	}
 	ls := a.svc.Licenses
 	show := func(v licenses.View) {
 		fmt.Fprintf(a.out, "name: %s\nentry: %s\nlevel: %s\nid: %s\nissuer: %s\nholder: %s %s\nplan: %s\nstatus: %s\n", v.Name, v.Entry, v.Level,

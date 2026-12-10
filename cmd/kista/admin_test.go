@@ -347,7 +347,7 @@ func TestAdminCLI(t *testing.T) {
 	// -early goes with a source's hold (spec 0053 phase 4d)
 	run(2, "release", "place", "acme/prod", "-name", "tresor", "-source", "tenant:acme", "-version", "1.0", "-early")
 
-	run(1, "channel", "follow", "acme/prod", "tenant") // malformed: tenant:<the tenant's name>
+	run(2, "channel", "follow", "acme/prod", "tenant") // malformed (spec 0053 phase 5c-4: a usage error)
 	if got := run(0, "channel", "follow", "acme/prod"); !strings.Contains(got, "SOURCE") {
 		t.Fatalf("channel follow: %q", got)
 	}
@@ -385,7 +385,7 @@ func TestAdminCLI(t *testing.T) {
 	aid := addAtt(0, sbom, "sbom")
 	// spec 0053 phase 5b-2: the CLI acts as the OS, so its documents are the server's; phase 5c-4: on
 	// the server's scope, the source named by its form (the tenant's own source's build here;
-	// TestAdminServerDocuments has the others)
+	// TestAdminAttachmentSources has the others)
 	if got := run(0, "attachment", "list", "tenant:acme", "tresor"); !strings.Contains(got, aid) || !strings.Contains(got, `"components":1`) ||
 		!strings.Contains(got, "administrators") || !strings.Contains(got, "tenant:acme") || !strings.Contains(got, "server") {
 		t.Fatalf("attachment list: %q", got)
@@ -738,7 +738,7 @@ func TestAdminCLI(t *testing.T) {
 	run(2, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE", "-private")
 	run(2, "catalogue", "take-back", "acme", "tenant:acme", "geo", "1.0", "-reason", "CVE") // no tenant: a source
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "9.9", "-reason", "CVE")         // not arrived: its row all the same
-	run(1, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed: tenant:<name>, upstream:<name> or upstream-id:<id>
+	run(2, "catalogue", "take-back", "tenant", "geo", "1.0", "-reason", "CVE")              // malformed (spec 0053 phase 5c-4: a usage error)
 	run(1, "catalogue", "take-back", "upstream:core", "geo", "1.0", "-reason", "CVE")       // no upstream of the name on the server
 	run(1, "catalogue", "take-back", "tenant:nope", "geo", "1.0", "-reason", "CVE")
 	run(0, "catalogue", "take-back", "tenant:acme", "geo", "1.0", "-reason", "CVE-2026-0001")
