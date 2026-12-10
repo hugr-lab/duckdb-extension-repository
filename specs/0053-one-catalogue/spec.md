@@ -3214,125 +3214,168 @@ to four times the first estimates *(coordinator, review)*.
    - **Enterest**: a removed upstream is `upstream-id:<id>` and a deleted organisation's source
      `tenant:<name>` in every answer and event; `?outcome=blocked` is `400`; the removed-command hints
      go (its e2e still runs `release add`, `publisher …` and `tenant distributor-hold`:
-     `upgrading.md` maps each).
-   - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*; about
-     240 lines of Go written and 440 removed, 390 and 190 in tests, 210 and 110 in the console, 140
-     and 70 in the docs: under the plan's estimate, the hints' removal the largest part):
+     `upgrading.md` maps each). *(coordinator, review)*: `release.place`'s `source` is the resolved
+     label, never the typed form (`internal/worker/watch.go:723` compares it), as are `follow.*`'s and
+     `source.set`'s; the `install` event's label is moot for its watch (it keys nothing on it); a
+     `publisher:` principal is an unknown kind (`400`).
+   - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*, the
+     three reviews' decisions *(coordinator, review)*; about 350 lines of Go written and 520 removed,
+     650 and 260 in tests, 280 and 110 in the console, 160 and 70 in the docs, the reviews' included:
+     under the plan's estimate, the hints' removal the largest part):
      - **One label (P30)**: `store.SourceName{Label, Removed}`; `SourceLabelsOf` reads every row of
        the sources an answer names, removed ones too (`sources.name` keeps a removed upstream's name
        and a tenant's), a removed upstream labelled `upstream-id:<id>`, every other `kind:<name>`, so
-       a deleted tenant is `tenant:<name>`. `store.Label` falls back, for a source with no row (none
-       is stored without one), to an upstream's id form and to the stored form for anything else
-       *(drafting)*. `SourceLabel` is `SourceLabelsOf` of one source, in a transaction or not;
-       `ServerLabel` goes. The liveness sites read `Removed`: the snapshot's `Gone`
+       a deleted tenant is `tenant:<name>`; `CatalogueSource.Label()` names a listed source the same
+       way (`sourceName`). `store.Label` has one branch: a source with no row (none is stored without
+       one) has no label, and an event then omits `source`, the one fallback wherever a label read
+       can fail; `store.Removed` counts a source the labels do not name as removed (defensive)
+       *(coordinator, review)*. `SourceLabel` is `SourceLabelsOf` of one source, in a transaction or
+       not; `ServerLabel` goes. The liveness sites read `store.Removed`: the snapshot's `Gone`
        (`internal/release/resolve.go`), `store.Served`, a follow's look of a removed source and its
        rule of a removed source (`internal/release/follows.go`), the sources view's waits
-       (`internal/release/sources.go`). The take-backs list labels its rows with one
-       `SourceLabelsOf` read (the per-row reads and their cache go); the licences' `deletedTenants`
-       goes, `labels.of` is `store.Label` and `labels.upstream` reads `Removed`; the attachment
-       service's `labeler` goes (`Labels(ctx, docs)` answers `SourceLabelsOf`), and a visibility
-       row's `label` and `named` are one. *As built*: the new type makes the compiler find each use
-       of the value, not a membership test (`_, live := labels[src]` compiles with any map), so the
-       five such tests were found by reading every caller of `SourceLabelsOf`; each is
-       mutation-tested (below).
-     - **Events** name the source resolved, when written: the install event (`SourceLabel` on the
-       serve path, a read per first install of a principal, release, client and day on a replica; a
-       failed read is logged and the event written without `source` *(drafting)*), a placement by
-       hand's `release.place` (the resolved source labelled before the insert; the pass's were
-       labelled already) and `decision.set` with the decision's answer (labelled in its
-       transaction). Kept as they are *(drafting)*: an upstream's removal's `follow.clear` names it
-       `upstream:<name>`, the name its follows were made by, written in the removal's transaction;
-       a refusal's event (`catalogue.meta` refused, `license.refused`) names the source as the
-       request did, resolved or not.
-     - **A deleted tenant's builds**: `store.ResolveListedSource` resolves a deleted tenant's name
-       while a build of it, not purged, is in the catalogue (the sources list's condition). The
-       release service's `readSource` resolves a server administrator's (the server token, the OS)
-       with `ResolveAnySource` and a tenant principal's with `ResolveListedSource`, in the
-       catalogue's `?source=`, `CatalogueVersions` and `metaTarget` (metadata and icon); the
-       attachment service's `?source=` on a tenant's routes likewise. *As built*: on the release
-       service's three reads the two resolutions answer alike, since each needs a build of the
-       entry, which lists the tenant; only the documents' `?source=` tells them apart (a server's
-       document outlives its build). The catalogue's match of a label no form resolves goes: a
-       `?source=` that names no source matches nothing, and when none of them names one the answer
-       is empty. The follow, rule, placement and decision routes keep `ResolveSource` ("is no
-       source").
+       (`internal/release/sources.go`), the licences' `labels.upstream`. The take-backs list labels
+       its rows with one `SourceLabelsOf` read, and a take-back's and a lift's events use the scope's
+       label *(coordinator, review)*; the licences' `deletedTenants` goes and `labels.of` is
+       `store.Label`; the attachment service's `labeler` goes (`Labels(ctx, docs)` answers
+       `SourceLabelsOf`), and a visibility row's `label` and `named` are one. *As built*: the new
+       type makes the compiler find each use of the value, not a membership test (`_, live :=
+       labels[src]` compiles with any map), so the five such tests were found by reading every caller
+       of `SourceLabelsOf`; each is mutation-tested (below).
+     - **Events** name the source resolved, labelled when written, never the stored or the typed
+       form: a placement by hand's `release.place` (the resolved source labelled before the insert;
+       the pass's were labelled already); `decision.set` with the decision's answer, `follow.set` (a
+       signed channel's and a passthrough channel's), `follow.clear` and `source.set`, each labelled
+       in its transaction (`tx.SourceLabel`) *(coordinator, review: the reviews' first blocker)*; the
+       collector's `attachment.remove`, every source's (it named an upstream by its stored form)
+       *(coordinator, review)*; an upstream's removal writes each follower's `follow.clear` with
+       `upstream-id:<id>`, the form that reaches it from then on, and `upstream.remove` carries its
+       `id` *(coordinator, review)*. The install event takes its label from the channel's snapshot,
+       no read on the serve path: `release.Snapshot.Labels` keeps the labels of the selected and the
+       replaced sources it reads (every served release's source among them), the resolution carries
+       the candidate's, and an install whose source the snapshot has no label of omits `source`
+       *(coordinator, review)*. Kept *(drafting)*: a refusal's event (`catalogue.meta` refused,
+       `license.refused`) names the source as the request did, resolved or not.
+     - **The daily statistics** *(coordinator, review: the reviews' second blocker)*: the install
+       event's label split installers from downloads (a download counts under the release's stored
+       source) and a label over 64 characters (a 63-character upstream name) failed the whole day on
+       PostgreSQL. The pass keys a day's installers by the release's stored source, read by the
+       release's id (`ReleaseSources`), as its downloads are; only for a release gone is the event's
+       label resolved back (`ResolveAnySource`), `""` when the event names none or it resolves to
+       none.
+     - **A deleted tenant's builds** *(coordinator, review: one resolution on a tenant's routes)*:
+       `store.ResolveListedSource` resolves a deleted tenant's name while a build of it, not purged,
+       is in the catalogue (the sources list's condition). On a tenant's routes every caller, a
+       server administrator's token too, resolves the catalogue's reads with it: the catalogue's
+       `?source=`, `CatalogueVersions`, `metaTarget` (metadata and icon) and the documents'
+       `?source=`; only the server's routes use `ResolveAnySource`. The plan's `readSource` (a server
+       administrator by `ResolveAnySource` there) went: on those reads the two answered alike. A
+       `?source=` that names no source the caller reads matches nothing: the catalogue's answer, and
+       now the documents' list, is empty, never a `400` *(coordinator, review: no oracle for the
+       lower roles)*. The follow, rule, placement and decision routes keep `ResolveSource` ("is no
+       source"), and the licence routes their renewal rule (5b-5's `hasToDo`, by `ResolveAnySource`:
+       a tenant holding a licence of a deleted tenant's entry with no build left still names it).
+       `Follow()` resolves the source and matches it, so `GET` and `PUT …/follows/upstream-id:<id>`
+       of a live upstream answer `200` with its label; the entry's answer (`GET
+       …/catalogue/{source}/extensions/{ext}`) names its `source` by its label, whichever form the
+       path named *(coordinator, review)*.
      - **What kista says (P31)**: `serverForms`, `tenantForm`, `removedCommand`, `positionals`
        and the value-flag lists go with their call in `dispatch` (each removed form is a usage
        error: `flags` refuses an unknown flag, `dispatch` an unknown command or a positional more);
-       `config.Publish.Providers` goes (`publish.providers` an unknown key); `ParsePrincipalKey`'s
-       `publisher` case goes, an unknown kind answered "a principal is subject:, role:, group: or
-       client:<issuer>|<value>, or issuer:<name>" *(drafting)*; `takeBackSinceParam`'s
-       `purge_held` case goes; `?origin=` answers "written_by (source or server) names a document's
-       writer"; the documents' `?source=` naming no source answers "source is tenant:<name>,
-       upstream:<name> or upstream-id:<id>" (it said "of this tenant") *(drafting)*.
+       `config.Publish.Providers` goes (`publish.providers` an unknown key), and so does
+       `config.Licenses.Keys` with its start warning (`licenses.keys` an unknown key)
+       *(coordinator, review: kista is unreleased)*; `ParsePrincipalKey`'s `publisher` case goes, an
+       unknown kind answered "a principal is <kind>:<issuer>|<value> (subject, role, group or
+       client), or issuer:<name>" *(coordinator, review)*; `takeBackSinceParam`'s `purge_held` case
+       goes; `?origin=` answers "written_by (source or server) names a document's writer".
      - **`blocked`**: `store.CellBlocked`, the outcomes' list and the run's `refusal` entry go;
        `?outcome=blocked` is `400` naming the outcomes; the console's filter drops it.
-     - **Console**: `lib/sources.ts`' `isRemoved` (the form `upstream-id:`, or the sources list's
-       `removed` for a deleted tenant's `tenant:<name>`) and `sourceName` ("`<name>` (removed)" from
-       the list, the label where the list names none); the home keeps the list it reads
-       (`HomeReads.sources`). `Catalogue.tsx`'s `removedSource` goes: every entry has its page and
-       icon, the source shown by `sourceName` in the matrix, the source filter, the entry page and
-       the rules' choices; no rule and no **Place…** on a removed source; `anotherTenant` is "not the
-       tenant's own" (a removed source's too). `Promote.tsx`, `Pipeline.tsx`, `lib/queue.ts`,
+     - **Console**: `lib/sources.ts`' `isRemoved` (true for the form `upstream-id:` and for a source
+       the sources list says removed, a deleted tenant's `tenant:<name>` among them; undefined while
+       the list is unknown, being read or failed; false for a caller who reads no list) and
+       `sourceName` ("`<name>` (removed)" from the list, the label where the list names none); the
+       home keeps the list it reads (`HomeReads.sources`). `Catalogue.tsx`'s `removedSource` goes:
+       every entry has its page and icon, the source shown by `sourceName` in the matrix, the source
+       filter, the entry page and the rules' choices; no rule and no **Place…** on a removed source;
+       `anotherTenant` is "not the tenant's own" (a removed source's too). While the sources list is
+       unknown the entry page offers no **Place…**, no licence panel and no purge of a removed
+       source's build, as 5b-5's `Owns` gates Edit and the tenant's purge *(coordinator, review)*.
+       **Purge…** is offered on the tenant's own source's builds (its administrators, on the tenant's
+       route) and, to a server administrator in the server's view of a tenant, on a removed source's
+       (a deleted tenant's, a removed upstream's), through `DELETE /api/v1/catalogue/builds/{id}`;
+       its dialog names the CLI for a build another tenant's release holds (`kista admin catalogue
+       take-back …`, then `catalogue purge <id> -drop-releases`) *(coordinator, review)*: the
+       console's own Take-backs page comes in 5c-8. `Promote.tsx`, `Pipeline.tsx`, `lib/queue.ts`,
        `Sources.tsx` (`sourceChoices`, `changeTo`, the known sources, the sources shown),
        `homeSources` (a removed source a rule names is not read), `Licenses.tsx` (`removedEntry` by
-       the form, the Entry fact by `sourceName`) and `SourceLicence` (no keys' read of a removed
-       source) read them. A server administrator, in the server's view of a tenant, is offered
-       **Purge…** on any source's build, a deleted tenant's too, through `DELETE
-       /api/v1/catalogue/builds/{id}` (the server scope's client) *(drafting: the blocker's "purged
-       from there")*.
+       the form, the Entry fact by `sourceName`) and `SourceLicence` read them.
      - **Docs**: `api.md`'s "A source's forms" (one table: the four sources, their forms, who reaches
-       each), the catalogue's, take-backs', documents' and cells' rows and the publisher keys'
-       `?purge_held`; `catalogue.md` (a deleted tenant's entries, the sources list's labels);
+       each; an event's `source` written when the event is, omitted without a label), the
+       catalogue's, entry's (its members), take-backs', documents' and cells' rows and the publisher
+       keys' parameter; `catalogue.md` (a deleted tenant's entries, the sources list's labels);
        `upstreams.md` (a removed upstream's form everywhere; take-back rows; the outcomes without
-       `blocked`); `licensing.md`; `attachments.md`; `observability.md` (an event's `source`, written
-       when the event is; `install`, `source.set`'s `before`, statistics); `publishing.md` (a build
-       without a key's fingerprint, P32; `publish.providers` an unknown key); `security.md`,
-       `administration/tenants-and-channels.md` (a deleted tenant's builds read and purged by a
-       server administrator); `administration/commands.md` (no removed commands); `console.md` (a
-       removed source's entry page, the server's **Purge…**); `administration/upgrading.md` (the
-       section of 5c-1, and the earlier sections' "naming their replacement" made usage errors).
+       `blocked`); `licensing.md` (`licenses.keys` gone); `attachments.md`; `observability.md` (an
+       event's `source`, written when the event is; `install` from the snapshot, `upstream-id:<id>`
+       while a removed source's releases are served; `source.set`'s `before`, statistics);
+       `publishing.md` (a build without a key's fingerprint, P32); `configuration.md`
+       (`publish.providers` and `licenses.keys` rows gone); `security.md`,
+       `administration/tenants-and-channels.md` (a deleted tenant's builds read and purged);
+       `administration/commands.md` (no removed commands); `console.md` (a removed source's entry
+       page, the gated actions, the server's **Purge…**); `administration/upgrading.md` (the section
+       of 5c-1; the earlier sections' hints made usage errors). The pages carry no phase tags for
+       5c-1 *(coordinator, review)*. Specs 0010, 0011, 0019, 0023, 0031, 0033 and 0036 have their
+       "Changed by 0053 (phase 5c-1)" lines.
      - **Tests**: the store's `TestSourceLabels` (every engine: each form, a removed upstream whose
        name a live one took, a deleted tenant, `Removed`, in a transaction and not, each label
-       resolving back, `ResolveListedSource` before and after the purge, `ResolveSource` never),
-       `TestChannelSources` and `TestServerSource` (`ServerLabel` gone); the API's
-       `TestDeletedTenantBuilds` (a server administrator and a tenant administrator read a deleted
-       tenant's entry, metadata, documents and catalogue by `tenant:<name>` while listed; the
-       follow, rule and placement "is no source"; the server's purge; then the tenant's reads `404`
-       and `400`, the server's documents read), `TestEventSourcesLabelled` (a placement and a
-       decision by `upstream-id:<id>` of a live upstream told `upstream:<name>`),
-       `TestCatalogueSources` (a removed upstream's entry by `upstream-id:<id>`, listed and read; a
-       deleted tenant's metadata read by a tenant administrator while listed),
-       `TestCellsOutcomeFilter` (`blocked` `400`), `TestKeyRemovalTakesBack` (`purge_held` the
-       generic refusal); the serve's `TestDownloadsAndInstalls` (the install's `source`
-       `tenant:acme`); the upstream's `TestReplacedSourceServedOnce` (`serving` `upstream-id:<id>`),
-       `TestRemovedSourcePlacesNothing` (a removed source's rule waits for nothing, and counts as
-       none for a miss: the pull-through the channel follows is offered) and
-       `TestRemovedFollowTakesNothing` (a follow whose source was removed under it takes no name);
-       the attachment service's labels; the CLI's `TestRemovedCommandsUsage` (25 removed forms, each
-       exit `2` naming no history) in place of `TestRemovedCommandValues` and
-       `TestTenantFormRemoved`; `TestPublishConfig` (`publish.providers` an unknown key),
-       `TestPublisherPrincipalRefused` (the kinds named); the console's `lib.test.ts` (`isRemoved`,
-       `sourceName`), `home.test.tsx` (a removed upstream's and a deleted tenant's entries named
-       "… (removed)", with pages, no rule), `takeback.test.tsx` (the server's purge route, no
-       **Place…** on a removed source) and the 14 assertions of `upstream:(removed)` moved to the
-       forms.
-     - **Mutation-checked** (SQLite; the store, release, upstream, API, licences, attachment and
-       serve suites): each liveness site put back to the membership test it replaced fails an
-       assertion: the snapshot's `Gone` (`TestRemovedSourcePlacesNothing`'s miss), `store.Served`
-       (five tests), a follow's rule of a removed source (six), a follow's look of a removed source
-       (`TestRemovedFollowTakesNothing`), the sources view's waits (`TestRemovedSourcePlacesNothing`),
-       the take-backs' labels (the stored form: `TestTakeBackAccess`, `TestTakeBackRoutes`), the
-       licences' `upstream` and `of` (`TestLicenseSources`, `TestLicenseDeletedTenantEntry`); so do
-       `SourceLabelsOf` without removed rows or without the id form (many), `ResolveListedSource`
-       counting tombstones (`TestSourceLabels`, `TestDeletedTenantBuilds`), the documents'
-       `?source=` resolved the other way for either caller and the catalogue's empty answer
-       (`TestDeletedTenantBuilds`), and each event labelled from the stored or typed form (the
-       install, `release.place`, `decision.set` and the decision's answer). Two mutants survive, as
-       expected: `readSource` resolving a server administrator with `ResolveListedSource`, or a
-       tenant principal with `ResolveAnySource`, answers alike on the release service's three reads,
-       each needing a build of the entry, which lists the tenant (above); only the text of a `404`'s
-       error differs, which the API does not answer.
+       resolving back, a source without a row unlabelled and removed, `ResolveListedSource` before
+       and after the purge, `ResolveSource` never), `TestChannelSources`, `TestServerSource` and the
+       collector's `attachment.remove` by its label; the stats' `TestDailySources` (every engine: an
+       upstream's labelled install with a 63-character name and its download one source, grouped
+       one row; a release gone by the event's label resolved, `""` unresolved or unnamed); the API's
+       `TestDeletedTenantBuilds` (every caller of a tenant's route reads a deleted tenant's entry,
+       its exact label, metadata, documents and their bodies and the catalogue by `tenant:<name>`
+       while listed; the follow, rule, placement and decision "is no source"; the server's purge;
+       then nothing on a tenant's routes, the documents an empty list, the server's routes reading
+       them), `TestDeletedTenantAsUnknownName` (the reviews' probe: a deleted tenant with no build,
+       or with its builds purged, answers 18 tenant routes byte for byte as an unknown name, to four
+       principals), `TestEventSourcesLabelled` (a placement, a decision, a follow set, read and
+       cleared, a rule and the entry by `upstream-id:<id>` of a live upstream told and answered
+       `upstream:<name>`), `TestCatalogueSources`, `TestCellsOutcomeFilter` (`blocked` `400`),
+       `TestKeyRemovalTakesBack` (`purge_held` the generic refusal), `TestReportRoutes` (a `?source=`
+       naming none an empty list); the serve's `TestDownloadsAndInstalls`
+       (the install's `source` `tenant:acme`, from the snapshot); the upstream's
+       `TestReplacedSourceServedOnce`, `TestRemovedSourcePlacesNothing`,
+       `TestRemovedFollowTakesNothing` and `TestPassthroughFollow` (the removal's `follow.clear` by
+       `upstream-id:<id>`, `upstream.remove`'s `id`); the CLI's `TestRemovedCommandsUsage` (31 old
+       forms, the destructive ones among them, each exit `2` naming no history) in place of
+       `TestRemovedCommandValues` and `TestTenantFormRemoved`; `TestPublishConfig`, `TestLicenses`
+       (`licenses.keys` an unknown key), `TestPublisherPrincipalRefused`; the console's
+       `lib.test.ts` (`isRemoved` known, unknown and unread; `sourceName`), `home.test.tsx` (a
+       removed upstream's and a deleted tenant's entries named "… (removed)", with pages, no rule;
+       no **Place…** and no licence panel while the sources list failed; a tenant administrator's
+       purge on the tenant's route), `takeback.test.tsx` (the server's purge of a removed source's
+       build on the server's route, the CLI named, none on a live source of another, no **Place…**
+       on a removed source) and the 14 assertions of `upstream:(removed)` moved to the forms.
+     - **Mutation-checked** (SQLite; the store, stats, release, upstream, API, licences, attachment
+       and serve suites): each liveness site put back to the membership test it replaced, or its
+       `store.Removed` dropped, fails an assertion: the snapshot's `Gone`
+       (`TestRemovedSourcePlacesNothing`'s miss), `store.Served` (five tests), a follow's rule of a
+       removed source (six), a follow's look of a removed source (`TestRemovedFollowTakesNothing`),
+       the sources view's waits (`TestRemovedSourcePlacesNothing`), the licences' `upstream` and `of`
+       (`TestLicenseSources`, `TestLicenseDeletedTenantEntry`), and `store.Removed` counting a source
+       without a row as live (`TestSourceLabels`); so do `SourceLabelsOf` without removed rows or
+       without the id form (many), `ResolveListedSource` counting tombstones (`TestSourceLabels`,
+       `TestDeletedTenantBuilds`), the take-backs' labels and their events' (`TestTakeBackAccess`,
+       `TestTakeBackRoutes`, `TestTakeBack`), each event labelled from the stored or typed form (the
+       install without the snapshot's labels, `release.place`, `decision.set` and its answer,
+       `follow.set` signed and passthrough, `follow.clear`, `source.set`, the collector's
+       `attachment.remove`, the removal's `follow.clear` and `upstream.remove`'s `id`), the daily
+       pass keyed by the event's label or not resolving a gone release's (`TestDailySources`),
+       `Follow()` matching the typed form, the entry's answer echoing it, and the documents' `?source=`
+       answering `400` again. Equivalent, as expected *(coordinator, review)*: resolving the
+       catalogue's reads or the documents' `?source=` on a tenant's routes with `ResolveAnySource` in
+       place of `ResolveListedSource` (four mutants) answers alike, since a deleted tenant nothing
+       lists has no build there to read and the documents a tenant sees need one;
+       `TestDeletedTenantAsUnknownName` holds both, byte for byte.
 2. **5c-2, the server's reads: downloads by source, an upstream's followers** (about 1,900 written,
    250 removed).
    - **Routes added**:
@@ -3946,23 +3989,23 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0006 | `publish` and `feed` go; a publisher key holds no grant |
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
 | 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6) |
-| 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1) |
-| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5) |
+| 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1); the daily pass keys installers by the release's stored source, and every event of a source names it as resolved, `follow.*` and `source.set` included, an upstream's removal with `upstream-id:<id>` (phase 5c-1) |
+| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6) |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant, and an export carries an upstream source's server rows, a channel's the licences its tenant serves (phase 5b-6) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
-| 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6) |
+| 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6); a deleted tenant's entries read on a tenant's routes while listed, its builds purged and its documents read by a server administrator (phase 5c-1) |
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3); a server row verifies against its upstream's keys server-wide, and an export carries an upstream source's server rows only, never a tenant's import (phase 5b-6) |
 | 0022 | The kit publishes into the catalogue |
-| 0023 | One publisher per tenant: the tenant |
+| 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1) |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
 | 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a); the gate per host and asking tenant (phase 5b-6) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5); any upstream's (phase 5b-6) |
-| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6) |
+| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6); statistics by `source` name a removed source by its form, installers keyed as downloads are (phase 5c-1) |
 | 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4); `upstreams` counts the server's upstreams, `tenant_cells` goes (phase 5b-6) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |
@@ -3996,3 +4039,6 @@ None.
 
 - Federation at the source in place of a client key.
 - Popularity in the catalogue.
+- A partial index `builds (source) WHERE purged_at IS NULL` for `ResolveListedSource` and
+  `CatalogueSources` (5c-1's reads by a source's unpurged builds; 5c has no migration)
+  *(coordinator, review of 5c-1)*.

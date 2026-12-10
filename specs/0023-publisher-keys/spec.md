@@ -8,6 +8,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 4d): the removal: a publisher's signed request is no longer kept on its releases (migration 0066 drops `releases.publisher_statement` and `publisher_signature`, and the release's answer its members): the build records the key.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-08, phase 5a-3): the publishers become the tenant's keys: a key is the tenant's, not a publisher's (`publisher_keys` without `publisher_id`; `…/tenants/{t}/publisher-keys`, `kista admin tenant publisher-key add|list|remove`): a request it signs acts as `publisher:<tenant>`, holds no grant, and reaches only a publication into the catalogue (any name of the tenant), the tenant's own entries' metadata and icon, an attachment and `whoami` (`{"tenant", "source", "key"}`); release reads and the place route take no signed request (`401`), nor does anything on a channel. Every build of the tenant's own source takes the tenant's auth lock (`buildLocks`), which removing a key takes too, and `PublicationLive` checks the signing key by its id in a publication's, a metadata write's and an attachment's transaction: a key removed in flight fails them (`401`). Each key has its own upload slots and metadata write rate; at most `limits.ceilings.publisher_keys` unexpired keys a tenant (100 by default). An event of what a key did names it (`key`, its id; `fingerprint`); the keys' events (`publisher.key.add|remove`) are the tenant's.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-1): a key does not take back (it only publishes); removing a key with `take_back_since` takes back every version it published since that time, in the removal's transaction, with the reason "its publisher key was removed" (a future time is `400`; only a server administrator lifts the take-back) *(coordinator, review of 5b-1)* (`purge_held` goes, `400`; `-purge-held` exits `2`). With `publishers.tenant_keys` off only a server administrator adds or removes a tenant's keys.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, phase 5c-1): `publish.providers` is an unknown key, refused as any is (no longer naming this spec); a `publisher:` principal an unknown kind.
 - **Date**: 2026-10-19
 - **Author**: vgsml, Claude
 
@@ -225,7 +226,8 @@ without its signature) is beside it. Spec 0008's provenance before this spec kee
   - the routes `…/publishers/{name}/github`;
   - `kista admin publisher github`;
   - the provider verifier and `publish.providers`. A configuration that still sets
-    `publish.providers` is refused at startup, naming this spec.
+    `publish.providers` is refused at startup, naming this spec (changed by 0053, phase 5c-1: an
+    unknown key, refused as any is).
 - **Kept from it**: an issuer record, tenant or server, at a CI token issuer's URL is still refused,
   and an existing one stays disabled. Any workflow there can request a token for any audience, so
   trusting that issuer for install or administration would let any repository in. With
