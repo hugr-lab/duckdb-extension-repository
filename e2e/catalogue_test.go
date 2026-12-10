@@ -51,7 +51,7 @@ func TestCatalogueSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// the upstream: prod its home channel, whose first release writes prod's rule
+	// the upstream, the server's (spec 0053 phase 5b-6): prod follows it
 	_, port, _ := net.SplitHostPort(src.addr)
 	eg, err := egress.New(egress.Config{AllowLoopbackHTTP: true, OwnHost: "127.0.0.1"})
 	if err != nil {
@@ -59,16 +59,13 @@ func TestCatalogueSources(t *testing.T) {
 	}
 	up := &upstream.Service{Store: k.st, Releases: k.rel, Blob: k.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "org", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
-		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
-		Entries: []store.UpstreamEntry{{Name: geo}}}); err != nil {
+	if _, err := addUpstream(ctx, k, up, upstream.Spec{Name: "org", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
+		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
+		Entries: []store.UpstreamEntry{{Name: geo}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := up.Sync(ctx, serveAdmin, "acme", "org", false); err != nil {
-		t.Fatal(err)
-	}
-	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-	if cells, err := up.Cells(ctx, serveAdmin, "acme", "org", "", [3]string{}, 10); err != nil || len(cells) != 1 ||
+	syncUpstream(ctx, t, k, up, "org")
+	if cells, err := up.Cells(ctx, serveAdmin, "org", "", [3]string{}, 10); err != nil || len(cells) != 1 ||
 		cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}

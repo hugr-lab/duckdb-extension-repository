@@ -33,7 +33,8 @@ import (
 // relays the licence; the pinned DuckDB installs it from the second kista and is licensed there.
 // Spec 0035: a second upstream of the same remote mirrors it into another channel and relays the
 // licence into its own entry; DuckDB is licensed from both channels. Spec 0053 phase 5b-3: the
-// relayed licences are server rows, which the upstreams' tenant serves.
+// relayed licences are server rows, which every tenant whose channels take the upstreams serves
+// (phase 5b-6: the upstreams are the server's).
 func TestSDKLicenseRelay(t *testing.T) {
 	b := needBuild(t)
 	if ext, ok := b.extensions["kista_demo"]; !ok || ext == "" {
@@ -79,24 +80,21 @@ func TestSDKLicenseRelay(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte(idp.token(t, "mirror", "api://kista-acme")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	creds, err := credential.New([]config.Credential{{Name: "src", Tenants: []string{"acme"}, Prefixes: []string{"https://localhost:" + port + "/acme/"},
+	creds, err := credential.New([]config.Credential{{Name: "src", Prefixes: []string{"https://localhost:" + port + "/acme/"},
 		Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	u, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-		FollowIn: "prod", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
-		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}})
+	u, err := addUpstream(ctx, dst, up, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
+		Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}}, "prod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := up.Sync(ctx, serveAdmin, "acme", "src", false); err != nil {
-		t.Fatal(err)
-	}
-	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-	if cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10); err != nil || len(cells) != 1 ||
+	syncUpstream(ctx, t, dst, up, "src")
+	if cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10); err != nil || len(cells) != 1 ||
 		cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the mirror run: %+v %v", cells, err)
 	}
@@ -128,16 +126,13 @@ func TestSDKLicenseRelay(t *testing.T) {
 	if _, err := adm.AddGrant(ctx, serveAdmin, "acme", "subject:corp|alice", []string{"install"}, tenants.GrantOn{Channel: "nightly"}); err != nil {
 		t.Fatal(err)
 	}
-	u2, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src-nightly", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
-		FollowIn: "nightly", Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
-		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}})
+	u2, err := addUpstream(ctx, dst, up, upstream.Spec{Name: "src-nightly", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + port + "/acme/prod",
+		Credential: "src", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		Entries: []store.UpstreamEntry{{Name: "kista_demo"}}}, "nightly")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := up.Sync(ctx, serveAdmin, "acme", "src-nightly", false); err != nil {
-		t.Fatal(err)
-	}
-	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
+	syncUpstream(ctx, t, dst, up, "src-nightly")
 	if res, err := dst.licenses.RunUpstream(ctx, u2.ID); err != nil || res.Counts["stored"] != 1 {
 		t.Fatalf("the second upstream's relay: %+v %v", res, err)
 	}

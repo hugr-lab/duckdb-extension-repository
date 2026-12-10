@@ -26,6 +26,34 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/upstream"
 )
 
+// addUpstream adds a server upstream (spec 0053 phase 5b-6: an upstream is the server's) and makes
+// the tenant acme's channel follow it ("": none), as the bootstrap's sugar does.
+func addUpstream(ctx context.Context, k *kista, up *upstream.Service, sp upstream.Spec, channel string) (store.Upstream, error) {
+	u, err := up.Add(ctx, serveAdmin, sp)
+	if err != nil || channel == "" {
+		return u, err
+	}
+	_, err = k.rel.SetFollow(ctx, serveAdmin, "acme", channel, store.SourceUpstreamPrefix+u.Name, "")
+	return u, err
+}
+
+// place runs one placement pass on k, as kista serve's placer does on its interval: an upstream's
+// run places at once only in the passthrough channels that follow it, every other channel by the
+// pass (spec 0053 phase 5b-6, P22).
+func (k *kista) place(ctx context.Context) {
+	(&release.Placer{Service: k.rel, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx, false)
+}
+
+// syncUpstream requests an upstream's run, runs it here, and runs one placement pass on k.
+func syncUpstream(ctx context.Context, t *testing.T, k *kista, up *upstream.Service, name string) {
+	t.Helper()
+	if _, err := up.Sync(ctx, serveAdmin, name, false); err != nil {
+		t.Fatal(err)
+	}
+	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
+	k.place(ctx)
+}
+
 // Spec 0009: a kista mirrors another kista's channel (a repository upstream, its key pinned by
 // fingerprint) into a signed channel, re-signed with its own key; DuckDB at the pin installs and
 // loads the mirrored extension from it.
@@ -43,23 +71,20 @@ func TestUpstreamMirror(t *testing.T) {
 	}
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod", FollowIn: "prod",
+	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
 		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
 		Entries: []store.UpstreamEntry{{Name: "loadable_extension_demo"}}}
 	// the deployment's own host is refused
 	own := spec
 	own.Name, own.Prefix = "own", "http://127.0.0.1:"+port+"/acme/prod"
-	if _, err := up.Add(ctx, serveAdmin, "acme", own); err == nil {
+	if _, err := up.Add(ctx, serveAdmin, own); err == nil {
 		t.Fatal("an upstream at the deployment's own host was added")
 	}
-	if _, err := up.Add(ctx, serveAdmin, "acme", spec); err != nil {
+	if _, err := addUpstream(ctx, dst, up, spec, "prod"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := up.Sync(ctx, serveAdmin, "acme", "src", false); err != nil {
-		t.Fatal(err)
-	}
-	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-	cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
+	syncUpstream(ctx, t, dst, up, "src")
+	cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
 	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the cell: %+v %v", cells, err)
 	}
@@ -113,8 +138,10 @@ func TestUpstreamBootstrap(t *testing.T) {
 	if err != nil || !res.Applied {
 		t.Fatalf("the bootstrap: %+v %v", res, err)
 	}
+	// spec 0053 phase 5b-6 (P27): the section's upstream is the server's, and prod follows it
 	(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-	cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
+	dst.place(ctx)
+	cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
 	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellLanded {
 		t.Fatalf("the first run: %+v %v", cells, err)
 	}
@@ -171,26 +198,23 @@ func TestUpstreamPrivate(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte(idp.token(t, "mirror", "api://kista-acme")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	creds, err := credential.New([]config.Credential{{Name: "src", Tenants: []string{"acme"}, Prefixes: []string{"https://localhost:" + port + "/acme/"},
+	creds, err := credential.New([]config.Credential{{Name: "src", Prefixes: []string{"https://localhost:" + port + "/acme/"},
 		Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, FollowIn: "prod", Credential: "src",
+	spec := upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: prefix, Credential: "src",
 		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
 		Entries: []store.UpstreamEntry{{Name: "loadable_extension_demo"}}}
-	if _, err := up.Add(ctx, serveAdmin, "acme", spec); err != nil {
+	if _, err := addUpstream(ctx, dst, up, spec, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	run := func() store.UpstreamCell {
 		t.Helper()
-		if _, err := up.Sync(ctx, serveAdmin, "acme", "src", false); err != nil {
-			t.Fatal(err)
-		}
-		(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-		cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
+		syncUpstream(ctx, t, dst, up, "src")
+		cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
 		if err != nil || len(cells) != 1 {
 			t.Fatalf("the cells: %+v %v", cells, err)
 		}
@@ -249,18 +273,15 @@ func TestUpstreamSources(t *testing.T) {
 	}
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)}
-	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
-		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
-		Entries: []store.UpstreamEntry{{Name: name}}}); err != nil {
+	if _, err := addUpstream(ctx, dst, up, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + port + "/acme/prod",
+		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Public,
+		Entries: []store.UpstreamEntry{{Name: name}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	run := func() string {
 		t.Helper()
-		if _, err := up.Sync(ctx, serveAdmin, "acme", "src", false); err != nil {
-			t.Fatal(err)
-		}
-		(&upstream.Runner{Service: up, Holder: "e2e", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-		cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
+		syncUpstream(ctx, t, dst, up, "src")
+		cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
 		if err != nil || len(cells) != 1 {
 			t.Fatalf("the cell: %+v %v", cells, err)
 		}

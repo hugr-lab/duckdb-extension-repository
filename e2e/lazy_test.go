@@ -74,9 +74,9 @@ func TestUpstreamLazy(t *testing.T) {
 	up := &upstream.Service{Store: dst.st, Releases: dst.rel, Blob: dst.blob, Fetch: eg, Hosts: eg, Authz: authz.ServerAdmin{},
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
-	if _, err := up.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + srcPort + "/acme/prod",
-		FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
-		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: demo}, {Name: kdemo}}}); err != nil {
+	if _, err := addUpstream(ctx, dst, up, upstream.Spec{Name: "src", Kind: store.UpstreamRepo, Prefix: "http://localhost:" + srcPort + "/acme/prod",
+		Keys: []string{src.activeKey(t).Fingerprint}, Platforms: []string{b.platform}, Visibility: store.Private,
+		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: demo}, {Name: kdemo}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	puller := &upstream.Puller{Service: up, Holder: "dst", Log: slog.New(slog.DiscardHandler)}
@@ -98,7 +98,7 @@ func TestUpstreamLazy(t *testing.T) {
 	}
 	dstRun := &upstream.Runner{Service: up, Holder: "dst", Log: slog.New(slog.DiscardHandler)}
 	dstRun.Once(ctx) // nothing asked, nothing eager: nothing fetched
-	if cells, _ := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10); len(cells) != 0 {
+	if cells, _ := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10); len(cells) != 0 {
 		t.Fatalf("a lazy mirror fetched unasked: %+v", cells)
 	}
 
@@ -116,7 +116,7 @@ func TestUpstreamLazy(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte(idp.token(t, "mirror", "api://kista-dst")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	creds, err := credential.New([]config.Credential{{Name: "dst", Tenants: []string{"acme"}, Prefixes: []string{"https://localhost:" + dstPort + "/acme/"},
+	creds, err := credential.New([]config.Credential{{Name: "dst", Prefixes: []string{"https://localhost:" + dstPort + "/acme/"},
 		Kind: "token_file", TokenFile: tokenFile}}, credential.Deps{})
 	if err != nil {
 		t.Fatal(err)
@@ -124,13 +124,14 @@ func TestUpstreamLazy(t *testing.T) {
 	dup := &upstream.Service{Store: down.st, Releases: down.rel, Blob: down.blob, Fetch: deg, Authz: authz.ServerAdmin{}, Credentials: credential.Configured(creds),
 		MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 		Config: upstream.Config{Interval: 6 * time.Hour}}
-	if _, err := dup.Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "dst", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + dstPort + "/acme/prod",
-		FollowIn: "prod", Credential: "dst", Keys: []string{dst.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
-		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: kdemo, Eager: true}, {Name: demo}}}); err != nil {
+	if _, err := addUpstream(ctx, down, dup, upstream.Spec{Name: "dst", Kind: store.UpstreamRepo, Prefix: "https://localhost:" + dstPort + "/acme/prod",
+		Credential: "dst", Keys: []string{dst.activeKey(t).Fingerprint}, Platforms: []string{b.platform},
+		FetchMode: store.FetchLazy, Entries: []store.UpstreamEntry{{Name: kdemo, Eager: true}, {Name: demo}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	(&upstream.Runner{Service: dup, Holder: "down", Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-	cells, err := dup.Cells(ctx, serveAdmin, "acme", "dst", "", [3]string{}, 10)
+	down.place(ctx)
+	cells, err := dup.Cells(ctx, serveAdmin, "dst", "", [3]string{}, 10)
 	if err != nil || len(cells) != 1 || cells[0].Name != kdemo || cells[0].Outcome != store.CellLanded {
 		t.Fatalf("down's first run: %+v %v", cells, err)
 	}
@@ -175,14 +176,15 @@ func TestUpstreamLazy(t *testing.T) {
 	if _, err := placeOwn(ctx, src.rel, "prod", f, demo, false); err != nil {
 		t.Fatal(err)
 	}
-	u, err := up.Get(ctx, serveAdmin, "acme", "src")
+	u, err := up.Get(ctx, serveAdmin, "src")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := dst.st.InTenantTx(ctx, u.TenantID, nil, func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID) }); err != nil {
+	if err := dst.st.InTx(ctx, "", func(tx *store.Tx) error { return tx.MakeDue(ctx, u.ID) }); err != nil {
 		t.Fatal(err)
 	}
 	dstRun.Once(ctx)
+	dst.place(ctx) // a run places in the passthrough channels only; prod by the pass (spec 0053 phase 5b-6, P22)
 	res := session("FORCE INSTALL "+demo+" FROM m", "LOAD "+demo+" FROM m",
 		"SELECT extension_version FROM duckdb_extensions() WHERE extension_name = '"+demo+"'")
 	mustOK(t, res)
@@ -235,10 +237,10 @@ func TestUpstreamLazyHostOff(t *testing.T) {
 			MaxBody: 256 << 20, MaxIngests: 2, TempDir: t.TempDir(), Log: slog.New(slog.DiscardHandler),
 			Config: upstream.Config{Interval: 6 * time.Hour}}
 	}
-	if _, err := service(client("localhost")).Add(ctx, serveAdmin, "acme", upstream.Spec{Name: "src", Kind: store.UpstreamRepo,
-		Prefix: "http://localhost:" + srcPort + "/acme/prod", FollowIn: "prod", Keys: []string{src.activeKey(t).Fingerprint},
+	if _, err := addUpstream(ctx, dst, service(client("localhost")), upstream.Spec{Name: "src", Kind: store.UpstreamRepo,
+		Prefix: "http://localhost:" + srcPort + "/acme/prod", Keys: []string{src.activeKey(t).Fingerprint},
 		Platforms: []string{b.platform}, Visibility: store.Private, FetchMode: store.FetchLazy,
-		Entries: []store.UpstreamEntry{{Name: demo}}}); err != nil {
+		Entries: []store.UpstreamEntry{{Name: demo}}}, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	// after the restart: the list leaves localhost out
@@ -268,7 +270,7 @@ func TestUpstreamLazyHostOff(t *testing.T) {
 	if st := dst.statuses("/"+demo+".duckdb_extension", mark); len(st) == 0 || st[len(st)-1] != http.StatusNotFound {
 		t.Fatalf("DuckDB's last request for a cell whose fetch cannot start: %v, want 404", st)
 	}
-	cells, err := up.Cells(ctx, serveAdmin, "acme", "src", "", [3]string{}, 10)
+	cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
 	if err != nil || len(cells) != 1 || cells[0].Name != demo || cells[0].Outcome != store.CellFailed ||
 		!strings.Contains(cells[0].Detail, "localhost is not on this server's egress host list") {
 		t.Fatalf("the cell of a host off egress.hosts: %+v %v", cells, err)
