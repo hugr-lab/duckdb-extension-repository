@@ -257,15 +257,19 @@ No migration: the schema stays at 76. No route is added or removed.
 - **A channel's administrators read the catalogue** ([The catalogue](../catalogue.md)): `GET
   /api/v1/tenants/{t}/catalogue`, `…/catalogue/sources`, `…/catalogue/{source}/extensions/{ext}`
   and that entry's `GET …/meta` and `…/icon` answer a principal holding `admin` on one of the
-  tenant's channels (they were `404`): every entry, source and build, with the rules (`rules`) and
-  placements (`placed`) of the channels it administers only, and a package type's catalogue only
-  while it administers a channel of that type (the sources list has no type). A tenant
-  administrator's answers do not change. An extension's administrator and a holder of `install`
-  alone stay at `404`; writing an entry's metadata, a purge, a take-back and an upload by hand stay
-  the tenant's administrators'.
+  tenant's channels, of any package type, with a fresh token as any management read (they were
+  `404`): every entry, source and build, with the rules (`rules`) and placements (`placed`) of the
+  channels it administers only, and `set_by` of the tenant's own source's metadata. A tenant
+  administrator's answers do not change; an `admin` grant of one package type reads as an
+  administrator of that type's channels. An extension's or a group's administrator, an auditor and a
+  holder of `promote` or `install` alone stay at `404`; writing an entry's metadata, a purge, a
+  take-back and an upload by hand stay the tenant's administrators'.
 - **The console**: a signed channel's **Follow a source** suggestions (the sources list) are offered
-  to the channel's administrators (they were a tenant administrator's); a channel's
-  administrator's home stays **Channels**.
+  to the channel's administrators (they were a tenant administrator's); a passthrough channel's
+  Follow form only to the tenant's administrators, whose choice its upstream is (the API refused its
+  channel's administrators already); an entry's page reads the sources list itself for a caller
+  without the home, and offers no **Place…** on a removed source; a channel's administrator's home
+  stays **Channels**.
 
 ### The server's reads: downloads by source, the channels taking an upstream (spec 0053, phase 5c-2)
 

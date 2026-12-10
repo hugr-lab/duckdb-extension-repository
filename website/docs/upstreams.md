@@ -626,7 +626,8 @@ Every rule has a mode.
   follows, each told as `follow.clear` with the reason.
 - **Reading the catalogue**: `kista admin catalogue list <tenant>` and `catalogue show <tenant>
   <source> <name>`, or `GET /api/v1/tenants/{t}/catalogue` and `…/catalogue/{source}/extensions/{ext}`
-  (tenant administrators).
+  (the catalogue's readers: the tenant's administrators, and its channels' administrators with
+  their channels' rules and placements only).
 - **Publishing into the catalogue only**: `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/builds`
   (a publisher key's signed request, or a tenant administrator's upload by hand; see
   [Publishing](publishing.md#publishing-into-the-catalogue)), or `kista admin catalogue add`.

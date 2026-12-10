@@ -439,8 +439,8 @@ build of the name and type from the source), answers `404`. A signed `GET` names
   fetches a link.
 - **The answer**: `{"source", "name", "summary": string | null, "icon": {"sha256", "width",
   "height"} | null, "docs", "homepage", "repository", "license" (each a string or `null`), "set_at",
-  "signed_at", "limits"}`; `set_by` too, to the tenant's administrators and server administrators
-  only.
+  "signed_at", "limits"}`; `set_by` too, of the tenant's own source, to the tenant's administrators
+  and its channels' administrators, and to server administrators only.
 - **The bounds** are the server's [`metadata`](configuration.md#metadata) settings, answered as
   `limits`: `{"summary_max", "license_max"` (code points)`, "url_max"` (bytes)`, "icon_max_size"`
   (bytes)`, "icon_min_side", "icon_max_side"` (pixels)`}`. A client reads them instead of holding

@@ -146,13 +146,12 @@ sees "Nothing to administer here".
 
 The tenant's sections appear according to the caller's grants: tenant administrators see all of
 them; channel and extension administrators see their channels and extensions; auditors see events.
-A tenant administrator's home, standalone or embedded (and a server administrator's in an opened tenant), is the
-**Catalogue**, with **Needs a decision** under it and its count (spec 0041); anyone else's is
-**Channels**, a channel's administrator's too, though it reads the [catalogue](catalogue.md) with
-its channels' rules over the API. The sidebar (or the tabs, embedded) groups them: the work on the catalogue and the
-channels first, then **Organisation**
-(Groups, Access, Identity, Publisher keys, Blocks, Licences, Limits) and **Audit** (Events,
-Statistics). Standalone, **Switch** beside the scope's name goes back to the landing, to sign in to
+A tenant administrator's home, standalone or embedded (and a server administrator's in an opened
+tenant), is the **Catalogue**, with **Needs a decision** under it and its count (spec 0041); anyone
+else's is **Channels**, a channel's administrator's too, though it reads the
+[catalogue](catalogue.md) with its channels' rules. The sidebar (or the tabs, embedded) groups them:
+the work on the catalogue and the channels first, then **Organisation** (Groups, Access, Identity,
+Publisher keys, Blocks, Licences, Limits) and **Audit** (Events, Statistics). Standalone, **Switch** beside the scope's name goes back to the landing, to sign in to
 the server's administration or another tenant (each scope signs in on its own).
 
 | Section | Who | What it does |
