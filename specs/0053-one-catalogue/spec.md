@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says) and 5c-2 (the server's reads: downloads by source, the channels taking an upstream) and 5c-3 (the catalogue for a channel's administrators) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream) and 5c-3 (the catalogue for a channel's administrators) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -3597,69 +3597,97 @@ to four times the first estimates *(coordinator, review)*.
      with its channels' rules only, an entry's placements narrowed, the sources list, an entry's
      metadata and icon; mutation-checked on the narrowing), and the `404` of each of the five reads
      for an install-only principal and for an extension's administrator, each mutation-tested.
-   - **Enterest**: a customer's channel administrator reads the catalogue (its own channels' rules)
-     and entries' metadata and icons.
+   - **Enterest**: none (its owners and administrators are tenant-wide administrators; it grants no
+     channel administrator) *(coordinator, review)*.
    - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*, the
-     coordinator's brief *(coordinator, brief)*; about 100 lines of Go written and 25 removed, 190 in
-     tests, 15 in the console and 15 in its tests, 60 in the docs: far under the plan's estimate, the
-     store untouched):
-     - **The reads (P34)**: `GET tenants/{t}/catalogue`, `…/catalogue/sources` and
-       `…/catalogue/{source}/extensions/{ext}` are `{access: pathVerbs, verbs: [admin], manage: true,
-       channelAdmins: true}` (`catalogueRead`, `internal/api/api.go`): the route admits every tenant
-       principal (a publisher key's request is no token there), so the service's check is the only
-       gate; `…/meta` and `…/icon` keep `tenantCaller` with `manage: true`.
-       `release.Service.mayReadCatalogue` admits a tenant administrator (a server administrator, the
-       OS) with every channel, else a principal holding `admin` on whole channels
-       (`authz.Allow(admin, Resource{Tenant, Channel})` per channel, as `mayReadOrder` reads the
-       channels' order), anyone else `authz.ErrDenied` (`404`): an install-only principal, an
-       extension's administrator in a channel or in every channel. `Catalogue` keeps the rules of those channels, `CatalogueVersions` their
-       placements (`placed`), `CatalogueSources` answers the list unchanged; `metaTarget` reads
-       through it (the metadata, the icon, and the entry's answer's metadata) and writes through
-       `mayAdminTenant`, so a channel's administrator's write is `404`.
-     - **The package type** *(drafting)*: the catalogue, an entry, its metadata and its icon are read
-       through the administered channels of the read's type, so an administrator of channels of
-       another type only reads none of this type's (`404`), as the channels' order (spec 0043); the
-       sources list, which has no type, through the channels of any type.
-     - **`set_by`** *(drafting)*: a channel's administrator reads the metadata of the tenant's own
-       source with `set_by`, as its administrators (the writer is the tenant's: an administrator, or
-       one of its keys as `publisher:<tenant>`; a server identity masked as for any tenant reader);
-       another source's stays without it. `entryMetaJSON.SetBy`'s comment says so.
-     - **Console** *(coordinator, brief)*: the Follow choices, which the plan put in 5c-9, came here
-       with the read they need: a signed channel's **Follow a source** suggestions are read for its
-       administrators (`perms.channelAdmin(channel)`, as the catalogue's **+ Rule…**), a passthrough
-       channel's for a tenant administrator only (its upstream is a tenant administrator's choice,
-       `followPassthrough`); 5c-9's line says so. A channel's administrator's home stays **Channels**
-       (spec 0041; `home.test.tsx` holds it, `tenantSections`' comment says why); **+ Rule** for a
-       channel's administrator stays 5c-9's.
+     coordinator's brief *(coordinator, brief)*, the three reviews' decisions *(coordinator,
+     review)*; about 180 lines of Go written and 60 removed, 280 in tests, 35 and 20 in the console,
+     50 in its tests, 75 and 30 in the docs: far under the plan's estimate, the store untouched):
+     - **The routes** *(coordinator, review)*: `GET tenants/{t}/catalogue`, `…/catalogue/sources` and
+       `…/catalogue/{source}/extensions/{ext}` are `{access: tenantPrincipal, manage: true}`
+       (`catalogueRead`, `internal/api/api.go`): any principal of the tenant reaches them with a fresh
+       token (a server administrator too; a publisher key's request no), and the service is the only
+       gate, every refusal the same `404`; `…/meta` and `…/icon` keep `tenantCaller` with `manage:
+       true`. A stale token is `401` on them, as on the events' route *(coordinator, review)*:
+       `access.md` and `upgrading.md` say "with a fresh token".
+     - **The check (P34)**: `release.Service.mayReadCatalogue` admits a tenant administrator (a server
+       administrator, the OS) with every channel, by one `Allow`; anyone else by what it holds, read
+       once (`Held`, through the `holder` interface, as `tenants.ListPackageGroups` reads it), each of
+       the tenant's channels (`store.KnownChannels`) tested in memory with `authz.Covers(held, admin,
+       Resource{Tenant, Channel, PackageType: the channel's})`, so a channel's grants of its type
+       count and a tenant-wide `admin` grant of one type covers that type's channels; `ErrDenied`
+       (`404`) at once when the principal holds no `admin` grant (a group's grant covers no channel),
+       and when it administers no channel *(coordinator, review: no N+1)*. Measured as the review did
+       (400 channels, the authorizer's calls counted): one call for a tenant administrator, two
+       (`Allow`, `Held`) for anyone else, on each of the five reads, whatever the channels. An
+       authorizer without `Held` admits tenant administrators only: `app.APIAuthorizer` builds the
+       API's (`authz.Grants`, used by `serve`), the CLI's `authz.ServerAdmin` needs none (it admits
+       the OS, a tenant administrator, and nobody else). `Catalogue` keeps the rules of the reader's
+       channels, `CatalogueVersions` their placements (`placed`), `CatalogueSources` answers the list
+       unchanged; `metaTarget` reads through it, stopping at the first channel admitted, and writes
+       through `mayAdminTenant`, so a channel's administrator's write is `404`. The entry's read is
+       one check: `CatalogueEntryPage` answers its versions, its source's label and its metadata
+       *(coordinator, review)*.
+     - **No package-type rule** *(coordinator, review: simpler; the first build's was *(drafting)*)*:
+       a channel's administrator of any type reads the catalogue, every type's, its entries,
+       metadata, icons and the sources list; the rules and placements stay its channels' (a channel
+       of another type has none of this type's).
+     - **`set_by`** *(drafting, kept by the review)*: a channel's administrator reads the metadata of
+       the tenant's own source with `set_by`, as its administrators (the writer is the tenant's: an
+       administrator, or one of its keys as `publisher:<tenant>`; a server identity masked as for
+       any tenant reader); another source's stays without it. `entryMetaJSON.SetBy`'s comment,
+       `publishing.md` and spec 0036's line say so.
+     - **Console** *(coordinator, brief; coordinator, review)*: the Follow choices, which the plan put
+       in 5c-9, came here with the read they need: a signed channel's **Follow a source** suggestions
+       are read for its administrators (`perms.channelAdmin(channel)`, as the catalogue's **+
+       Rule…**); a passthrough channel's Follow form, and its choices, are a tenant administrator's
+       only (its upstream is a tenant administrator's choice, `followPassthrough`). An entry's page
+       read without the home (a channel's administrator's, by its URL) reads the sources list itself
+       (`CatalogueNamePage` passes it to `SourceSection`), so a source it says removed (a deleted
+       tenant's, which no form tells) offers no **Place…**, nor anything it gates while the list is
+       read. The Catalogue section's message to a caller without the home and `lib/sources.ts`' `Owns`
+       and `isRemoved` say what is. A channel's administrator's home stays **Channels** (spec 0041;
+       `home.test.tsx` holds it, `tenantSections`' comment says why); **+ Rule** for a channel's
+       administrator stays 5c-9's.
      - **CLI, bootstrap, deploy**: none (the CLI acts as the OS, a tenant administrator).
      - **Docs**: `catalogue.md` (who reads it, the sources list, the console), `access.md` (a channel's
-       administrator's reads and the `404`s), `api.md` (the three rows, the metadata's), `console.md`
-       (the home, the Follow suggestions), `upgrading.md` (the section of 5c-3), without phase tags.
-       Specs 0033, 0036 and 0041 have their "Changed by 0053 (phase 5c-3)" lines.
+       administrator's reads with a fresh token, the `404`s; "Package types": an `admin` grant of one
+       type), `api.md` (the three rows, the metadata's), `console.md` (the home, the Follow
+       suggestions), `publishing.md` (`set_by`), `upstreams.md` (the catalogue's readers),
+       `upgrading.md` (the section of 5c-3), without phase tags. Specs 0033, 0036 and 0041 have their
+       "Changed by 0053 (phase 5c-3)" lines, and the changes table its 0033 and 0036 rows.
      - **Tests**: the API's `TestCatalogueChannelAdmins` (a tenant administrator, a server
-       administrator, prod's, staging's and both channels' administrators: acl's and tresor's rules
-       and placements, each reader's channels only; every entry of every source, another tenant's
-       too, each version of an entry, the sources list, an entry's metadata with `set_by`, the
-       entry's answer carrying it, the icon's bytes, another tenant's entry and its metadata; a
-       channel's administrator's metadata write `404`; an administrator of a channel of another type:
-       the sources list and its type's catalogue read, the default type's reads `404`; each read
-       (and an entry without metadata) `404` byte for byte as to a caller without a grant, for an
-       install-only principal and an extension's administrator in a channel and in every channel),
-       `TestChannelAccess` and `TestCatalogueSources` (a channel's administrator reads them); the
-       console's `surfaces.test.tsx` (a signed channel's administrator offered every live source;
-       another channel's administrator, a channel's extension administrator and a passthrough
-       channel's administrator reading no list).
-     - **Mutation-checked** (SQLite, the API suite; vitest): each fails an assertion: the rules
-       unfiltered, the placements unfiltered, a caller administering no channel admitted, the
-       channel's check by `install`, the channel's check naming an extension (`tresor`, `acl`: the
-       extension's administrators admitted), the type filter dropped, the catalogue, the entry or the
-       metadata read through every type's channels, the sources list through the default type's
-       only, the metadata read admitting any principal of the tenant or a tenant administrator only,
-       the route rule without `channelAdmins`; in the console, the suggestions a tenant
-       administrator's, anyone's, every channel administrator's (a passthrough channel's too) or
-       anyone's administering something in the channel (`anyIn`). Equivalent, as expected, and so not
-       kept: a caller that is no principal refused before the channels are read (a publisher key or
-       another actor is refused by each channel's check all the same).
+       administrator, a tenant-wide `admin` grant of the default type, prod's administrator by a
+       subject and by a role, staging's, two channels' and another type's channel's: acl's rules and
+       placements in prod, staging and nightly, tresor's in prod, each reader's channels only; every
+       entry of every source, another tenant's too, each version of an entry, the sources list, an
+       entry's metadata with `set_by`, the entry's answer carrying it and its label, the icon's bytes,
+       another tenant's entry and its metadata, the other type's catalogue; a channel's
+       administrator's metadata write `404`; each read (and an entry without metadata) `404` byte for
+       byte as to a caller without a grant, for an install-only principal, an extension's
+       administrator in a channel and in every channel, a group's administrator in a channel and in
+       every channel, an auditor, a promote holder in prod, and one holding all of those in prod but
+       its administration), `TestChannelAccess` and `TestCatalogueSources` (a channel's administrator
+       reads them); the app's `TestAPIAuthorizerHolds` (a channel's administrator reads through
+       `WithAuthz(APIAuthorizer(…))`; an authorizer forwarding `Allow` only refuses it); the audit
+       registry lists `CatalogueEntryPage` as a read; the console's `surfaces.test.tsx` (a signed
+       channel's administrator offered every live source; another channel's administrator and a
+       channel's extension administrator reading no list; a passthrough channel's administrator
+       offered no Follow form) and `takeback.test.tsx` (a channel's administrator's entry page: no
+       **Place…** while the list is read, then on the live source and not on a deleted tenant's the
+       list says removed; one read of the list; no purge, take-back or edit).
+     - **Mutation-checked** (SQLite, the API and app suites; vitest): each fails an assertion: the
+       rules unfiltered, the placements unfiltered or leaking a channel's yanked ones, the reader of
+       two channels reading every channel, a caller administering no channel admitted, the early
+       refusal always taken, the channels tested by `install` or by `promote` too, the channel's
+       resource naming an extension (`tresor`, `acl`) or a group (`grp`), the resource without its
+       type, the tenant's check by `audit`, the entry's page without its metadata, the metadata read
+       admitting any principal of the tenant or a tenant administrator only, the route by `pathAdmin`
+       or without `manage`, `APIAuthorizer` or `WithAuthz` wrapping the authorizer without `Held`; in
+       the console, the suggestions a tenant administrator's or anyone's, the passthrough form
+       offered to anyone, an entry's page without its own read of the list. Equivalent, as expected,
+       and so not kept: a `promote` grant passing the early refusal (each channel is still tested by
+       `admin`), and the metadata's read testing every channel (its first stop is the cost's only).
 4. **5c-4, the CLI for the server's credentials, documents and visibility** (about 2,700 written,
    1,000 removed). The OS acts as the server (P36) *(coordinator, review)*.
    - **CLI**:
@@ -4025,9 +4053,10 @@ console and docs counted; besides, about 1,800 written and 1,300 removed for the
 0051's PRs 3 and 6, and 450 and 900 for the docs' history in its PR 6. The first estimates (7,300
 and 3,200) were a third to a quarter of 5b's record (5b-1: 2,200 planned, about 7,000 built).
 
-**What a tenant reads (from 5c)**: as from 5b-5, and a channel's administrators read every entry's
-names, summary, icon, metadata, versions and builds, with the rules and placements of their channels
-only (P34); a removed source is named by its form, `upstream-id:<id>` or `tenant:<name>`, and a
+**What a tenant reads (from 5c)**: as from 5b-5, and a channel's administrators, of a channel of
+any package type, read every entry's names, summary, icon, metadata, versions and builds, with the
+rules and placements of their channels only (P34; an `admin` grant of one type: that type's
+channels); a removed source is named by its form, `upstream-id:<id>` or `tenant:<name>`, and a
 deleted tenant's entries are read while the sources list names it (P30, 5c-1).
 
 **Enterest's one-step move, from 5c** (adds to 5b's; its repository's, not a design): a removed
@@ -4042,9 +4071,7 @@ server token on the tenant route, `POST /api/v1/tenants/{organisation}/catalogue
 when Enterest does not sign with the organisation's key (no second route: P32, owner), and such a
 build carries no key fingerprint, so a key's `take_back_since` never takes it back; the channels
 taking an upstream (those following it, ruling its names or holding its releases) at `GET
-/api/v1/upstreams/{name}/channels` *(5c-2; renamed from `…/followers` in its review)*; a customer's
-channel administrator reads the catalogue with its own channels' rules, and entries' metadata and
-icons *(5c-3)*; its
+/api/v1/upstreams/{name}/channels` *(5c-2; renamed from `…/followers` in its review)*; its
 "Connect your own kista" prints the paste block's syntax (5c-7) and may print a bootstrap section
 *(5c-6, 5c-7)*; the twelve sections its menu draws after spec 0047, `publisher-keys` listed only while
 `tenant_keys` is on or the organisation holds a key *(5c-9, owner)*. In its repository besides:
@@ -4234,11 +4261,11 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1) |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
-| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1) |
+| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1); the catalogue's reads a channel's administrators' too, their channels' rules and placements only (phase 5c-3) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a); the gate per host and asking tenant (phase 5b-6) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5); any upstream's (phase 5b-6) |
-| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6); statistics by `source` name a removed source by its form, installers keyed as downloads are (phase 5c-1); phase 2's read across tenants returns as the server's `GET /api/v1/stats/downloads`, daily, any source, `tenant` a dimension, no minimum (Enterest applies its own); the `unknown` label of a count without its source goes (phase 5c-2) |
+| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6); statistics by `source` name a removed source by its form, installers keyed as downloads are (phase 5c-1); phase 2's read across tenants returns as the server's `GET /api/v1/stats/downloads`, daily, any source, `tenant` a dimension, no minimum (Enterest applies its own); the `unknown` label of a count without its source goes (phase 5c-2); the metadata and icon read by a tenant's channels' administrators too, `set_by` of the tenant's own source with them (phase 5c-3) |
 | 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4); `upstreams` counts the server's upstreams, `tenant_cells` goes (phase 5b-6) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |
