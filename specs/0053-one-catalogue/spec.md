@@ -611,13 +611,18 @@ marked *(review)*.
   same code), under each channel's lock and without the pass's lease, the pass keeping its records
   at its next look. *(review)* Arrivals look at the arriving names only (their rules, their offers,
   their builds), not the source's whole catalogue, the rules and channels filtered by name in SQL
-  (*(post-PR review)*). A run and an import place what they landed when they end; *(review)* a lazy
-  run places a cell asked for as it lands, *(post-PR review)* once its record holds the body (which
-  orders the upstream's versions), before the cell's lease goes; a lazy or pull-through fetch
-  places its cell (landed, `unchanged`, or a `304`) in the asking channel only, at once, so the
-  caller's retry after `503` is served, and leaves the other channels to the pass. *(review)* Those
-  placements honour the run's cancellation (a stopped run's are the pass's). The pass places into
-  passthrough channels too.
+  (*(post-PR review)*). A run and an import place what they landed when they end; a lazy or
+  pull-through fetch places its cell (landed, `unchanged`, or a `304`) in the asking channel, at
+  once, so the caller's retry after `503` is served. *(phase 5b-6, P22)* Those placements are made
+  in the passthrough channels that follow the upstream and the asking channel only; every other
+  channel, of any tenant, is the pass's, which the arrival starts at once *(coordinator, review of
+  5b-6)*. A lazy run places a cell asked for in no signed channel (no request is its): the request's
+  retry finds the cell's record holding its body, is answered `503`, and its offer places the cell
+  in the asking channel (the fetch finds it unchanged) *(coordinator, review of 5b-6)*, so a first
+  install answers `200` or `503`, never `404`, while its build is coming or already landed.
+  *(review)* Those placements honour the run's cancellation (a stopped run's are the pass's). The
+  pass places into passthrough channels too, never while the channel's upstream does not fit it
+  (P25, *(coordinator, review of 5b-6)*).
 - **The order of an upstream's versions** *(review)*: core and community versions are commit hashes,
   so an upstream source's versions are not ordered by their strings (`release.orderOf`).
   *(post-PR review)* The order is per channel cell (DuckDB version, platform): there, the version
@@ -2585,8 +2590,9 @@ and works after it, in the interim written with it. No new test waits out a real
      `licensebundle_test.go:68-94`; the console's unit tests and `bundles.spec.ts`,
      `catalogue.spec.ts`, `surfaces.spec.ts`.
    - *As built* (*implemented, 2026-12-10*; choices the plan left open are marked *(drafting)*; about
-     1,840 lines of Go and SQL written and 1,960 removed, 2,800 and 1,920 in tests, 360 and 370 in the
-     console, 630 and 510 in the docs; merged with 5b-5's post-PR review, below):
+     2,220 lines of Go and SQL written and 2,010 removed, 3,630 and 1,950 in tests, 360 and 370 in the
+     console, 700 and 540 in the docs, the review's decisions included; merged with 5b-5's post-PR
+     review, below):
      - **Migration `0075_server_upstreams`** (three dialects, `min_reader` 75, `liftClean(75)`, which
        lists a bundle's upload and a bundle's import from 75 on): `upstreams.tenant_id` goes and an
        upstream's name is unique (`ux_upstreams_name`; a removed upstream's row is deleted, its
@@ -2596,8 +2602,9 @@ and works after it, in the interim written with it. No new test waits out a real
        SQLite drops no column under a foreign key or a unique constraint, so the four tables, empty by
        the precheck, are made again there; PostgreSQL drops the columns; SQL Server drops the
        generated foreign keys to `tenants` and the generated unique key of `upstreams` by name from
-       `sys.foreign_keys` and `sys.key_constraints` (five, else the migration throws), then the
-       columns *(drafting)*. `upstream_revocations` was dropped in 5b-1 already.
+       `sys.foreign_keys` and `sys.key_constraints`, listed once in a table variable, counted, and
+       joined by `STRING_AGG` (five, else the migration throws; no variable assigned across rows)
+       *(coordinator, review)*, then the columns. `upstream_revocations` was dropped in 5b-1 already.
        `TestMigrationServerUpstreams` (three dialects: a level-74 store holding an upstream, a
        bundle's upload or a bundle's import refused, `ErrNotClean`, nothing applied; a fresh one
        migrated, the tenants' sources kept, the five columns gone, a second upstream of a name
@@ -2619,23 +2626,36 @@ and works after it, in the interim written with it. No new test waits out a real
        `…/{name}/licenses[/sync]` included), `serverAdmin`; `tenants/{t}/upstreams…` `404`. **Locks**:
        a change reads the upstream's id, takes `kista/upstream/<id>` (and the credential rows' lock
        after it when a row is named), and reads the upstream again by name under it (another of the
-       name, removed and added again meanwhile, is `409`); an add takes no upstream lock, the name's
-       index deciding between two *(drafting: no server-wide lock, as the review decided)*; an insert
-       of an upstream's builds into a channel takes the upstreams' locks of its items, sorted, before
-       the channel's (`release.upstreamLocks`); a take-back of an upstream's source takes its lock
-       alone, of a tenant's source the tenant's auth lock (the tenant's upstream lock goes everywhere,
-       a channel's creation included). **Events**: `upstream.add|change|remove`, `upstream.run` (actor
-       `system:upstream:<name>`, `runActor`), `upstream.rejected`, an upstream build's
-       `catalogue.arrival`, `bundle.*` and `license.sync` are the server's; a change bumps every
-       channel that takes the upstream, of any tenant, whose tenant is not being deleted (a follow, a
-       rule, a release: `Tx.ChannelsTaking`) *(drafting: the snapshots that read the upstream)*.
+       name, removed and added again meanwhile, is `409`); an add takes the add-only lock
+       `kista/upstreams-add` (`store.UpstreamsAddLock`) before a credential row's, in `Add` and
+       `CheckAddAll` (the bootstrap's apply adds through `Add`), so `limits.ceilings.upstreams`,
+       counted in the add's transaction, holds under concurrent adds *(coordinator, review)*. The
+       upstream's lock is taken shared (`store.Shared`: `pg_advisory_xact_lock_shared`,
+       `sp_getapplock` `Shared`; SQLite's locks are no-ops) by what inserts its builds or reads it to
+       follow (an intake, an insert into a channel, sorted, before the channel's:
+       `release.upstreamLocks`; a follow; a passthrough channel's creation; a taken-back cell's
+       record) and exclusive by its changes, a take-back, a lift, its removal, its metadata and its
+       discovered names *(coordinator, review: one upstream's arrival placed into many channels at
+       once)*; a take-back of a tenant's source takes the tenant's auth lock (the tenant's upstream
+       lock goes everywhere, a channel's creation included). **Events**: `upstream.add|change|remove`,
+       `upstream.run` (actor `system:upstream:<name>`, `runActor`), `upstream.rejected`, an upstream
+       build's `catalogue.arrival`, `bundle.*` and `license.sync` are the server's; a change bumps
+       every channel that takes the upstream, of any tenant, whose tenant is not being deleted (a
+       follow, a rule, a release: `Tx.ChannelsTaking`) *(drafting: the snapshots that read the
+       upstream)*.
      - **Arrivals (P22)**: `release.PlaceArrivals(source, names, only)` and `Tx.SourceChannels`: a
        tenant's own source's publication is placed at once in its tenant's channels; an upstream's
        arrival in the passthrough channels that follow it and, for a lazy or pull-through fetch, the
        asking channel; every other channel by the placement pass, which skips suspended and deleting
-       tenants. A lazy run's asked cells are no longer placed as they land *(drafting: a run asks for
-       no channel; the request's retry finds the build placed by the pass, or fetched by its own
-       ask)*.
+       tenants. A lazy run places its asked cells in no signed channel; a first install answers `200`
+       or `503`, never `404`, while its build is coming or already landed *(coordinator, review)*:
+       `Puller.Ask` answers coming on the plain path when the cell's record holds a body (landed or
+       unchanged: `AskState.BodyHash`) that the asking channel places by itself
+       (`store.PlacesArrival`: its rule of the name auto, or follow under an auto follow; or no rule
+       and an auto follow) and the tenant has not blocked, and the request's offer places it (the
+       fetch finds the cell unchanged, a `304`); an unchanged fetch is remembered for its asking
+       channel only (`flightKey`), so another tenant's first request is offered and placed, not
+       refused for `upstreams.negative_ttl`.
      - **Admission (P23)**: the lazy gate is keyed `ask <asking tenant> <host>`; `u.TenantID !=
        m.TenantID` goes. `limits.ceilings.upstreams` counts the server's upstreams ("the server holds
        at most N upstreams"); `upstream_cells` stays per upstream (`Tx.UpstreamCells`); `tenant_cells`
@@ -2650,6 +2670,11 @@ and works after it, in the interim written with it. No new test waits out a real
        removal still drops every follow of the upstream, `follow.clear` in each tenant (the Design's
        "rules and follows of it go"; a removed upstream never fits again) *(drafting)*. A tenant-side
        follow of an unfit upstream is still refused (`followPassthrough`, `CreatePassthrough`).
+       Nothing is placed into a passthrough channel while its upstream does not fit it *(coordinator,
+       review)*: `insert` checks it under the shared upstream lock (`errUnfit`), and `PlaceArrivals`,
+       `PlaceFollow` and `placeRule` skip the channel, the pass recording no look; fit again, `renew`
+       makes the channel's follow and rules looked at afresh (`Tx.LookAgain`), and the pass places
+       what arrived meanwhile with the upstream's visibility then.
      - **Credentials**: `credentials[].tenants` goes (a file that sets it is refused), with
        `Registry.For`'s tenant, the resolver's and `MayPublish`'s, the interim rule `mayName` and
        `upstream add`'s credential-row request check; `bundle_keys[].tenants` and
@@ -2671,39 +2696,41 @@ and works after it, in the interim written with it. No new test waits out a real
        the licence import's `400` and `CreatePassthrough`'s "another tenant's" answer go: any tenant's
        channel follows, rules, places and licenses any upstream. A placement by hand of a removed
        source's build is refused for every tenant (`leftover`: a removed upstream is no tenant's)
-       *(drafting)*. The catalogue's sources list names every live upstream besides the sources with a
-       build and the tenant's own source, `own` true on the tenant's own source only *(drafting: the
-       upstreams are few, under `limits.ceilings.upstreams`)*. A tenant's principal writes an
-       upstream's entry's metadata nowhere (`403` `forbidden`, "an upstream, the server's"); `PUT
-       /api/v1/catalogue/{source}/extensions/{ext}/meta` is a server administrator's write of any
-       source's entry *(drafting: `PUT` only; read on a tenant's route)*, and so is a server
-       administrator's (or the operating system's) write on a tenant's route of a source not the
-       tenant's own, as a document's is (5b-2), so `kista admin catalogue meta <tenant>
-       upstream:<name>` writes it *(drafting)*; under the source's lock, told at the server and, for a
-       tenant's source, in its tenant while it is writable.
+       *(owner: "no new ones")*. The sources list names the sources with builds, the caller's own
+       tenant and every live server upstream, `own` true on the tenant's own source only *(owner,
+       2026-12-10)*. A tenant's principal writes an upstream's entry's metadata nowhere (`403`
+       `forbidden`, "an upstream, the server's"); `GET` and `PUT
+       /api/v1/catalogue/{source}/extensions/{ext}/meta` are a server administrator's, any source's
+       entry, a deleted tenant's too (`ResolveAnySource`), and `kista admin catalogue meta <source>
+       <name>` without a tenant takes that route *(coordinator, review)*; a server administrator's (or
+       the operating system's) write on a tenant's route of a source not the tenant's own stays the
+       server's write, as a document's is (5b-2) *(coordinator, review)*; under the source's lock,
+       told at the server and, for a tenant's source, in its tenant while it is writable.
      - **The intake consults no tenant's block** (Design, Sources): `Ingest` loses the tenant's block
        check, so no intake records a cell `blocked` any more; the outcome stays in the cells filter's
        list *(drafting: 5c's console and API rework drops it)*; a block acts at placement and serving.
      - **Bundles (P26)**: uploads and imports are the server's (`/api/v1/bundle-uploads…`,
        `/api/v1/bundle-imports…`, `serverAdmin`; the tenant's routes `404`); `bundles.max_uploads`
        counts the server's uploads not yet imported, and one upload imports at a time on the server
-       (`kista/bundle-upload-import`, as one a tenant before) *(drafting)*; an import's targets are
-       the server's active bundle-mode upstreams; a plan names no tenant and the manifest's plan
-       tenant informs only (`ImportOptions.AnyTenant`, `UploadOptions.AnyTenant`, `ErrBundleTenant`
-       and the refusal go; `bundle.Plan.Validate` takes an empty tenant); an export reads the server's
-       upstreams and, for a repository source whose prefix is `<public_url>/<tenant>/<channel>` on
-       this server, that tenant's channel; a channel's source carries the licences its tenant serves,
-       an upstream's the server rows *(drafting)*; an export no longer refuses a body some tenant
-       blocked. `bundle.*` events are the server's, their subjects `import:<id>`, `upload:<id>`,
-       `manifest:<id>`.
+       (`kista/bundle-upload-import`, as one a tenant before) *(coordinator, review: accepted)*; an
+       import's targets are the server's active bundle-mode upstreams; a plan names no tenant and the
+       manifest's plan tenant informs only (`ImportOptions.AnyTenant`, `UploadOptions.AnyTenant`,
+       `ErrBundleTenant` and the refusal go; `bundle.Plan.Validate` takes an empty tenant); an export
+       reads the server's upstreams and, for a repository source whose prefix is
+       `<public_url>/<tenant>/<channel>` on this server, that tenant's channel; a channel's source
+       carries the licences its tenant serves, an upstream's the server rows only (P26) *(coordinator,
+       review: accepted)*; an export no longer refuses a body some tenant blocked. `bundle.*` events
+       are the server's, their subjects `import:<id>`, `upload:<id>`, `manifest:<id>`.
      - **Bootstrap sugar (P27)**: a section's upstream is a server upstream made when none of its name
-       exists, reused when one has the section's spec (`Same`), refused at plan time when its spec
-       differs ("an upstream of the name exists on the server"); its follow in the section's channel
-       is a plan item of its own, checked as `SetFollow` checks it and made after the upstream; an
-       upstream whose DuckDB versions the same section registers is checked without them
+       exists, reused when one has exactly the section's spec (`Same`: its keys, platforms and
+       allowlist equal, not a part of them *(coordinator, review)*), refused at plan time when its
+       spec differs ("an upstream of the name exists on the server"); its follow in the section's
+       channel is a plan item of its own, checked as `SetFollow` checks it and made after the
+       upstream; an upstream whose DuckDB versions the same section registers is checked without them
        (`CheckSource`, the versions planned), as `CheckAddAll` would refuse versions not registered
-       yet; the count is the server's; `credential` names a file entry (checked at load) or a
-       credential row (checked at plan time) *(drafting)*.
+       yet; every upstream the section would make, that one included, counts against
+       `limits.ceilings.upstreams` at plan time *(coordinator, review)*; `credential` names a file
+       entry (checked at load) or a credential row (checked at plan time) *(drafting)*.
      - **CLI**: `kista admin upstream …` and `bundle plan|import|export|list|show|reset` take no
        tenant; the tenant's form (one positional more) and `bundle import -any-tenant` exit `2`,
        naming the form (`tenantForm`); `upstream credentials` lists no file entry's tenants; `bundle
@@ -2742,15 +2769,14 @@ and works after it, in the interim written with it. No new test waits out a real
        one build, placed in both by the pass, the run and the arrival at the server; lazy asks gated
        per asking tenant and placed in the asking channel), `TestAdmitPerTenant` over one upstream
        asked by two tenants, P25 in `TestCreatePassthrough`, `TestPassthrough` and `TestFetchModes`,
-       `TestCredentialRowServerOnly` and `TestLazyRunLeavesPlacementToPass`; the API's
-       (`/api/v1/upstreams…` and the bundle routes, the tenant's `404`; the server's metadata route;
-       `TestPassthroughRoute`'s `follow.unfit` and `follow.fit`; `TestServerLicenceRoutes`' events in
-       the serving tenant; `TestWireFixtures`' plan `.tenant` and manifest `.plan.tenant` listed as
-       removed members); the CLI's `TestTenantFormRemoved`; the bootstrap's
-       `TestBootstrapUpstreamsShared`; the app's egress warning; e2e `upstream`, `lazy`, `bundle`,
-       `catalogue`, `follow`, `relay`, `names` and `licensebundle` (helpers `addUpstream`, `place`,
-       `syncUpstream`); the console's unit tests and the Playwright specs `bundles`, `distribution`,
-       `surfaces`, `k4` and `licenses`.
+       and `TestCredentialRowServerOnly`; the API's (`/api/v1/upstreams…` and the bundle routes, the
+       tenant's `404`; the server's metadata route; `TestPassthroughRoute`'s `follow.unfit` and
+       `follow.fit`; `TestServerLicenceRoutes`' events in the serving tenant; `TestWireFixtures`' plan
+       `.tenant` and manifest `.plan.tenant` listed as removed members); the CLI's
+       `TestTenantFormRemoved`; the bootstrap's `TestBootstrapUpstreamsShared`; the app's egress
+       warning; e2e `upstream`, `lazy`, `bundle`, `catalogue`, `follow`, `relay`, `names` and
+       `licensebundle` (helpers `addUpstream`, `place`, `syncUpstream`); the console's unit tests and
+       the Playwright specs `bundles`, `distribution`, `surfaces`, `k4` and `licenses`.
      - **Interims closed**: every "until 5b-6" of 5b-1 (a tenant's upstream purge, a second upstream
        of a taken-back repository), 5b-2 (another tenant's upstream's documents), 5b-3 (the relay's
        tenant, `license.sync`'s tenant, the candidates), 5b-4 (`tenants`, P20), 5b-5 (the `400`s,
@@ -2759,6 +2785,48 @@ and works after it, in the interim written with it. No new test waits out a real
        `follow.clear`; a deleted tenant's name "is no source" but on the licence routes of a tenant
        that has to do with it) and ends its leftover rule: no tenant places a removed upstream's
        leftover, its own or another's.
+     - **The review's decisions** *(coordinator, review of 5b-6, 2026-12-10: three reviews, no
+       blocker; applied, each marked above where it changed what is built)*:
+       - **The fan-out** *(coordinator, review)*: the upstream's lock shared for its inserts (above);
+         `Placer.Once` looks at `catalogue.placement_workers` channels at once (default 4, `1..256`, a
+         setting: `release.DefaultPlacementWorkers`), each under its own placement lease; an arrival
+         kicks the pass (`Service.SetKick`, `Placer.Kick`: `PlaceArrivals` calls it once it placed
+         where it places at once; kicks while one waits are one), which then looks at the other
+         channels at once rather than at its minute; `DueFollows` and `DueRules` look at a follow or a
+         rule again only for builds since its last look that the channel has no release of, so a pass
+         with nothing new is cheap (the look still records its start less `placeSkew`, which a late
+         commit needs). Measured on PostgreSQL (a local container): 300 tenants, a signed channel each
+         following one repository upstream of 10 names (301 channels, 3,010 releases): a new version
+         of every name is in every channel 28 s after the run (0.25 s) with 4 workers, 89 s with 1, 26
+         s with 8; an idle pass takes 0.1 s; a sweep 10 s with 4 workers.
+       - **Lazy serving** (P22), **passthrough** (P25), **the add lock** (P23), **the bootstrap**
+         (P27), **the metadata route** and **SQL Server's 0075**: above.
+       - **`Remove`** *(coordinator, review)*: it marks the source removed first
+         (`Tx.RemoveUpstreamSource`), then reads the followers and the channels taking it; its leases'
+         rows (`kista/upstream/<id>` and its cells', `kista/licenses/upstream/<id>`) are deleted in
+         its transaction, held or not; the reaper's dead branch of `DeleteExpiredLeases` (an
+         upstream's cell leases) and `RunLeases`' tenant go.
+       - **Tests** *(coordinator, review)*: `TestUpstreamCeilingConcurrent` (eight concurrent adds, a
+         ceiling of two, on every engine), `TestSharedLocks` (PostgreSQL and SQL Server: two shared
+         holders at once, the exclusive waiting for both), `TestPassLooksAndKick` (no follow due once
+         placed; a kicked pass places before its hour), `TestLazyFirstInstall` and
+         `TestLazyTenantsServed` (in place of `TestLazyRunLeavesPlacementToPass`: a run-held lease,
+         then a retry served; three tenants asking one cell, each served on its retry), `TestLazyAsk`
+         (a recorded body coming; a manual rule or a block not), `TestPassthrough` (a build landed
+         while the upstream is private, served once it is public), `TestRemoveDeletesLeases`,
+         `TestBootstrapUpstreamCeiling` and `TestUpstreamDiff` (an equal spec only), the API's server
+         metadata `GET` and a deleted tenant's, the CLI's `catalogue meta` without a tenant; and the
+         reviews' probes made tests: `TestChannelsTakingServing` (every branch, a deleting tenant),
+         `TestArrivalSkipsSuspendedAndDeleting`, `TestPassSkipsSuspended`, `TestUpstreamLocks`,
+         `TestPassthroughFollowRefusals` (a repository and a pull-through core upstream refused by
+         `SetFollow`), `TestImportPlanTenantInforms`; the relay's `Sync` and `LastSync` refused to a
+         tenant's principals, `TestEntryMetaAccess` asserting `authz.ErrDenied`, `serverWideLazy` with
+         `TenantPerMinute: 1`, `TestCredentialRowServerOnly` re-reading the upstream, no token in the
+         upstream's answers, and `TestEgressHostsAPI`'s count restored. Each kills the reviews' mutant
+         of it (M2, M3, M11, M14, M15 and the store branches').
+       - **Accepted, no change** *(coordinator, review)*: `leftover` always refuses *(owner: "no new
+         ones")*; one bundle upload imports at a time on the server; an export carries an upstream
+         source's server rows (P26); server rows come from the relay or a bundle only (P17).
 
 About 7,400 lines written and 5,750 removed: above the Delivery row's, since each service's server
 routes land with it (P2).
@@ -2766,13 +2834,14 @@ routes land with it (P2).
 **What a tenant reads (from 5b-5).**
 
 - Every source, removed ones included, by label and kind (P24; as built, the list names those with a
-  build and the tenant's own, marked `own` *(owner, 2026-12-10)*, any other named by typing it);
+  build, the caller's own tenant, marked `own`, and every live server upstream *(owner, 2026-12-10;
+  the upstreams from 5b-6)*, any other named by typing it);
   every entry's names, summary,
   icon and links, its versions; every build's facts: version, platform, ABI, DuckDB version or C
   API, body hash and length, visibility, arrival, and whether it is taken back.
 - Of its own: its channels' rules and follows, delays, placements ("where released"), decisions,
-  blocks, licences (its rows and the server rows it serves), its visibility rows, statistics and
-  events.
+  blocks, licences (its rows, and every server row: listed in every tenant from 5b-6, one it serves
+  marked so), its visibility rows, statistics and events.
 - Hidden: another tenant's channels, rules, delays, releases and placements, blocks, decisions,
   licences, visibility rows, keys, grants, principals, statistics and events; who posted another
   source's build or metadata (`created_by`, `provenance`, `publisher_key_id`, `set_by`); a
@@ -2786,8 +2855,9 @@ routes land with it (P2).
 **What 5c then does**: the server's builds route
 (`POST /api/v1/catalogue/{source}/extensions/{ext}/builds`); the CLI for the server's documents, visibility and credentials (the licence rows' landed in 5b-3); the read by
 source (`GET /api/v1/stats/downloads?source=`); the catalogue's reads for channel administrators; a
-removed source's name in place of `upstream:(removed)` (Q13); the console: server forms for upstreams
-and credentials, take-backs, documents and visibility, the upstream page's followers, the keys list as
+removed source's name in place of `upstream:(removed)` (Q13); the console: the server's credentials
+forms (its Upstreams and Bundle uploads moved in 5b-6), take-backs, documents and visibility, the
+upstream page's followers, the keys list as
 `publishers.tenant_keys` allows, Sources, Pipeline, Licenses and Limits reworked; the docs of these
 surfaces; the bootstrap rewritten (server sections for upstreams and credentials; a tenant's rules
 and follows with their modes, its keys, a passthrough channel following an upstream made elsewhere),
@@ -2848,7 +2918,8 @@ organisation's own source (`PUT …/channels/{c}/sources/{name}` with `tenant:<t
 organisation>`, or `PUT …/channels/{c}/follows/tenant:<the developer organisation>`), which the
 placement pass then places into the customer's channel; every tenant reads every source's entries
 (`GET …/tenants/{t}/catalogue`, by source and name) and the sources (`GET
-…/tenants/{t}/catalogue/sources`: those with a build, plus their own); a customer's own licence names the developer organisation's entry
+…/tenants/{t}/catalogue/sources`: those with a build, their own tenant and, from 5b-6, every live
+server upstream); a customer's own licence names the developer organisation's entry
 (`?source=tenant:<the developer organisation>`), verified against the keys of the builds its channels
 released; an upstream's name is unique on the server (`409`), and the server's routes name an upstream
 `upstream:<name>`, a removed one `upstream-id:<id>` (they took `upstream:<id>` before); a release of
@@ -2880,7 +2951,11 @@ every tenant (a tenant lists them, `level` server) and their changes are told in
 channels serve the entry; a credential row's `used_by` names upstreams only; kista refuses
 `upstreams.credentials[].tenants`, `upstreams.bundle_keys[].tenants`,
 `upstreams.bundle_sources[].tenants` and `limits.ceilings.tenant_cells`, so Enterest's kista
-configuration (`deploy/kind/kista.yaml`) drops any of them in the one-step pin move.
+configuration (`deploy/kind/kista.yaml`) drops any of them in the one-step pin move. In Enterest's
+repository *(coordinator, review of 5b-6)*: `internal/kista/watch.go:186` (`TenantInventory` reads
+`tenants/{t}/upstreams`, now `404`, which breaks the tenant watch: read `/api/v1/upstreams` with the
+server token, or the catalogue's sources), `e2e/orgplans_test.go:98` and `acts_test.go:265` (an
+organisation's upstream on the tenant's route) move to the server's routes.
 
 **Points for the coordinator** *(drafting)*: the simplest choice consistent with the spec, then the
 alternative. *(coordinator, review, 2026-12-09)*: the plan's review decided P4 (the bump in the
@@ -2999,7 +3074,13 @@ take-backs.
   `publish` holder's (the verb goes in phase 5b-1); a CI identity publishes with a key, a signed
   request *(coordinator, review of the plan of phase 5b)*.
 - **Residual leaks, accepted.** A lazy fetch's time tells whether another tenant asked first.
-  A first install answers `200` or `503` by what the server already holds.
+  A first install answers `200` or `503`, never `404`, while its build is coming or already in the
+  catalogue (another tenant's ask or a run brought it): `503` until the request's offer places it
+  in the asking channel *(coordinator, review of 5b-6)*.
+- **A manual rule on a lazy upstream asks too** *(coordinator, review of 5b-6)*: a first request of
+  the name fetches the cell into the catalogue though the channel places nothing (its retry is
+  answered as any miss); the builds landed so count toward the upstream source's backlog, shared by
+  every tenant, which the operator bounds with `catalogue.max_bytes`.
 - **The server administrator holds** every upstream, credential and take-back, writes
   licences, visibility and reports, and may change a passthrough channel's upstream under it:
   the channel then fails closed.
@@ -3060,10 +3141,10 @@ take-backs.
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6) |
-| 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant (phase 5b-6) |
+| 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant, and an export carries an upstream source's server rows, a channel's the licences its tenant serves (phase 5b-6) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6) |
-| 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3) |
+| 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3); a server row verifies against its upstream's keys server-wide, and an export carries an upstream source's server rows only, never a tenant's import (phase 5b-6) |
 | 0022 | The kit publishes into the catalogue |
 | 0023 | One publisher per tenant: the tenant |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
