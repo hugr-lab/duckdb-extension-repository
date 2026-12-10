@@ -227,15 +227,17 @@ No migration: the schema stays at 76. No route or command changes.
   section with `kista admin bootstrap -accept` (or start from a fresh store). A section without
   `upstreams` keeps its digest, because the new members are left out of it while unused: it needs
   nothing. The sections the Azure template and the Marketplace application write have no upstreams.
-- **New in a channel**: a signed channel's `hold`, `follows` and `rules`, and a passthrough channel's
-  `upstream`, an upstream of the section's or one the server has. Each is planned (`hold
+- **New in a channel**: a signed channel's `hold`, `follows` and `rules`, and a passthrough
+  channel's `upstream`, an upstream of the section's or one the server has. Each is planned (`hold
   <channel>`, `follow <channel> <source>`, `rule <channel> <name>`, `passthrough <channel>
   upstream:<name>`), checked as `channel hold`, `channel follow`, `channel source` and `channel
-  create -upstream` check it, and made after the grants: the holds, then the rules, then the follows.
-  One that exists with other settings is refused, nothing written; a hold cleared to none, a rule a
-  follow wrote and one naming a removed source count as absent and are made. A follow is `auto` and a
-  rule `manual` unless the section says otherwise, as the API has them. A hold is a duration, as the
-  API takes it (`24h`, `0` for none; not the CLI's `2d`), up to `limits.ceilings.max_hold`.
+  create -upstream` check it, and made after the grants: the holds, then the rules, then the
+  follows. One that exists with other settings is refused, nothing written; a hold cleared to none
+  and a rule naming a removed source count as absent and are made, and a rule a follow wrote that
+  names the section's source takes the section's mode (one naming another source is refused). A
+  follow is `auto` and a rule `manual` unless the section says otherwise, as the API has them. A
+  hold is a duration, as the API takes it (`24h`, `0` for none; not the CLI's `2d`), up to
+  `limits.ceilings.max_hold`.
 - **The plan**: an upstream's item no longer names a channel, and a follow that exists is `same`
   (it had no item). A section of `upstreams` alone, with or without `versions`, is the server's: its
   upstreams are made and the section is recorded without a tenant.

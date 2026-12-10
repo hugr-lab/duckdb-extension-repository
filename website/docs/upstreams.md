@@ -234,10 +234,13 @@ exactly, not a part of them), whichever section made it, and refused at plan tim
 would make counts against `limits.ceilings.upstreams` when it is planned; `credential:` names a
 server credential, a file entry checked at load or a credential row checked at plan time. A follow
 that exists in another mode, a rule naming another source or in another mode, another hold, and a
-passthrough channel following another upstream are refused, nothing written. A new mirror is due at
-once. Upstreams wanted later are added here, as above: the bootstrap is not a reconciler, and a
-restart does not make a channel follow its upstream again once the follow was removed (only an apply
-does, after `-rearm` and with `-adopt`).
+passthrough channel following another upstream are refused, nothing written. Three are made over
+what exists: the section's hold on a channel holding none, the section's rule in place of one naming
+a removed source, and the section's mode on a rule a follow wrote that names the section's source
+(one naming another source is refused). A new mirror is due at once. Upstreams wanted later are
+added here, as above: the bootstrap is not a reconciler, and a restart does not make a channel
+follow its upstream again once the follow was removed (only an apply does, after `-rearm` and with
+`-adopt`).
 
 ## Changing an upstream
 

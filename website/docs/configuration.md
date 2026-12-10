@@ -974,7 +974,7 @@ bootstrap:
       kind: signed                       # signed (needs key) or passthrough
       versions: [v1.4.1]                 # added to the channel, never removed
       key: azure:kista-channel/<version> # a signer reference: the channel's first, active key
-      hold: 24h                          # optional, as channel hold: the channel's delay, a duration (0 for none)
+      hold: 24h                          # optional, as the API's hold (a Go duration; not the CLI's 2d): the channel's delay, 0 for none
       follows:                           # optional, as channel follow: tenant:<name> or upstream:<name>
         - { source: "tenant:main" }      # mode auto (the default) or manual
         - { source: "upstream:vendor", mode: manual }
@@ -1004,8 +1004,8 @@ bootstrap:
       prefix: https://repo.example.com/vendor/prod
       keys: ["sha256:<fingerprint>"]     # pinned: one of them signs the source
       credential: vendor                 # optional: a file entry (upstreams.credentials) or a credential row
-      mode: mirror                       # or pull-through
-      fetch: eager                       # a mirror's: eager (default) or lazy (spec 0032), which a channel with a hold never asks
+      mode: mirror                       # or pull-through, which a channel with a hold never asks
+      fetch: eager                       # a mirror's: eager (default) or lazy (spec 0032), which a channel with a hold never asks either
       platforms: [linux_amd64]
       extensions: [ { name: acl } ]
       duckdb_versions: [v1.4.1]          # optional: its own matrix, each registered (the section's or the server's; a dev one for a repository upstream only); default the server's
@@ -1068,9 +1068,11 @@ bootstrap:
   section's, or one the server has); the section's tenant and upstreams count as made, and a deleted
   tenant "was removed". A source whose names are of another package type than a channel that exists
   is refused, as the API refuses it. One that exists the same is `same`. One that is absent is made:
-  a new channel's, or one removed or cleared since; a rule a follow wrote (mode `follow`) and one
-  naming a removed source (which counts as none) are absent too, and the section's rule takes them
-  over. One that exists otherwise is refused (`its mode differs`, `its source differs`, `its hold
+  a new channel's, or one removed or cleared since; a rule naming a removed source counts as none
+  too, and the section's rule takes it over. A rule a follow wrote (mode `follow`) is taken over when
+  it names the section's source, its mode alone changing; naming another source it differs (`its
+  source differs (it is <source>, a follow's rule, …)`), since taking it over would stop serving the
+  name. One that exists otherwise is refused (`its mode differs`, `its source differs`, `its hold
   differs`): the bootstrap never changes what an administrator set, except a hold an administrator
   cleared to none, which the store does not tell from none ever set (`-rearm` then `-adopt` sets the
   section's hold again). After the grants every hold is set first, so a rule's or a follow's first
@@ -1099,9 +1101,10 @@ bootstrap:
   The record is `pending` from before its first write. The next start goes on with the tenant it
   made, and creates only what is still absent.
 - **Once.** The record (table `bootstrap`) keeps the applied section and its digest. The digest is
-  taken with defaults filled in (a follow's mode, a rule's, an upstream's visibility) and Azure and
-  Cloud KMS key versions left out, so writing a default out, or a redeployment that renders a new
-  key version, is no change. When the section changes later:
+  taken with defaults filled in (a follow's mode, a rule's, an upstream's visibility), a hold written
+  as Go writes the duration (`24h0m0s`), and Azure and Cloud KMS key versions left out, so writing a
+  default out, a hold otherwise (`1440m`), or a redeployment that renders a new key version, is no
+  change. When the section changes later:
   - `serve` logs one warning and starts;
   - `kista admin bootstrap` exits `1`, naming the changed fields, until `-accept`.
 
