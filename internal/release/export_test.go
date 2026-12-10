@@ -179,6 +179,10 @@ func Retire(rels []store.Candidate, capis map[string][]store.CAPI, pins []store.
 	return retired, kept, keptBy
 }
 
+// SetAfterPass sets a hook Run calls after each pass it makes, with the kicked sources it looked at
+// (nil for a timed pass), so a test waits for a pass to end instead of sleeping. Set it before Run.
+func SetAfterPass(p *Placer, f func(kicked []string)) { p.afterPass = f }
+
 // SetBeforeInsert sets a hook run between a rule's look and its inserts (spec 0053 phase 4c), with
 // the rule's name and the versions the look chose.
 func SetBeforeInsert(s *Service, f func(name string, versions []string)) {
