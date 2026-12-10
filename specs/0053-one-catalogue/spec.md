@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says) and 5c-2 (the server's reads: downloads by source, an upstream's followers) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says) and 5c-2 (the server's reads: downloads by source, the channels taking an upstream) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -3429,7 +3429,8 @@ to four times the first estimates *(coordinator, review)*.
        other parameter `400` (a filter is never ignored) *(coordinator, review)*. `source` resolves by
        `ResolveAnySource`; an empty value is none, as the take-backs list reads it, and the labels are
        deduplicated before they resolve; one no form resolves is `404`, its detail naming it (quoted,
-       at most 80 bytes) and the forms *(coordinator, review)*; repeated sources are summed unless
+       at most 80 bytes, cut at a rune's start *(coordinator, post-PR review)*) and the forms
+       *(coordinator, review)*; repeated sources are summed unless
        `group` holds `source`. Omitted, every source is read and `source` joins `group`; `channel`
        brings `tenant` (the answer's `group` lists both), `version` brings `extension`, as the
        tenant's read; a dimension named twice is read once, in both reads *(coordinator, review)*.
@@ -3455,7 +3456,8 @@ to four times the first estimates *(coordinator, review)*.
        sources' rows (removed ones too; every stored source has one, 5c-1) are named when they fit
        one chunk, so the read takes the `(source, day)` index too; past one chunk, one read without a
        source condition, the planner choosing *(coordinator, review: one statement, not hundreds;
-       the first build named them in as many chunks as it took)*.
+       the first build named them in as many chunks as it took)*, which leaves out a count without
+       its source (`d.source <> ''`), as the named read does *(coordinator, post-PR review)*.
      - **The bounds** *(owner, 2026-12-10)*: `maxStatsDays` (366) and `maxStatsRows` (100,000) stay
        constants, the API's bounds on one answer; the rows' bound is read through a handler field
        (`statsRows`) a test lowers (`SetStatsRows`).
@@ -3479,15 +3481,20 @@ to four times the first estimates *(coordinator, review)*.
        (`upstream-id:<id>` as given, any other as `upstream:<name>`), an unresolved one `404` as every
        upstream route's unknown name; `store.UpstreamChannels` is `ChannelsTaking`'s three clauses
        (now one constant, `takingSource`, for both) with the follow's mode and two counts: `rules`,
-       the channel's rules naming the source with a mode of their own (`mode <> 'follow'`: not the
-       rules a follow wrote) *(coordinator, review)*, and `releases`, its release rows of the source
-       in any state *(drafting)*; a deleting tenant's channels left out. `takesType` answers `false`
+       the channel's rules naming the source that are its own (`mode <> 'follow'`: not the rules a
+       follow wrote) *(coordinator, review)*, and a follow's once the channel no longer follows the
+       source (`OR NOT EXISTS` its follow: `RemoveFollow` keeps them, acting as `manual`)
+       *(coordinator, post-PR review)*, and `releases`, its release rows of the source in any state
+       *(drafting)*; a deleting tenant's channels left out. `takesType` answers `false`
        for the route before the upstream routes' prefix: `?type=` is `400`.
      - **Cursors** *(coordinator, review)*: `page()` refuses a cursor that does not decode to valid
        UTF-8 without NUL, on every paged route, `400` "the cursor is not one this server returned";
        the four cursors that joined their parts with NUL join them with `\n`: an upstream's cells
        (`listCells`), a group's members of several types (`\n` sorts below every character of a name,
-       as NUL did), a channel's pins (`store.PinKey`) and its retention plan (`planKey`).
+       as NUL did), a channel's pins (`store.PinKey`) and its retention plan (`planKey`). A principal's
+       value is valid UTF-8 (`cleanValue`, which a grant's principal and a claim's values pass), so the
+       principals' list never answers a cursor a request could not send back *(coordinator, post-PR
+       review)*.
      - **CLI**: `upstream channels <name|upstream-id:<id>>` (`TENANT CHANNEL FOLLOW RULES RELEASES`,
        `-` for no follow), paged by 500 as `upstream cells`, the first page before the table (an
        unknown upstream exits `1`); the usage lists it.
@@ -3505,8 +3512,10 @@ to four times the first estimates *(coordinator, review)*.
        downloads and installers; chunks of two: a source named twice across a chunk's end read once,
        every source past one chunk read without a source condition; more stored rows than the bound
        answered under it, one more row past it, an unknown dimension and none `ErrInvalid`; a
-       deleting tenant and a day out of range left out) and `TestUpstreamChannels` (every engine:
-       each clause alone and together with the counts, a follow's rules not counted, a channel
+       deleting tenant and a day out of range left out; a count without its source left out of the
+       read of every source, named or not) and `TestUpstreamChannels` (every engine: each clause
+       alone and together with the counts, a follow's rules not counted while it follows, counted
+       once it is unfollowed and with no follow, a channel
        taking another source or none unlisted, a deleting tenant, pages of three, the pages capped);
        the upstream service's `TestUpstreamReaders` (the channels read by its name and its id: a
        tenant's auditor, administrator and anyone else `ErrDenied`, a server administrator
@@ -3527,7 +3536,8 @@ to four times the first estimates *(coordinator, review)*.
        cells by three as at once; a group's members of two types by one), `TestRetentionRoutes`
        (the plan's next page by its cursor), `TestUsageStatistics` (`too-many-rows`),
        `TestTooManyRows` (the separators, the problem), `TestAuditReads` (the two reads `404` to an
-       auditor and a tenant administrator); the CLI's `upstream channels` in `TestAdminCLI` (the
+       auditor and a tenant administrator), a long label's detail cut at a rune's start; the auth's
+       `TestPrincipalValueUTF8` (three principals not UTF-8 refused, a claim's value dropped); the CLI's `upstream channels` in `TestAdminCLI` (the
        table, a rule and a follow, the id form, a removed upstream's rule, the usage errors); the
        audit registry lists `upstream.Service.Channels` as a read *(drafting: the statistics read is
        the store's, as the tenant's, so the registry has one method)*.
@@ -3544,8 +3554,11 @@ to four times the first estimates *(coordinator, review)*.
        a follow's rules counted, the cursor taken inclusively or the next one from the page's first
        channel (pages of two) *(coordinator, review: M8)*, the service's server check dropped (the
        service test) *(coordinator, review: M1)*, `page()` without its UTF-8 check or its NUL check,
-       each of the four lists' cursors joined by NUL again (cells, members, pins, the plan), and the route admitting any server token for the statistics (a
-       server token that is no administrator's reads them). Equivalent, as expected: the channels'
+       each of the four lists' cursors joined by NUL again (cells, members, pins, the plan), and the
+       route admitting any server token for the statistics (a server token that is no administrator's
+       reads them); after the post-PR review, a follow's rules never counted once unfollowed, the
+       unnamed read with the count without a source, `cleanValue` without its UTF-8 check and the
+       detail cut mid-rune. Equivalent, as expected: the channels'
        route admitting any server token (M2), its service refusing such a caller all the same; every
        source named past one chunk, or never named (the same rows: the choice is the read's cost).
      - **Enterest** (its repository's, after this pull request): `internal/worker/counts.go` and
@@ -3799,8 +3812,8 @@ to four times the first estimates *(coordinator, review)*.
      failing), `lastrun.test.tsx`; Playwright `k4.spec.ts` (a row added, checked, its outcome shown,
      changed and removed, with `web/console/e2e/run.sh`'s client key).
    - **Enterest**: its "Connect your own kista" prints the block in this syntax.
-8. **5c-8, the console: take-backs, followers and the server's reports** (about 1,700 written, 300
-   removed). The server's menu (`web/console/src/screens/Server.tsx:56-63`): Tenants, DuckDB
+8. **5c-8, the console: take-backs, the channels taking an upstream and the server's reports**
+   (about 1,700 written, 300 removed). The server's menu (`web/console/src/screens/Server.tsx:56-63`): Tenants, DuckDB
    versions, Upstreams, Bundle uploads, Credentials, **Take-backs**, Licences, Server events (spec
    0047 covers a tenant's sections only).
    - **Take-backs** (`TakeBacks.tsx`, new): `GET /api/v1/catalogue/take-backs` by page, `?source=`
@@ -3810,23 +3823,22 @@ to four times the first estimates *(coordinator, review)*.
      **Take back…** (source, name, version, reason: `POST
      /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back`, a second one's reason
      replacing the first).
-   - **An upstream's page** (`UpstreamView`, `:313`): **Followed by** (`GET …/channels`, as 5c-2
-     built it *(coordinator, review of 5c-2)*: tenant,
-     channel, follow mode, rules and releases, each linking to the channel's Sources tab in the
-     server's view of its tenant); the confirmations of its removal and of making it private or lazy
+   - **An upstream's page** (`UpstreamView`, `:313`): **Channels** (`GET …/channels`, as 5c-2 built
+     it *(coordinator, review of 5c-2)*: tenant, channel, follow mode, rules and releases, each
+     linking to the channel's Sources tab in the server's view of its tenant); the confirmations of its removal and of making it private or lazy
      count them (`Upstreams.tsx:15`'s "not read here until 5c" goes). Its embedded uploads stay gone
      (Bundle uploads is the server's page).
    - **The server's reports** (P42) *(coordinator, review)*: in the server's view of a tenant, the
      Reports card (`Reports.tsx`' `ReportsBlock`) lets a server administrator attach on any source's
      release, a report among the kinds (the tenant's route as the server's write, 5b-2).
    - **Routes, CLI, bootstrap, deploy**: none.
-   - **Docs**: `console.md` (Take-backs, Followed by, a server administrator's reports),
+   - **Docs**: `console.md` (Take-backs, Channels, a server administrator's reports),
      `upstreams.md#take-backs`, `attachments.md`, `upgrading.md`.
    - **Tests**: unit `takebacks.test.tsx` (beside the tenant's `takeback.test.tsx`: the pages, a
-     lift, a take-back), `followers.test.tsx`, `reports.test.ts` (a server administrator attaching on
+     lift, a take-back), `channels.test.tsx`, `reports.test.ts` (a server administrator attaching on
      another source's release); Playwright `takebacks.spec.ts` on a fixture of its own that
      `web/console/e2e/run.sh` makes (a version no other spec reads: a server administrator takes it
-     back and lifts it, the tenant's mark coming and going), `distribution.spec.ts` (the followers
+     back and lifts it, the tenant's mark coming and going), `distribution.spec.ts` (the channels
      card).
    - **Enterest**: none (its console mounts a tenant's scope).
 9. **5c-9, the console: a tenant's area and its final sections** (about 2,400 written, 800 removed;
@@ -3967,10 +3979,11 @@ add`, `publisher …` and `tenant distributor-hold` (`upgrading.md` maps each to
 as `count − authenticated`, its own anonymity floor) *(5c-2, owner)*; a build is published with the
 server token on the tenant route, `POST /api/v1/tenants/{organisation}/catalogue/extensions/{ext}/builds`,
 when Enterest does not sign with the organisation's key (no second route: P32, owner), and such a
-build carries no key fingerprint, so a key's `take_back_since` never takes it back; an upstream's
-channels (its followers and the channels ruling or holding it) at `GET
-/api/v1/upstreams/{name}/channels` *(5c-2; renamed from `…/followers` in its review)*; a customer's channel administrator
-reads the catalogue with its own channels' rules, and entries' metadata and icons *(5c-3)*; its
+build carries no key fingerprint, so a key's `take_back_since` never takes it back; the channels
+taking an upstream (those following it, ruling its names or holding its releases) at `GET
+/api/v1/upstreams/{name}/channels` *(5c-2; renamed from `…/followers` in its review)*; a customer's
+channel administrator reads the catalogue with its own channels' rules, and entries' metadata and
+icons *(5c-3)*; its
 "Connect your own kista" prints the paste block's syntax (5c-7) and may print a bootstrap section
 *(5c-6, 5c-7)*; the twelve sections its menu draws after spec 0047, `publisher-keys` listed only while
 `tenant_keys` is on or the organisation holds a key *(5c-9, owner)*. In its repository besides:
@@ -4164,7 +4177,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a); the gate per host and asking tenant (phase 5b-6) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5); any upstream's (phase 5b-6) |
-| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6); statistics by `source` name a removed source by its form, installers keyed as downloads are (phase 5c-1); phase 2's read across tenants returns as the server's `GET /api/v1/stats/downloads`, daily, any source, `tenant` a dimension, no minimum (Enterest applies its own) (phase 5c-2) |
+| 0036 | Metadata by the entry's source; phase 2 goes; read by every tenant, written by the source's (phase 5b-5); an upstream's by a server administrator (phase 5b-6); statistics by `source` name a removed source by its form, installers keyed as downloads are (phase 5c-1); phase 2's read across tenants returns as the server's `GET /api/v1/stats/downloads`, daily, any source, `tenant` a dimension, no minimum (Enterest applies its own); the `unknown` label of a count without its source goes (phase 5c-2) |
 | 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4); `upstreams` counts the server's upstreams, `tenant_cells` goes (phase 5b-6) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |
