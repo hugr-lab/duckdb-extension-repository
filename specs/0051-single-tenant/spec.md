@@ -502,9 +502,10 @@ About 1,000 lines of code, 2,000 of tests, 800 of docs, scripts and templates.
   true` in the CI configurations that use several tenants or the long form: the kind job,
   `web/console/e2e/run.sh`, the air-gapped page and Terraform's `examples/trial.tfvars`; the Bicep
   template (and so `deploy/azure/managed-app-live.sh` and a Marketplace install) sets
-  `serve.default_tenant` to its section's tenant instead. PR 3 carries 0053's scripts (the chart's notes and a
-  bootstrap case, the kind job through a bootstrap, the live recipes following the tenant's own
-  source); PR 6 its templates (Bicep's and Terraform's bootstrap) and the removal of spec 0053's
+  `serve.default_tenant` to its section's tenant instead, so the single-tenant rule takes the name
+  the section gives until PR 6 drops the form's tenant-name field *(drafting)*. PR 3 carries 0053's
+  scripts (the chart's notes and a bootstrap case, the kind job through a bootstrap, the live
+  recipes following the tenant's own source); PR 6 its templates (Bicep's and Terraform's bootstrap) and the removal of spec 0053's
   history from every docs page but `upgrading.md`.
 - **Enterest**: `serve.multi_tenant: true` in its kista's configuration, before the upgrade.
   Nothing else: it manages through the API and builds long prefixes itself. Two things to check

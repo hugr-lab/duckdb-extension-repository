@@ -3687,8 +3687,8 @@ single-tenant form (its PR 6), beside the pages each 5c pull request changes for
   page's (`website/docs/deployment/air-gapped.md`, whose blocks `deploy/air-gapped/test.sh` runs),
   and Terraform's `examples/trial.tfvars` (`deploy/aws-ecs`, `deploy/gcp-gke`). The Bicep template
   (which `deploy/azure/managed-app-live.sh` deploys) sets `serve.default_tenant` to its section's
-  tenant, so a Marketplace install is single-tenant under the customer's name (P49,
-  *(coordinator)*); 5c-5's `TestTemplateBootstraps` holds it from then on.
+  tenant, so a Marketplace install is single-tenant under the customer's name (P49, *(drafting)*);
+  5c-5's `TestTemplateBootstraps` holds it from then on.
 - **0051's PR 3** (its grammar, the chart's notes and the scripts), with 5c's scripts:
   - **Helm**: `deploy/helm/kista/templates/NOTES.txt`'s first administration adds `ka channel follow
     prod tenant:acme` (in 0051's grammar); no value (`config` passes a `bootstrap` through);
@@ -3787,8 +3787,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 0050 (the paste block's printer), 0051 (its status, its grammar table, the bootstrap's rule, its PRs 2,
 3 and 6).
 
-**The points** *(drafting)*, each with its decision or, for those still open, the simplest choice and
-one alternative:
+**The points**, each with its decision; none is open:
 
 29. **P29** *(coordinator, review)* Nine pull requests in 5c, recalibrated to 5b's record: the server's
     reads apart from the channel administrators', the bootstrap's one rewrite in two, the server's
@@ -3831,9 +3830,8 @@ one alternative:
 44. **P44** *(owner, 2026-12-10)* Twelve sections, `publisher-keys` its own, listed only while
     `tenant_keys` is on or the tenant holds a key; no id changes; Design's row and spec 0047 amended.
 45. **P45** *(coordinator, review)* Dropped: Limits stays `channels` only, no `catalogue_bytes`.
-46. **P46** *(coordinator)* The home reads the sources the tenant has to do with (`homeSources`), any other
-    on demand; "In no channel" covers the former. Alternative: every source's entries on the home (the
-    catalogue unfiltered, 83 ms at 900 sources in 5b-5's probe, at every home load).
+46. **P46** *(coordinator)* The home reads the sources the tenant has to do with (`homeSources`), and
+    any other on demand; "In no channel" covers the former.
 47. **P47** *(coordinator, review)* A `bootstrap` variable in the Terraform recipes (0051's PR 6), the
     recipe's channel key put into each signed channel that names none, as Bicep does.
 48. **P48** *(coordinator, review)* The kind job through a bootstrap, its private build under a manual
@@ -3841,21 +3839,18 @@ one alternative:
     changed once in 0051's PR 3, re-runs guarded, run live once.
 49. **P49** *(coordinator, review)* The Marketplace form unchanged by 5c; Bicep (0051's PR 6) passes
     the new sections, and a section without a tenant as 0051's rule reads it (`:351`, *(drafting)*).
-    Between 0051's PR 2 and PR 6 the Marketplace's section, whose tenant is not `main`, stays valid:
-    in 0051's PR 2 the Bicep template sets `serve.default_tenant` to the section's tenant, so a
-    Marketplace install is single-tenant under the customer's name *(coordinator)*.
+    Between 0051's PR 2 and PR 6 the Marketplace's section, whose tenant need not be `main`, stays
+    valid: in 0051's PR 2 the Bicep template sets `serve.default_tenant` to the section's tenant, so a
+    Marketplace install is single-tenant under the customer's name *(drafting)*.
 50. **P50** *(owner, 2026-12-10)* The docs' history in spec 0051's PR 6.
 51. **P51** *(owner, 2026-12-10)* Replaced: spec 0051 in the same pass (its PR 2 before 5c's
     bootstrap; 5c's scripts in its PR 3, its templates and the docs' history in its PR 6).
 52. **P52** *(coordinator, review)* Spec 0049's end-to-end case in 5c-6, hermetic.
-53. **P53** *(coordinator)* A credential row's stored last check and `state.md`'s per-replica token sources
-    are out of 5c: the card shows this session's check (no migration in 5c); a stored last check is
-    additive later, so the frozen API is unaffected. Alternative: a migration
-    keeping a row's last check (`checked_at`, `outcome`) as members of its answer, before the API
-    freezes.
-54. **P54** *(coordinator)* The paste block is a JSON object (`prefix`, `keys`, optional `token_url` and
-    `client_id`, other members ignored), which Enterest prints and kista parses. Alternative: lines of
-    `member: value`, as spec 0050's "one block to paste" reads.
+53. **P53** *(coordinator)* A credential row's stored last check and `state.md`'s per-replica token
+    sources are out of 5c: the card shows this session's check. A stored last check is additive later
+    (new members of the credential's answer), so the frozen API is unaffected.
+54. **P54** *(coordinator)* The paste block is a JSON object (`prefix`, `keys`, optional `token_url`
+    and `client_id`), unknown members ignored; Enterest prints JSON, and kista parses it.
 
 ## Security
 
