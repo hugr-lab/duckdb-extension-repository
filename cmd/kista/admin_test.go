@@ -984,7 +984,8 @@ func TestAdminTenantDeleteShortMinimum(t *testing.T) {
 func TestRemovedCommandsUsage(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "kista.yaml")
-	if err := os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte("profile: dev\nstore: { kind: sqlite, sqlite: { path: "+filepath.Join(dir, "k.db")+" } }\n"+
+		"serve: { multi_tenant: true }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run := func(want int, args ...string) string {
