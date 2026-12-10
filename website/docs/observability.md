@@ -426,9 +426,9 @@ GET /api/v1/tenants/{t}/stats/releases?channel=&extension=
 - `from` and `to` are days (`YYYY-MM-DD`); the default is the 30 days up to today; at most 366 days.
 - `group` defaults to `day`; `version` brings `extension` with it. `installers` is absent when
   grouping by `duckdb_version`. `source` is answered by its form (`upstream:<name>`,
-  `tenant:<tenant>`; a removed upstream's `upstream-id:<id>`, a deleted tenant's `tenant:<name>`),
-  `unknown` for what was counted before kista recorded the source.
-- A query over more than 100,000 stored rows is refused (`400`): narrow it.
+  `tenant:<tenant>`; a removed upstream's `upstream-id:<id>`, a deleted tenant's `tenant:<name>`).
+  A dimension named twice is read once.
+- A query over more than 100,000 stored rows is refused (`400`, `too-many-rows`): narrow it.
 - The statistics are of one [package type](concepts.md#packages-and-package-types), `?type=`
   (`duckdb_extension` by default): the rows of that type's channels; a `?channel=` of another type
   is refused (`400`).
@@ -452,29 +452,28 @@ GET /api/v1/stats/downloads?source=<s>[&source=<s>…]&from=&to=&type=&group=<d>
 
 - `source` names a source in any of its [forms](api.md#a-sources-forms) (`upstream:<name>`,
   `tenant:<name>`, a removed upstream's `upstream-id:<id>`, a deleted tenant's `tenant:<name>`);
-  repeated, the sources' rows are summed unless `group` holds `source`; left out, every source is
-  read, grouped by `source` (the answer's `group` says so), with `unknown` for what was counted
-  before kista recorded the source. A source no form resolves is `404`.
+  repeated, each once, the sources' rows are summed unless `group` holds `source`; left out (or
+  empty), every source is read, grouped by `source` (the answer's `group` says so). A source no form
+  resolves is `404`, its detail naming it.
 - `tenant` is a dimension: a tenant's name; `channel` brings `tenant` with it (the answer's `group`
-  lists both). The other dimensions, `from`, `to` and `type` are the tenant's read's.
-- The rows are aggregated in the database by the asked dimensions, each source's by its
-  `(source, day)` index, before the bound: more than 100,000 rows **in the answer** is refused
-  (`400`), however many rows are stored; narrow the range, the sources or `group`. The bounds
-  (366 days, 100,000 rows) are the API's on one answer, not limits on what is stored.
-- `installers` are the daily installers summed over the rows' days and tenants: a principal
-  installing on two days, or in two tenants, counts twice; never distinct people. Absent when
-  grouping by `duckdb_version`.
+  lists both). The other dimensions, `from`, `to` and `type` are the tenant's read's; any other
+  parameter is `400`.
+- The rows are aggregated in the database by the asked dimensions before the bound: more than
+  100,000 rows **in the answer** is refused (`400`, `too-many-rows`), however many rows are stored;
+  narrow the range, the sources or `group`. The bounds (366 days, 100,000 rows) are the API's on one
+  answer, not limits on what is stored. Named sources are read by the `(source, day)` indexes, so a
+  read's cost follows its sources and its range; every source is read by them too while the server
+  holds at most 500 sources (tenants and upstreams, removed ones included), and past that in one
+  read the database plans, which may scan the statistics whole.
+- `installers` are the daily installers summed over every row the group merges: channels,
+  extensions, versions, platforms, tenants and days; never distinct people (a principal installing
+  on two days, or in two tenants, counts twice). Absent when grouping by `duckdb_version`.
 - A tenant whose deletion has started counts for nothing; a deleted tenant's source, downloaded in
   other tenants, is read by `tenant:<name>`.
 - No minimum number of tenants is applied: a reader that shows the figures to others (Enterest,
   to a developer) applies its own anonymity floor.
 
-Any other caller is answered `404`; a tenant's own read (above) is unchanged.
-
-Usage reports from licensed extensions' SDKs are counted the same way, with a budget of their own,
-and read at `GET /api/v1/tenants/{t}/stats/usage`: see [Licensing](licensing.md#usage-reports).
-`statistics.usage_accept: false` keeps none of them. Usage counts and users follow
-`statistics.retention`.
+Any other caller is answered `404`.
 
 ## Metrics
 

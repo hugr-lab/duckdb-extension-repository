@@ -250,29 +250,41 @@ names another), whose channels answer at `https://<host>/<channel>` as well as a
   - The API's routes, a token's canonical audience (`<public_url>/<tenant>`), the console's paths and
     the events keep the tenant's name.
 
-### The server's reads: downloads by source, an upstream's followers (spec 0053, phase 5c-2)
+### The server's reads: downloads by source, the channels taking an upstream (spec 0053, phase 5c-2)
 
-No migration: the schema stays at 75. Two routes are added, a server administrator's; nothing is
-removed or changed.
+No migration: the schema stays at 76. Two routes are added, a server administrator's; the
+statistics' and the lists' answers change as below.
 
 - **Downloads by source** ([Observability](../observability.md#downloads-by-source)): `GET
   /api/v1/stats/downloads?source=…&from=&to=&type=&group=` reads downloads across tenants, by any of
   a source's forms (repeated, or left out for every source, grouped by `source`), `tenant` a
   dimension. It is what spec 0036's distributor statistics (`GET /api/v1/distributor-stats/downloads`,
-  removed in phase 2) became: daily rows, no weeks, no minimum number of tenants, no public tenants
-  (`statistics.distributor_min_tenants` and `statistics.public_tenants` stay gone). A reader that
-  showed the weekly figures sums the days into ISO weeks, reads `count − authenticated` as the
-  anonymous downloads, and applies its own anonymity floor (by `tenant`, a dimension). The rows are
-  aggregated before the bound: more than 100,000 rows in the answer is `400`.
-  There is no command: the route is the API's. A tenant's own `GET …/stats/downloads` is unchanged.
-- **An upstream's followers** ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)):
-  `GET /api/v1/upstreams/{name}/followers` and `kista admin upstream followers <name>` list the
-  channels of any tenant that follow the upstream, rule its names or hold its releases; a removed
-  upstream by `upstream-id:<id>`.
+  removed by spec 0053 phase 2) became: daily rows read live (no weekly snapshots, so no week
+  "not computed yet"; a tenant whose deletion starts drops out of what was answered before, and
+  `statistics.retention` prunes old days), no minimum number of tenants, no public tenants
+  (`statistics.distributor_min_tenants` and `statistics.public_tenants` stay gone). A reader of the
+  weekly figures asks one ISO week at a time (`from` its Monday, `to` its Sunday) with
+  `group=tenant,extension`, which keeps an answer small; reads `count − authenticated` as the
+  anonymous downloads; takes the old `public` part (the public tenants') as the sum of the rows whose
+  `tenant` is one of its public tenants; and applies its own anonymity floor by `tenant`. Several
+  sources are named in batches (a URL's length bounds a request). More than 100,000 rows in an
+  answer is `400` `too-many-rows`. There is no command: the route is the API's.
+- **The channels taking an upstream** ([Who takes an upstream](../upstreams.md#who-takes-an-upstream)):
+  `GET /api/v1/upstreams/{name}/channels` and `kista admin upstream channels <name>` list the
+  channels of any tenant that follow the upstream, rule its names or hold its releases, `rules`
+  counting the rules of their own (`auto` or `manual`); a removed upstream by `upstream-id:<id>`.
+- **A tenant's statistics** (`GET …/stats/downloads`, `GET …/stats/usage`): past the row bound the
+  problem type is `too-many-rows` (it was `invalid`), the detail "more than 100,000 rows: narrow the
+  range"; a dimension `group` names twice is read once (it was answered twice in `group`); a
+  `source` is never `unknown` (no store since spec 0053 phase 4a holds a count without its source).
+- **Cursors**: every paged list refuses a `cursor` that does not decode to UTF-8 text without a NUL
+  byte (`400`, "the cursor is not one this server returned"). The cursors of an upstream's cells, a
+  group's members, a channel's pins and its retention plan changed form: one an older replica
+  returned is refused the same way during a rolling upgrade, and the client starts the list again.
 
 ### One label for a source, a deleted tenant's builds, what kista says (spec 0053, phase 5c-1)
 
-No migration: the schema stays at 75.
+No migration: the schema stays at 76.
 
 - **One label for a source** ([a source's forms](../api.md#a-sources-forms)): every answer and
   event names a source by the form that reaches it. A removed upstream is `upstream-id:<id>` in a
