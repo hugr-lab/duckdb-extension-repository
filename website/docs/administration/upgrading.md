@@ -274,14 +274,16 @@ what the API had; the old forms below are usage errors (exit `2`), and scripts m
 - **Metadata**: `catalogue meta <tenant> <source> <name>` is `catalogue meta <source> <name>`, the
   server's route, which reads and writes every source's entry, a deleted tenant's too (an entry's
   metadata is the catalogue's, not a tenant's).
-- **A malformed source is a usage error** (exit `2`, it was `1`) in every command that takes one, as
-  an argument or as `-source`: `catalogue meta`, `take-back`, `lift`, `show`, `list` and
-  `take-backs`, `channel follow`, `unfollow` and `source -set`, `release place`, `license …`,
-  `attachment` and `documents`. A source is `tenant:<name>`, `upstream:<name>` or
-  `upstream-id:<id>`.
+- **A malformed source is a usage error** (exit `2`; it was `1`, and `catalogue list` and
+  `license list -source` answered an empty table, exit `0`) in every command that takes one, as an
+  argument or as `-source`: `catalogue meta`, `take-back`, `lift`, `show`, `list` and `take-backs`,
+  `channel follow`, `unfollow` and `source -set`, `release place`, `license …`, `attachment` and
+  `documents`. A source is `tenant:<name>`, `upstream:<name>` or `upstream-id:<id>`. `-source` on
+  a subcommand that takes none (`catalogue add` and `show`, `license verify`) is a usage error too,
+  as on the others it was.
 - **Paged lists stop on a failure**: `upstream cells`, `upstream channels` and `documents list`
-  exit `1` when a later page fails (the rows read so far printed); they printed an `error:` line and
-  exited `0`.
+  exit `1` when a later page fails or ends where its cursor stood (the rows read before it
+  printed); `upstream cells` and `upstream channels` printed an `error:` line and exited `0`.
 
 ### The catalogue for a channel's administrators (spec 0053, phase 5c-3)
 
