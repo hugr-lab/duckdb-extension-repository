@@ -188,7 +188,7 @@ func (s *Service) sources(ctx context.Context, a authz.Actor, tenant, channel, o
 			v.Available[store.Label(labels, src)] += k
 		}
 		if x, ok := sel[n]; ok {
-			if !labels[x.Source].Removed { // a removed source's leftovers wait for nothing
+			if !store.Removed(labels, x.Source) { // a removed source's leftovers wait for nothing
 				if err := w.of(ctx, x, &v); err != nil {
 					return nil, err
 				}
@@ -376,8 +376,12 @@ func (s *Service) SetSource(ctx context.Context, a authz.Actor, tenant, channel,
 		if prior.Source == "" {
 			bl = ""
 		}
+		shown, err := tx.SourceLabel(ctx, src) // the source resolved, not as typed (spec 0053 phase 5c-1)
+		if err != nil {
+			return err
+		}
 		if err := tx.Event(ctx, ch.TenantID, a.String(), "source.set", "channel:"+ch.Name+"/ext:"+name,
-			map[string]any{"name": name, "source": label, "before": bl, "mode": after}); err != nil {
+			map[string]any{"name": name, "source": shown, "before": bl, "mode": after}); err != nil {
 			return err
 		}
 		return tx.BumpReleaseVersion(ctx, ch.ID)

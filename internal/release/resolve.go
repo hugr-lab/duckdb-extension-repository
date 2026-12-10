@@ -42,6 +42,10 @@ type Snapshot struct {
 	Selected map[string]string
 	Serving  map[string]string
 	Gone     map[string]bool
+	// Labels are the selected and the replaced sources' labels (store.SourceLabelsOf), read when the
+	// snapshot is built: every served release's source among them, what an install event names it by
+	// (spec 0053 phase 5c-1, the coordinator's review: no read on the serve path).
+	Labels map[string]store.SourceName
 	// Revoked are the channel's revoked releases of every source (spec 0039: of a taken-back build,
 	// or yanked), and Withdrawn the serving sources' releases of taken-back builds: lists of their
 	// own, which only the routes showing them read (-/revocations, the index's withdrawn rows), so
@@ -385,7 +389,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 	gone := map[string]bool{}
 	serving := make(map[string]string, len(selected))
 	for n, src := range selected {
-		if labels[src].Removed {
+		if store.Removed(labels, src) {
 			gone[src] = true
 		}
 		serving[n] = store.Served(src, replaced[n], labels)
@@ -402,7 +406,7 @@ func (s *Snapshots) build(ctx context.Context, c store.Channel) (*Snapshot, erro
 		}
 	}
 	snap := NewSnapshot(c, rels, capis, keys)
-	snap.Selected, snap.Serving, snap.Gone = selected, serving, gone
+	snap.Selected, snap.Serving, snap.Gone, snap.Labels = selected, serving, gone, labels
 	if snap.Blocked, err = s.Store.BlockedHashes(ctx, c.TenantID); err != nil {
 		return nil, err
 	}

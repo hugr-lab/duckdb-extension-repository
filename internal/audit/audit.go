@@ -240,7 +240,7 @@ var catalogue = map[Kind][]string{
 	"block.add":         {"body_hash", "reason"},
 	"block.remove":      {"body_hash"},
 	"upstream.add":      {"name", "kind", "prefix", "mode", "fetch", "visibility", "keys", "platforms", "extensions", "credential", "duckdb_versions"},
-	"upstream.remove":   {"name"},
+	"upstream.remove":   {"name", "id"},
 	"upstream.change":   {"name", "change", "value", "versions", "eager", "visibility", "state"},
 	"upstream.rejected": {"upstream", "duckdb_version", "platform", "name", "outcome"},
 	"upstream.run":      {"upstream", "dry_run", "counts", "error", "bundle"},

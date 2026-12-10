@@ -143,7 +143,14 @@ func (h *Handler) catalogueEntry(w http.ResponseWriter, r *http.Request, c calle
 		}
 		out = append(out, vj)
 	}
-	ans := map[string]any{"source": p["source"], "name": p["ext"], "versions": out}
+	// the source resolved, by the form that reaches it (spec 0053 phase 5c-1, the coordinator's review:
+	// upstream-id:<id> of a live upstream answers upstream:<name>); an entry has a build (else 404)
+	label, err := h.o.Store.SourceLabel(r.Context(), vs[0].Builds[0].Source)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	ans := map[string]any{"source": label, "name": p["ext"], "versions": out}
 	if t := shownType(reqType(r)); t != "" {
 		ans["package_type"] = t
 	}

@@ -204,10 +204,11 @@ func TestAttachments(t *testing.T) {
 		if ok, err := s.DeleteAttachmentRecord(ctx, second); err != nil || !ok {
 			t.Fatalf("delete a source's document of a tombstone: %v %v", ok, err)
 		}
-		// the server's document's removal is the server's event, the source's none
+		// the server's document's removal is the server's event, the source's none, its source by its
+		// label (spec 0053 phase 5c-1), never the stored form
 		evs, err := s.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "attachment.remove", Limit: 10})
 		if err != nil || len(evs) != 1 || evs[0].Actor != "system:gc" || evs[0].Subject != "ext:tresor/attachment:"+up.ID ||
-			!strings.Contains(evs[0].Data, `"written_by":"server"`) || !strings.Contains(evs[0].Data, `"source":"`+up.Source+`"`) {
+			!strings.Contains(evs[0].Data, `"written_by":"server"`) || !strings.Contains(evs[0].Data, `"source":"upstream:repo"`) {
 			t.Fatalf("the collector's events: %+v %v", evs, err)
 		}
 		// the same body published again revives the tombstone: the server's document is read again

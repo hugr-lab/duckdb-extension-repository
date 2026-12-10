@@ -207,10 +207,7 @@ func (s *Service) TakeBack(ctx context.Context, a authz.Actor, tenant, source, p
 	if err != nil {
 		return TakeBack{}, err
 	}
-	shown, err := s.Store.SourceLabel(ctx, sc.source) // as events name it
-	if err != nil {
-		return TakeBack{}, err
-	}
+	shown := sc.label // as answers and events name it (spec 0053 phase 5c-1: one form)
 	var out TakeBack
 	err = s.inSourceTx(ctx, sc, func(tx *store.Tx, writable bool) error {
 		var err error
@@ -445,10 +442,7 @@ func (s *Service) LiftTakeBack(ctx context.Context, a authz.Actor, source, packa
 	if err != nil {
 		return Lift{}, err
 	}
-	shown, err := s.Store.SourceLabel(ctx, sc.source)
-	if err != nil {
-		return Lift{}, err
-	}
+	shown := sc.label
 	out := Lift{Source: sc.label, PackageType: packageType, Name: name, Version: version}
 	err = s.inSourceTx(ctx, sc, func(tx *store.Tx, writable bool) error {
 		res, err := tx.LiftTakeBack(ctx, sc.source, packageType, name, version)

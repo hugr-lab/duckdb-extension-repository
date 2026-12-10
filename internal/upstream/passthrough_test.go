@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/extfile"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
@@ -379,6 +380,10 @@ func TestPassthroughFollow(t *testing.T) {
 		if code, body, _ := fetch(t, h, "GET", P); code != 200 || !bytes.Equal(body, file) {
 			t.Fatalf("served by its follow: %d", code)
 		}
+		core, err := en.up.Get(ctx, admin, "core")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := en.up.Remove(ctx, admin, "core", 0); err != nil {
 			t.Fatal(err)
 		}
@@ -395,8 +400,12 @@ func TestPassthroughFollow(t *testing.T) {
 			cleared[e.Subject] = e.Data
 		}
 		if !strings.Contains(cleared["channel:mirror"], "serves nothing") || !strings.Contains(cleared["channel:prod"], `"reason":"the source was removed"`) ||
-			!strings.Contains(cleared["channel:prod"], `"source":"upstream:core"`) {
+			!strings.Contains(cleared["channel:prod"], `"source":"upstream-id:`+core.ID+`"`) { // spec 0053 phase 5c-1: by its id once removed
 			t.Fatalf("follow.clear: %v", cleared)
+		}
+		if evs, err := en.st.ListEvents(ctx, audit.ServerTenant, store.EventFilter{Kind: "upstream.remove"}); err != nil || len(evs) != 1 ||
+			!strings.Contains(evs[0].Data, `"id":"`+core.ID+`"`) {
+			t.Fatalf("upstream.remove names the id that names the source now: %+v %v", evs, err)
 		}
 		if fs, err := en.rel.Follows(ctx, admin, "acme", "prod"); err != nil || len(fs) != 0 {
 			t.Fatalf("prod's follow of the removed upstream: %+v %v", fs, err)

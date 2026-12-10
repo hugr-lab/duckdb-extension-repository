@@ -256,10 +256,11 @@ type metaTarget struct {
 // /api/v1/catalogue/{source}/extensions/{ext}/meta, phase 5b-6) a server administrator writes any
 // source's, an upstream's above all; on a tenant's route a server administrator's (or the OS's) write
 // of a source not the tenant's own is the server's write too, as a document's is (phase 5b-2), so the
-// CLI's catalogue meta writes an upstream's. A deleted tenant's source is reached by a server
-// administrator, and by a tenant's principal while the sources list names it (readSource; phase
-// 5c-1). The entry must exist: a build of the name and type from the source. Every other refusal is
-// authz.ErrDenied or store.ErrNotFound, both the same 404.
+// CLI's catalogue meta writes an upstream's. On a tenant's route a deleted tenant's source is reached
+// while the sources list names it, by every caller (store.ResolveListedSource; phase 5c-1, the
+// coordinator's review: one resolution on a tenant's routes), on the server's always. The entry must
+// exist: a build of the name and type from the source. Every other refusal is authz.ErrDenied or
+// store.ErrNotFound, both the same 404.
 func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, label, name string, write bool) (metaTarget, error) {
 	if typ == "" {
 		typ = pkgtype.Default
@@ -293,7 +294,7 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 		if x.t, err = s.mayAdminTenant(ctx, a, tenant); err != nil {
 			return x, err
 		}
-		x.src, err = s.readSource(ctx, a, label)
+		x.src, err = s.Store.ResolveListedSource(ctx, label)
 	default:
 		return x, authz.ErrDenied
 	}
@@ -325,17 +326,6 @@ func (s *Service) metaTarget(ctx context.Context, a authz.Actor, tenant, typ, la
 	}
 	x.label, err = s.Store.SourceLabel(ctx, x.src) // the source as answers name it (spec 0053 phase 5c-1: one form)
 	return x, err
-}
-
-// readSource resolves a source a catalogue read names (spec 0053 phase 5c-1): a server administrator
-// reads any (store.ResolveAnySource: a deleted tenant's too, so its entries are read, and its builds
-// purged, from the server's view of any tenant); a tenant's principal a deleted tenant's only while
-// the sources list names it (store.ResolveListedSource).
-func (s *Service) readSource(ctx context.Context, a authz.Actor, label string) (string, error) {
-	if serverActor(a) {
-		return s.Store.ResolveAnySource(ctx, label)
-	}
-	return s.Store.ResolveListedSource(ctx, label)
 }
 
 func (x metaTarget) view(m store.EntryMeta, ok bool) EntryMetaView {

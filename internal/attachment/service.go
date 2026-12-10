@@ -148,9 +148,9 @@ func (s *Service) reads(ctx context.Context, a authz.Actor, tenant string, pkg p
 // resolve authorises a read (write false) of ext's documents, or resolves a write the caller
 // authorised, and resolves the scope: on a tenant's routes ext's readers (its administrators and the
 // tenant's auditors), the narrowing source any (spec 0053 phase 5b-5: the three rules decide what it
-// shows), a deleted tenant's a server administrator's always and a tenant principal's while the
-// catalogue's sources list names it (phase 5c-1); on the server's a server administrator, the source
-// any existing one.
+// shows), a deleted tenant's while the catalogue's sources list names it, every caller alike (phase
+// 5c-1, the coordinator's review: one resolution on a tenant's routes); on the server's a server
+// administrator, the source any existing one.
 func (s *Service) resolve(ctx context.Context, a authz.Actor, sc Scope, pkg pkgtype.Key, write bool) (scope, error) {
 	if sc.Tenant == "" {
 		if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
@@ -182,11 +182,7 @@ func (s *Service) resolve(ctx context.Context, a authz.Actor, sc Scope, pkg pkgt
 	if write {
 		out.source = out.own()
 	} else if sc.Source != "" {
-		read := s.Store.ResolveListedSource // any source (spec 0053 phase 5b-5)
-		if asServer(a) {
-			read = s.Store.ResolveAnySource
-		}
-		if out.source, err = read(ctx, sc.Source); err != nil {
+		if out.source, err = s.Store.ResolveListedSource(ctx, sc.Source); err != nil { // any source (spec 0053 phase 5b-5)
 			return scope{}, err
 		}
 	}
@@ -547,7 +543,7 @@ func (s *Service) writable(ctx context.Context, a authz.Actor, sc Scope, pkg pkg
 	if sco.asServer && !sco.onServer() {
 		// a server administrator's change on a tenant's route is the server's act about the document's
 		// own source: told as on the server's routes (at the server, and in that source's tenant), the
-		// source named as the server names it
+		// source by the form that reaches it
 		if sco, err = s.serverScope(ctx, rec.Source); err != nil {
 			return scope{}, store.Attachment{}, err
 		}
@@ -555,9 +551,9 @@ func (s *Service) writable(ctx context.Context, a authz.Actor, sc Scope, pkg pkg
 	return sco, rec, nil
 }
 
-// serverScope is the server's routes' scope of a source (stored form): its label as the server names
-// it (tenant:<name>, upstream:<name>, a removed upstream's upstream-id:<id>) and, for a tenant's own
-// source, that tenant.
+// serverScope is the server's routes' scope of a source (stored form): its label, the form that
+// reaches it (tenant:<name>, upstream:<name>, a removed upstream's upstream-id:<id>) and, for a tenant's
+// own source, that tenant.
 func (s *Service) serverScope(ctx context.Context, source string) (scope, error) {
 	label, err := s.Store.SourceLabel(ctx, source)
 	if err != nil {
@@ -747,8 +743,8 @@ func (vs visibility) tell(ctx context.Context, tx *store.Tx, actor string, kind 
 }
 
 // visibilityScope authorises a server administrator's write of a tenant's row and resolves the
-// tenant and the source (any existing one, as the server's routes name it, a removed one too: its
-// rows stay bound to its id).
+// tenant and the source (any existing one, in any form, a removed one too: its rows stay bound to its
+// id).
 func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, source string, pkg pkgtype.Key) (visibility, error) {
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return visibility{}, err
@@ -767,13 +763,13 @@ func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, so
 	if err != nil {
 		return visibility{}, err
 	}
-	label, err := s.Store.SourceLabel(ctx, src) // spec 0053 phase 5b-5: whichever form the caller used
+	label, err := s.Store.SourceLabel(ctx, src) // the form that reaches it, whichever form the caller used
 	if err != nil {
 		return visibility{}, err
 	}
 	vs := visibility{tenant: t, source: src, label: label}
 	if owner, ok := strings.CutPrefix(src, store.SourceTenantPrefix); ok {
-		vs.owner = owner // its own source, named tenant:<its name> as the server's routes name it
+		vs.owner = owner // a tenant's own source: that tenant, told of its rows too
 	}
 	return vs, nil
 }

@@ -1010,6 +1010,10 @@ func TestRemovedCommandsUsage(t *testing.T) {
 		{"catalogue", "withdraw", "acme", "tenant:acme", "geo", "1.0", "-reason", "x"}, {"catalogue", "purge", "acme", "b"},
 		{"tenant", "publisher-key", "remove", "acme", "k", "-purge-held"}, {"tenant", "create", "beta", "-domain", "default"},
 		{"blob", "gc", "-domain=default"}, {"tenant", "limits", "acme", "-bytes", "1GiB"}, {"tenant", "limits", "acme", "-publishers=1"},
+		// the destructive old forms (the coordinator's review): a tenant more, never taken as the name
+		{"upstream", "remove", "acme", "core"}, {"bundle", "reset", "acme", "core"},
+		{"upstream", "extension", "remove", "acme", "core", "x"}, {"upstream", "platform", "remove", "acme", "core", "linux_amd64"},
+		{"upstream", "key", "remove", "acme", "core", "sha256:x"}, {"catalogue", "purge", "acme", "b", "-drop-releases"},
 	} {
 		if got, _, _ := strings.Cut(run(2, args...), "usage:"); strings.Contains(got, "was removed") || strings.Contains(got, "takes no tenant") {
 			t.Errorf("%v names its history: %q", args, got)

@@ -108,10 +108,18 @@ const channelSourceCols = "name, source, set_by, set_at, mode, checked_at, outco
 // 4d, post-PR review): the rule's source, or the removed source the rule replaced (ChannelReplaced)
 // while that one is still removed (labels: SourceLabelsOf, which names it).
 func Served(source, replaced string, labels map[string]SourceName) string {
-	if replaced != "" && labels[replaced].Removed {
+	if replaced != "" && Removed(labels, replaced) {
 		return replaced
 	}
 	return source
+}
+
+// Removed reports whether labels (SourceLabelsOf) say a source is removed; a source they do not name
+// counts as removed (defensive: none is stored without a row; spec 0053 phase 5c-1, the coordinator's
+// review).
+func Removed(labels map[string]SourceName, source string) bool {
+	l, ok := labels[source]
+	return !ok || l.Removed
 }
 
 // ChannelReplaced are the removed sources a channel's rules replaced, by name (spec 0053 phase 4d,
@@ -401,8 +409,8 @@ type SourceName struct {
 
 // SourceLabelsOf names the sources an answer names (spec 0031; spec 0053 phase 5b-5: those only,
 // never every source; phase 5c-1: removed ones too, by the form that reaches them, Removed telling
-// which). A source with no row is missing from the map (Label). A read per kind and 500 sources, by
-// the sources' key.
+// which). A source with no row is missing from the map (Label: no label; Removed: removed). A read
+// per kind and 500 sources, by the sources' key.
 func (s *Store) SourceLabelsOf(ctx context.Context, sources ...string) (map[string]SourceName, error) {
 	return sourceLabelsOf(ctx, s.query, sources)
 }
@@ -460,16 +468,11 @@ func sourceName(kind, id, name string, removed bool) SourceName {
 	return SourceName{Label: kind + ":" + name, Removed: removed}
 }
 
-// Label is a source as answers show it, by labels (SourceLabelsOf). A source with no row (none is
-// stored without one) is an upstream's by its id, anything else as given.
+// Label is a source as answers and events show it, by labels (SourceLabelsOf); "" for a source with
+// no row (none is stored without one): an event then omits its source (spec 0053 phase 5c-1, the
+// coordinator's review: one fallback, wherever a label read can fail).
 func Label(labels map[string]SourceName, source string) string {
-	if l, ok := labels[source]; ok {
-		return l.Label
-	}
-	if id, ok := strings.CutPrefix(source, SourceUpstreamPrefix); ok {
-		return SourceUpstreamIDPrefix + id
-	}
-	return source
+	return labels[source].Label
 }
 
 // SourceLabel is one source as answers, events and errors name it (SourceName.Label): the form that
@@ -634,8 +637,5 @@ ORDER BY so.kind, so.name, so.id`, []any{tenantID, tenantID},
 // id (upstream-id:<id>, its name being free for another), a deleted tenant by its name (never
 // reused).
 func (c CatalogueSource) Label() string {
-	if c.Removed && c.Kind == KeySourceUpstream {
-		return SourceUpstreamIDPrefix + c.ID
-	}
-	return c.Kind + ":" + c.Name
+	return sourceName(c.Kind, c.ID, c.Name, c.Removed).Label
 }

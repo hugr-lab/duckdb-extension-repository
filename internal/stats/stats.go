@@ -9,6 +9,7 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -325,11 +326,12 @@ func (d *Daily) count(ctx context.Context, day string) error {
 		for _, c := range store.KnownChannels(chans) { // spec 0034: a type this binary does not know counts nothing
 			ids[c.Name] = c.ID
 		}
-		// spec 0036 phase 2: an install counts under its release's source, the event's (from then
-		// on), else the release's by id; "" when the release is gone
-		installers := map[store.InstallerKey]map[string]bool{}
-		// events without a source, by release: the release's installers by key (without the source)
-		older := map[string]map[store.InstallerKey]map[string]bool{}
+		// spec 0036 phase 2: an install counts under its release's source; spec 0053 phase 5c-1 (the
+		// coordinator's review): the release's stored source, read by the release's id, which is what
+		// its downloads count under (the event names the source by its label); a release gone, the
+		// event's label resolved back to its source, "" when the event names none or it resolves to none
+		byRelease := map[string]map[store.InstallerKey]map[string]bool{}
+		labelOf := map[string]string{}
 		err = d.Store.InstallEvents(ctx, t.ID, day, func(e store.Event) error {
 			var f struct {
 				Release  string  `json:"release"`
@@ -348,31 +350,38 @@ func (d *Daily) count(ctx context.Context, day string) error {
 				return nil
 			}
 			k := store.InstallerKey{TenantID: t.ID, ChannelID: id, Name: f.Name, PackageVersion: f.Version, Platform: f.Platform, Day: day}
+			if byRelease[f.Release] == nil {
+				byRelease[f.Release] = map[store.InstallerKey]map[string]bool{}
+			}
+			add(byRelease[f.Release], k, e.Actor)
 			if f.Source != nil {
-				k.Source = *f.Source
-				add(installers, k, e.Actor)
-				return nil
+				labelOf[f.Release] = *f.Source
 			}
-			if older[f.Release] == nil {
-				older[f.Release] = map[store.InstallerKey]map[string]bool{}
-			}
-			add(older[f.Release], k, e.Actor)
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		if len(older) > 0 {
-			srcs, err := d.Store.ReleaseSources(ctx, t.ID, slices.Collect(maps.Keys(older)))
-			if err != nil {
-				return err
-			}
-			for rel, keys := range older {
-				for k, who := range keys {
-					k.Source = srcs[rel] // "" for a release gone
-					for actor := range who {
-						add(installers, k, actor)
+		installers := map[store.InstallerKey]map[string]bool{}
+		srcs, err := d.Store.ReleaseSources(ctx, t.ID, slices.Collect(maps.Keys(byRelease)))
+		if err != nil {
+			return err
+		}
+		resolved := map[string]string{} // a label → its source, for the releases gone
+		for rel, keys := range byRelease {
+			src, ok := srcs[rel]
+			if l := labelOf[rel]; !ok && l != "" {
+				if src, ok = resolved[l]; !ok {
+					if src, err = d.Store.ResolveAnySource(ctx, l); err != nil && !errors.Is(err, store.ErrNoSource) {
+						return err
 					}
+					resolved[l] = src
+				}
+			}
+			for k, who := range keys {
+				k.Source = src
+				for actor := range who {
+					add(installers, k, actor)
 				}
 			}
 		}

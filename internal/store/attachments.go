@@ -328,8 +328,8 @@ func (s *Store) AttachmentsOfGoneBodies(ctx context.Context, limit int) ([]Attac
 }
 
 // DeleteAttachmentRecord deletes a record the collector found orphaned, if its body is still gone; a
-// server's document's removal is told at the server (attachment.remove by system:gc), its source as
-// the server's routes name it.
+// server's document's removal is told at the server (attachment.remove by system:gc), its source by
+// the form that reaches it (SourceLabel; spec 0053 phase 5c-1).
 func (s *Store) DeleteAttachmentRecord(ctx context.Context, a Attachment) (bool, error) {
 	var ok bool
 	err := s.tx(ctx, nil, func(t *Tx) error {
@@ -342,11 +342,9 @@ func (s *Store) DeleteAttachmentRecord(ctx context.Context, a Attachment) (bool,
 		if ok = n > 0; err != nil || !ok || a.WrittenBy != WriterServer {
 			return err
 		}
-		label := a.Source
-		if strings.HasPrefix(a.Source, SourceTenantPrefix) {
-			if label, err = t.SourceLabel(ctx, a.Source); err != nil {
-				return err
-			}
+		label, err := t.SourceLabel(ctx, a.Source)
+		if err != nil {
+			return err
 		}
 		f := map[string]any{"source": label, "body_hash": a.BodyHash, "kind": a.Kind, "written_by": a.WrittenBy, "size": a.Size}
 		if a.PackageType != pkgtype.Default {

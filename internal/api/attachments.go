@@ -279,8 +279,9 @@ func (h *Handler) listAttachments(w http.ResponseWriter, r *http.Request, c call
 	}
 	all, err := h.o.Attachments.List(r.Context(), a, sc, extOf(r, p), q.Get("version"))
 	if errors.Is(err, store.ErrNoSource) {
-		problem(w, http.StatusBadRequest, typeInvalid, "source is tenant:<name>, upstream:<name> or upstream-id:<id>")
-		return
+		// a source the caller reads none of names no document: an empty list, as the catalogue's
+		// ?source= answers (spec 0053 phase 5c-1, the coordinator's review: no oracle of a name)
+		all, err = nil, nil
 	}
 	if err != nil {
 		h.attachmentErr(w, err)

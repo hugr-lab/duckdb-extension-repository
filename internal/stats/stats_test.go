@@ -3,6 +3,7 @@ package stats_test
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,9 +12,16 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/audit"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/stats"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
 )
 
 var ctx = context.Background()
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	storetest.Cleanup()
+	os.Exit(code)
+}
 
 func TestInstalls(t *testing.T) {
 	s := &stats.Installs{Max: 2}
@@ -184,71 +192,82 @@ func TestCountsBudget(t *testing.T) {
 	}
 }
 
-// Spec 0036 phase 2: the daily pass counts an install under its release's source: the event's, else
-// the release's by id (an event written before events carried it), "" for a release gone.
+// Spec 0036 phase 2: the daily pass counts an install under its release's source; spec 0053 phase
+// 5c-1 (the coordinator's review): the release's stored source, read by the release's id, so an
+// install and its download are one source: an upstream's install event names the source by its label
+// (a 63-character name, longer than the stored column takes, on every engine), and grouped by source
+// its installers and its download are one row; a release gone counts under the event's label resolved
+// back to its source, "" when the event names none or the label resolves to none.
 func TestDailySources(t *testing.T) {
-	st, err := store.OpenSQLite(ctx, filepath.Join(t.TempDir(), "kista.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	tn := store.Tenant{Name: "acme"}
-	ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
-	if err := st.InTx(ctx, "", func(tx *store.Tx) error {
-		if err := tx.CreateTenant(ctx, &tn); err != nil {
-			return err
-		}
-		ch.TenantID = tn.ID
-		return tx.CreateChannel(ctx, &ch)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 10, 8, 9, 0, 0, 0, time.UTC)
-	st.Now = func() time.Time { return now }
-	at := store.TimeArg(st, now)
-	for _, q := range [][]any{
-		{"INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
-			"created_at, created_by, checked) VALUES ('b2', 'upstream:u', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, " +
-			"'upstream', ?, 'os:1:t', 1)", strings.Repeat("2", 64), at},
-		{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, " +
-			"created_at, created_by, state_changed_at, state_changed_by, version, origin, source) VALUES ('r2', ?, ?, 'b2', 'acl', '1.0', " +
-			"'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'upstream', 'upstream:u')", tn.ID, ch.ID, at, at},
-	} {
-		if err := store.ExecRaw(ctx, st, q[0].(string), q[1:]...); err != nil {
-			t.Fatalf("%s: %v", q[0], err)
-		}
-	}
-	for _, ev := range []struct {
-		who  string
-		data map[string]any
-	}{
-		{"principal:acme/i|alice", map[string]any{"release": "r1", "source": "publisher:p", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
-		{"principal:acme/i|bob", map[string]any{"release": "r2", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
-		{"principal:acme/i|carol", map[string]any{"release": "r3", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
-		{"principal:acme/i|dave", map[string]any{"release": "r1", "source": "publisher:p", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
-	} {
-		e, err := st.NewEvent(ctx, tn.ID, ev.who, "install", audit.OK, "channel:prod/ext:acl/release:"+ev.data["release"].(string), ev.data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := st.InsertEvents(ctx, []store.Event{e}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	now = time.Date(2026, 10, 9, 1, 30, 0, 0, time.UTC)
-	(&stats.Daily{Store: st, Holder: "test", EventRetention: 30 * 24 * time.Hour, Log: slog.New(slog.DiscardHandler)}).Once(ctx)
-	rows, err := st.DownloadRows(ctx, tn.ID, store.StatsFilter{From: "2026-10-08", To: "2026-10-08"}, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]int64{}
-	for _, r := range rows {
-		got[r.Source] += r.Installers
-	}
-	if len(rows) != 3 || got["publisher:p"] != 2 || got["upstream:u"] != 1 || got[""] != 1 {
-		t.Fatalf("installers by source: %+v", rows)
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			st := e.Open(t)
+			tn := store.Tenant{Name: "acme"}
+			ch := store.Channel{Name: "prod", Kind: store.ChannelSigned}
+			if err := st.InTx(ctx, "", func(tx *store.Tx) error {
+				if err := tx.CreateTenant(ctx, &tn); err != nil {
+					return err
+				}
+				ch.TenantID = tn.ID
+				return tx.CreateChannel(ctx, &ch)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 10, 8, 9, 0, 0, 0, time.UTC)
+			st.Now = func() time.Time { return now }
+			at := store.TimeArg(st, now)
+			long := strings.Repeat("u", 63) // the longest upstream name: its label is 72 characters
+			for _, q := range [][]any{
+				{"INSERT INTO sources (id, kind, name) VALUES ('u', 'upstream', ?)", long},
+				{"INSERT INTO builds (id, source, name, package_version, platform, abi, duckdb_version, slot, body_hash, origin, " +
+					"created_at, created_by, checked) VALUES ('b2', 'upstream:u', 'acl', '1.0', 'linux_amd64', 'cpp', 'v2.0.0', 'v2.0.0', ?, " +
+					"'upstream', ?, 'os:1:t', ?)", strings.Repeat("2", 64), at, true},
+				{"INSERT INTO releases (id, tenant_id, channel_id, build_id, name, package_version, platform, slot, state, visibility, seq, " +
+					"created_at, created_by, state_changed_at, state_changed_by, version, origin, source) VALUES ('r2', ?, ?, 'b2', 'acl', '1.0', " +
+					"'linux_amd64', 'v2.0.0', 'active', 'public', 1, ?, 'os:1:t', ?, 'os:1:t', 1, 'upstream', 'upstream:u')", tn.ID, ch.ID, at, at},
+			} {
+				if err := store.ExecRaw(ctx, st, q[0].(string), q[1:]...); err != nil {
+					t.Fatalf("%s: %v", q[0], err)
+				}
+			}
+			if _, err := st.AddDownloadCounts(ctx, map[store.DownloadKey]int64{{TenantID: tn.ID, ChannelID: ch.ID, Source: "upstream:u", Name: "acl",
+				PackageVersion: "1.0", Platform: "linux_amd64", DuckDBVersion: "v2.0.0", Day: "2026-10-08", Authenticated: true}: 1}); err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range []struct {
+				who  string
+				data map[string]any
+			}{
+				{"principal:acme/i|alice", map[string]any{"release": "r2", "source": "upstream:" + long, "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
+				{"principal:acme/i|bob", map[string]any{"release": "r2", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
+				{"principal:acme/i|carol", map[string]any{"release": "r1", "source": "tenant:acme", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
+				{"principal:acme/i|dave", map[string]any{"release": "r3", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
+				{"principal:acme/i|erin", map[string]any{"release": "r4", "source": "upstream:nope", "name": "acl", "version": "1.0", "platform": "linux_amd64"}},
+			} {
+				e, err := st.NewEvent(ctx, tn.ID, ev.who, "install", audit.OK, "channel:prod/ext:acl/release:"+ev.data["release"].(string), ev.data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.InsertEvents(ctx, []store.Event{e}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = time.Date(2026, 10, 9, 1, 30, 0, 0, time.UTC)
+			(&stats.Daily{Store: st, Holder: "test", EventRetention: 30 * 24 * time.Hour, Log: slog.New(slog.DiscardHandler)}).Once(ctx)
+			rows, err := st.DownloadRows(ctx, tn.ID, store.StatsFilter{From: "2026-10-08", To: "2026-10-08"}, 100, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type sum struct{ count, installers int64 }
+			got := map[string]sum{}
+			for _, r := range rows {
+				g := got[r.Source]
+				g.count, g.installers = g.count+r.Count, g.installers+r.Installers
+				got[r.Source] = g
+			}
+			if len(got) != 3 || got["upstream:u"] != (sum{1, 2}) || got[store.TenantSource(tn.ID)] != (sum{0, 1}) || got[""] != (sum{0, 2}) {
+				t.Fatalf("by source: %+v (rows %+v)", got, rows)
+			}
+		})
 	}
 }

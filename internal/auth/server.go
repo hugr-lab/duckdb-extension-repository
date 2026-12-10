@@ -108,7 +108,7 @@ func ParsePrincipalKey(p string) (kind, issuer, value string, err error) {
 		return kind, rest, "", store.ValidIssuerName(rest)
 	}
 	if !slices.Contains([]string{store.PrincipalSubject, store.PrincipalRole, store.PrincipalGroup, store.PrincipalClient}, kind) {
-		return "", "", "", fmt.Errorf("%w: principal kind %q: a principal is subject:, role:, group: or client:<issuer>|<value>, "+
+		return "", "", "", fmt.Errorf("%w: principal kind %q: a principal is <kind>:<issuer>|<value> (subject, role, group or client), "+
 			"or issuer:<name>", store.ErrInvalid, kind)
 	}
 	issuer, value, ok = strings.Cut(rest, "|")

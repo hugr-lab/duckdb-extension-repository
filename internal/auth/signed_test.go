@@ -359,7 +359,7 @@ func TestSSHSIGFields(t *testing.T) {
 // the answer naming the kinds there are.
 func TestPublisherPrincipalRefused(t *testing.T) {
 	for _, p := range []string{"publisher:acl-ci", "publisher:corp|ci"} {
-		if _, _, _, err := ParsePrincipalKey(p); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "subject:, role:, group: or client:") ||
+		if _, _, _, err := ParsePrincipalKey(p); !errors.Is(err, store.ErrInvalid) || !strings.Contains(err.Error(), "a principal is <kind>:<issuer>|<value> (subject, role, group or client), or issuer:<name>") ||
 			strings.Contains(err.Error(), "removed") {
 			t.Errorf("%s: %v", p, err)
 		}

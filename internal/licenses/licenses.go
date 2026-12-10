@@ -161,7 +161,7 @@ func (lb labels) named(src, given string) bool { return given == lb.of(src) || g
 // upstream is the name of the live upstream a server row came through, as the labels name it (none
 // for a removed one, named by its id form: tenantViews reads its name).
 func (lb labels) upstream(l store.License) string {
-	if l.Upstream() == "" || lb[l.Entry].Removed {
+	if l.Upstream() == "" || store.Removed(lb, l.Entry) {
 		return ""
 	}
 	name, _ := strings.CutPrefix(lb[l.Entry].Label, store.SourceUpstreamPrefix)

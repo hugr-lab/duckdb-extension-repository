@@ -104,7 +104,7 @@ func TestSourceLabels(t *testing.T) {
 			store.UpstreamSource(old.ID):  {Label: "upstream-id:" + old.ID, Removed: true},
 			store.UpstreamSource(live.ID): {Label: "upstream:core"},
 		}
-		sources := append(slices.Collect(maps.Keys(want)), store.TenantSource(acme.ID)) // a source named twice is read once
+		sources := append(slices.Collect(maps.Keys(want)), store.TenantSource(acme.ID)) // a source named twice: one entry
 		labels, err := s.SourceLabelsOf(ctx, sources...)
 		if err != nil || !maps.Equal(labels, want) {
 			t.Fatalf("labels: %v %v, want %v", labels, err, want)
@@ -129,12 +129,12 @@ func TestSourceLabels(t *testing.T) {
 				t.Errorf("%s resolves to %q %v, want %s", n.Label, got, err, src)
 			}
 		}
-		// a source with no row (none is stored without one): an upstream's by its id, any other as given
-		if l := store.Label(labels, "upstream:nope"); l != "upstream-id:nope" {
-			t.Errorf("an upstream without a row: %q", l)
-		}
-		if l := store.Label(labels, "tenant:nope"); l != "tenant:nope" {
-			t.Errorf("a tenant without a row: %q", l)
+		// a source with no row (none is stored without one): no label, and removed (the coordinator's
+		// review: one fallback; an event omits its source)
+		for _, src := range []string{"upstream:nope", "tenant:nope"} {
+			if l := store.Label(labels, src); l != "" || !store.Removed(labels, src) {
+				t.Errorf("%s without a row: %q removed %v", src, l, store.Removed(labels, src))
+			}
 		}
 		// a deleted tenant: never by ResolveSource; listed while its build is in the catalogue
 		if _, err := s.ResolveSource(ctx, "tenant:gone"); !errors.Is(err, store.ErrNoSource) {
