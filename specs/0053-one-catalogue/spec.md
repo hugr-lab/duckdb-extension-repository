@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream), 5c-3 (the catalogue for a channel's administrators), 5c-4 (the CLI's server forms), 5c-5 (the bootstrap: what a channel takes), 5c-6 (the bootstrap: server credentials, the tenant's keys, a section without a tenant), 5c-7 (the console: credentials and the paste) and 5c-8 (the console: take-backs, the channels taking an upstream, the server's reports) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream), 5c-3 (the catalogue for a channel's administrators), 5c-4 (the CLI's server forms), 5c-5 (the bootstrap: what a channel takes), 5c-6 (the bootstrap: server credentials, the tenant's keys, a section without a tenant), 5c-7 (the console: credentials and the paste), 5c-8 (the console: take-backs, the channels taking an upstream, the server's reports) and 5c-9 (the console: a tenant's area and its final sections) implemented, the deploy files and the docs' history to come in spec 0051's PRs 3 and 6
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -4814,6 +4814,135 @@ to four times the first estimates *(coordinator, review)*.
    - **Enterest**: the twelve sections its menu draws after spec 0047, `publisher-keys` absent while
      `tenant_keys` is off and the organisation holds no key; the visibility it writes shows on the
      entry's page.
+   - *As built* (*implemented, 2026-12-11*; choices the plan left open are marked *(drafting)*; about
+     330 lines of TypeScript written and 60 removed, 50 of Go, 730 in tests (660 of the console's,
+     its Playwright and `run.sh` among them; 70 of Go), 80 and 20 in the docs: under the plan's
+     estimate, the routes being 5b-2's, 5b-5's and 5c-3's but one):
+     - **The sections (P44)**: `tenantSections` (`TenantArea.tsx`) lists the twelve with spec 0047's
+       ids, `sectionIds`, and their groups', `groupIds` (`organisation`, `audit`), on `NavItem`'s new
+       `id` and `sectionId`; a section's path is given beside its id, never built from it (they are
+       equal today, which is no rule). Spec 0047's `menu: 'host'`, `onSections` and the rest stay its
+       own pull request's *(drafting: the ids are what 5c-9 freezes)*. **`publisher-keys`** is listed
+       while `useKeysListed` says so: to a tenant administrator, while the tenant's answer's
+       `tenant_keys` is on, or with it off while the keys' list holds one (read only then); in a
+       server administrator's view of a tenant always, without a read, as `useTenantKeys` has it
+       *(drafting: a server administrator adds a tenant's keys whatever the setting, so its section is
+       where it does)*; not while it is read; a failed read lists it *(drafting: a failure hides
+       nothing, the page shows it)*. The route stays: the page opens at its address whatever the
+       list. A channel's administrator: Channels and Statistics; an auditor: Events and Statistics; a
+       group's administrator: Channels, Groups and Statistics (unchanged).
+     - **Catalogue (P46)**: the home's reads are unchanged (`homeSources`: its own source, and those
+       its channels rule or follow; its comment had no "until 5c" left: checked), so the queue's "In
+       no channel" covers those. The source choice offers every source the tenant reads,
+       `sourceOptions` (the sources list, removed ones named "… (removed)", and any source the
+       entries name besides), its first option "The sources the tenant has to do with" *(drafting: it
+       read "Every source", which the home never read)*. A source the home did not read
+       (`readOnDemand`: not among `homeSources`) is read when chosen, `GET …/catalogue?source=`, the
+       read kept with its source so that another source's is never shown while the next is read
+       (**Loading** meanwhile) *(drafting)*; its rows are the matrix's, **+ Rule…** in each cell (none
+       on a removed source, as before), and a rule set reads the home and the source again: once a
+       channel's rule names it, the home reads it. **Refresh** reads both. The page's line: "The
+       catalogue, as the tenant reads it: …".
+     - **Sources**: the Follow form's suggestions are searched by **Find a source to follow**
+       (`findSources`: a substring, whatever the case; the `SearchBox` keeping `:`), nothing listed
+       until something is typed; a source found is a button that fills **Follow a source**, the focus
+       then on it; none found says that a source not listed is typed *(drafting: the datalist keeps
+       every suggestion)*. **+ Rule…** is a signed channel's administrators' (`perms.channelAdmin`,
+       a tenant administrator among them) *(drafting: the plan named a channel's administrator who is
+       not a tenant administrator, whose gap it fills; one gate, the catalogue's + Rule…'s)*, never a
+       passthrough channel's: `NewRuleDialog`, **Source** among the live sources (`followChoices`,
+       read at the opening), **Extension** among its names in the catalogue (`sourceNames`, `GET
+       …/catalogue?source=`, 5c-3's read, read once a source is chosen; another may be typed), **Mode**
+       (`manual` unless `auto` is chosen, as a new rule is); a rule the channel has for the name is
+       said to be replaced; `PUT …/sources/{name}` (the name trimmed), `Confirm`'s `busy`, a refusal
+       kept in the dialog, the list read again; each opening starts afresh.
+     - **Documents' visibility (P43)**: `DocumentsShown` on an entry's page, for a source not the
+       tenant's own (`ownSource`), to the callers who read the row (`perms.canAudit`: a tenant
+       administrator, an auditor, a server administrator; a channel's administrator reads none and is
+       shown none), in a group "`<source>`'s documents": `GET …/documents/{source}/extensions/{ext}`
+       (`404`: not shown), one persistent `role="status"` saying the state ("Its documents are shown
+       in acme: set by …, <when>." or "… not shown in acme: a tenant sees another source's documents
+       once a server administrator shows them to it."), or why it could not be read; a server
+       administrator's **Show its documents** (`PUT`) or **Hide its documents** (`DELETE`), offered
+       once the state is known, through `useAction`, the row read again and, after a change that went
+       through, the focus on the status (the button pressed goes); a refusal shown in the group
+       *(drafting: no confirmation: either undoes the other)*. The Reports card's line after an attach
+       about another source names **Show its documents** beside the command.
+     - **Licences**: a **Package type** field with **Show**, as the server's, the type trimmed when
+       chosen: the list and the licence keys of that type (`typedPath`), a licence's changes naming it
+       (`licensePath` adds `type` from its `package_type`), an import into it (`importPath`'s `type`),
+       the cards' titles naming it *(drafting)*; the choice stays while the list is read or failed.
+     - **Limits** unchanged (P45 dropped); **Pipeline** nothing beyond 5c-1's labels (checked).
+     - **The route (P43)**: `GET tenants/{t}/documents/{source}/extensions/{ext}[?type=]`, `audited`
+       as the list; `attachment.Service.TenantDocumentsOf`: `Allow(audit, Resource{Tenant})` (the
+       tenant's administrators and auditors, a server administrator), the tenant and the source
+       resolved as a write resolves them (`resolveVisibility`, now shared with `visibilityScope`: any
+       source's form, a removed one's too; an unknown source `404`, an ill-formed one `400`),
+       `store.TenantDocumentsOf` (`ErrNotFound` without a row); the answer the list's member, `source`
+       by its label whichever form the path named. The audit registry lists it as a read.
+     - **CLI, bootstrap, deploy**: none. `web/console/e2e/run.sh` makes tenant orbit, its own source
+       holding lens 1.0 in no channel.
+     - **Docs**: `console.md` (the twelve sections and their ids, who has which, **Publisher keys**
+       listed; the Catalogue's source choice; the entry page's documents line and switch; the Sources
+       tab's search and **+ Rule…**; Licences' type; the Reports paragraph), `catalogue.md` (the home's
+       sources and the choice read on demand; the sources list's readers in the console; the entry page
+       and the Sources tab), `attachments.md` (the row's `GET`; the console's switch), `licensing.md`
+       (the console's type), `api.md` (the row's `GET`), `upgrading.md` (the section of 5c-9), without
+       phase tags. Specs 0011, 0015, 0033, 0041 and 0047 have their "Changed by 0053 (phase 5c-9)"
+       lines, and the changes table its 0011, 0015, 0031/0033 and 0041 rows and a 0047 row.
+     - **Tests**: the API's `TestDocumentRoutes` (the row's `GET` to a tenant administrator, an
+       auditor and a server administrator, `404` before the row, after its `DELETE`, of another name,
+       an unknown source, another tenant's; `400` for a form that is no source's and an unknown type;
+       the default type named; `404` to an install holder and a server user, `401` to another tenant's
+       administrator); the attachment service's `TestDocumentVisibility` (the read by a server
+       administrator and the tenant's administrator, refused to another tenant's administrator and
+       auditor and to nobody; a tenant's own source's row none; an unknown source; an auditor's read by
+       the upstream's name and by its id); the store's `TestTenantDocuments` (one row by tenant, type,
+       source and name, none of another, none once cleared); the console's `k4.test.tsx` (spec 0047's
+       table as a literal, ids and groups in order, the paths, the badge; each grant's ids; the keys
+       listed while `tenant_keys` is on reading no keys, with it off only while a key is held, on a
+       failed read, not while read, always to a server administrator without a read, never to a
+       channel's administrator; a tenant administrator's navigation without **Publisher keys**),
+       `home.test.tsx` (every source offered; the home's one read; a source read on demand, its rows'
+       **+ Rule…**, the queue unchanged, a rule set reading both again, a home source filtered and not
+       read; `readOnDemand` and `sourceOptions`; a failed read; another source's read not shown while
+       the next is read, a removed source's rows offering no rule), `surfaces.test.tsx` (`findSources`;
+       the search filling the form and taking the focus, a mark refused, a colon kept; a channel's
+       administrator's **+ Rule…**: the live sources, a source's names, the replaced rule said and not
+       for a name without one, the trimmed `PUT` and its mode, the list read again, a fresh opening; a
+       refusal kept; none for another channel's or an extension's administrator, nor on a passthrough
+       channel), `visibility.test.tsx` (new: the words; a server administrator's show and hide, the
+       focus, each source's own state; a tenant administrator's state without a switch; a failed
+       read; a refused change, the focus left; a channel's administrator reading none; an auditor), the
+       licences' (`licensePath` with a type, `typedPath`, `importPath`; the tenant's page by type: the
+       reads, the titles, a change naming the type; an import naming it), `report.test.tsx` (the line's
+       words); Playwright `documents.spec.ts` (the server writes a report about orbit's lens; tom sees
+       "not shown" and no report; root, in the server's view of acme, shows orbit's documents, the
+       status taking the focus; tom reads "shown" and the report; root hides them and tom reads it
+       so) and `catalogue.spec.ts` (tom chooses `tenant:orbit`, read on demand, its row's **+ Rule…**
+       naming the source; prod's Sources tab: the search filling the follow form, **+ Rule…** listing
+       lens among orbit's names; nothing saved).
+     - **Mutation-checked** (a runner applying each mutant, the files' tests run, the file restored):
+       54 mutants of `Catalogue.tsx`, `Sources.tsx`, `TenantArea.tsx`, `Licenses.tsx`, the service,
+       the store and the route (never or always read on demand, the options from the entries only, the
+       read not keyed by its source, Refresh or a rule set not reading the source again; the
+       visibility line to tenant administrators only, on the tenant's own source, any error as "not
+       shown", a switch for anyone or while the state is unknown, show and hide swapped, the focus not
+       moved or moved on a failure, no read after a change; **+ Rule…** to tenant administrators only,
+       to anyone or on a passthrough channel, `auto` by default, the names unsorted, a row without a
+       source said replaced, the name untrimmed, the dialog kept or the list not read after a save, an
+       opening keeping the name; the search by case or by prefix, no focus, a colon refused; the keys
+       always listed, read by a server administrator, hidden on a failed read, read while the setting is
+       on, listed while read, read for a channel's administrator; a group's id or a section's id
+       changed; the type ignored in the list, the keys, a licence's path or an import, or left
+       untrimmed; the row's read by a server administrator only, by anyone, by any tenant's auditor;
+       the route a server administrator's; the store's read ignoring the type, the tenant or the
+       source, or no row as none; the label stored), each failing a test. Of the first run's six
+       survivors, a row without a source, a failed setting read with the keys answered, the type
+       trimmed at the choice only, and the service's own check gained tests (`TestDocumentVisibility`)
+       or lost a redundant step (the names' filter by source: the API answers `?source=` by it alone;
+       the paths' second trim); one is equivalent, as expected: a section's path built from its id
+       (equal today).
 
 **Into spec 0051's pull requests** *(owner, 2026-12-10)*. The `deploy/` files are rewritten in one
 pass, with 0051's own changes to them, and every docs page's history goes in one pass, with 0051's
@@ -5096,11 +5225,11 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0008 | Publication into the catalogue only, as the tenant; promotion goes |
 | 0009 | An upstream is the server's, without a home channel; shadows go; pull shares and the host gate (`upstreams.max_per_host`) are settings (phase 5a); an upstream's name is unique among the server's live upstreams, `upstream:<name>` on every route, a removed one `upstream-id:<id>` (phase 5b-5); a server administrator's at `/api/v1/upstreams…`, its own lock, its arrivals placed at once in passthrough and asking channels only, followed by any tenant (phase 5b-6); the channels of any tenant that take it, at `GET /api/v1/upstreams/{name}/channels` and `upstream channels` (phase 5c-2); `upstream credentials` is `credential list` (phase 5c-4); the bootstrap's upstreams name no channel, a channel naming the upstreams it follows or rules, a passthrough channel its one (phase 5c-5) |
 | 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1); the daily pass keys installers by the release's stored source, and every event of a source names it as resolved, `follow.*` and `source.set` included, an upstream's removal with `upstream-id:<id>` (phase 5c-1); the read by source, a server administrator's `GET /api/v1/stats/downloads` across tenants, aggregated before the row bound (phase 5c-2) |
-| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1); `kista admin attachment` names a source and acts on the server's scope, `documents list/set/clear` the visibility rows (phase 5c-4) |
+| 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1); `kista admin attachment` names a source and acts on the server's scope, `documents list/set/clear` the visibility rows (phase 5c-4); one entry's visibility row read with `GET …/documents/{source}/extensions/{ext}`, the console's **Show its documents** and **Hide its documents** on an entry's page (phase 5c-9) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6); a section's upstreams are the server's and name no channel, a channel naming what it takes: a signed channel's `hold`, `follows` and `rules`, a passthrough channel's `upstream` (phase 5c-5); the server's credential rows (`credentials`, signed by `upstreams.client_key`, made once) and the tenant's `publisher_keys` (`lifetime` a Go duration from the apply), a section of `credentials` alone the server's, `publisher_keys` a tenant's part (phase 5c-6) |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant, and an export carries an upstream source's server rows, a channel's the licences its tenant serves (phase 5b-6) |
-| 0015 | The server's Credentials page writes credential rows (**+ Credential**, **Change…**, **Remove…**, **Check now**, a saved row checked at once, this page's checks only); **New upstream** parses the paste block; an upstream's last run and cells say a credential row's outcome (phase 5c-7); the server's **Take-backs** page (every source's, a version's rows as one line, **Lift…**, **Take back…**), an upstream's **Channels** and the confirmations counting them, a server administrator attaching on any source's release (phase 5c-8) |
+| 0015 | The server's Credentials page writes credential rows (**+ Credential**, **Change…**, **Remove…**, **Check now**, a saved row checked at once, this page's checks only); **New upstream** parses the paste block; an upstream's last run and cells say a credential row's outcome (phase 5c-7); the server's **Take-backs** page (every source's, a version's rows as one line, **Lift…**, **Take back…**), an upstream's **Channels** and the confirmations counting them, a server administrator attaching on any source's release (phase 5c-8); a tenant's twelve sections with spec 0047's ids, **Publisher keys** listed while `publishers.tenant_keys` is on or the tenant holds a key; the Catalogue's source choice read on demand; an entry's documents shown or hidden; a channel's **+ Rule…** and the Follow search; the Licences' **Package type** (phase 5c-9) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6); a deleted tenant's entries read on a tenant's routes while listed, its builds purged and its documents read by a server administrator (phase 5c-1) |
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3); a server row verifies against its upstream's keys server-wide, and an export carries an upstream source's server rows only, never a tenant's import (phase 5b-6) |
@@ -5108,7 +5237,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1); the bootstrap's `publisher_keys` add the tenant's keys whatever `publishers.tenant_keys` says, `lifetime` a Go duration from the apply, an expired one `same`, one removed as stolen never added again while its event is kept (phase 5c-6) |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
-| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1); the catalogue's reads a channel's administrators' too, their channels' rules and placements only (phase 5c-3) |
+| 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1); the catalogue's reads a channel's administrators' too, their channels' rules and placements only (phase 5c-3); the console reads any source the tenant reads on demand and gives a channel's administrator **+ Rule…** on its Sources tab (phase 5c-9) |
 | 0032 | Lazy fetches fill the catalogue, admitted per asking tenant; the lazy gate (`upstreams.pull_max_per_host`) and the caller's share are settings (phase 5a); the gate per host and asking tenant (phase 5b-6) |
 | 0034 | The eager matrix is the server's registered DuckDB versions, or the upstream's list |
 | 0035 | Phase 2 goes; `older` within an entry; the tenant's own source is an entry (phase 5a); an entry holds a licence per level, a tenant's row and a server row (phase 5b-3); an entry is any tenant's source (phase 5b-5); any upstream's (phase 5b-6) |
@@ -5116,12 +5245,13 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0038 | The limit `channels` only; `limits.ceilings.attachments` counts a writing source's own documents (`MaxSourceAttachments`), the server's uncounted (phase 5b-2); `limits.ceilings.credentials` counts the server's credential rows, 100 by default, and `signing_keys` a channel's keys only (phase 5b-4); `upstreams` counts the server's upstreams, `tenant_cells` goes (phase 5b-6) |
 | 0039 | A remote's revocations are no longer read or applied (phase 5b-1, *(owner, 2026-12-09)*); the dash routes go and the index marks a remote's take-backs for the mirror's administrators (6b) |
 | 0040 | A tenant's auditor reads publisher keys, no upstreams; no client keys and no credentials (phase 5b-4) |
-| 0041 | The catalogue read is filtered to the reader's channels |
+| 0041 | The catalogue read is filtered to the reader's channels; the home's sources read as before, any other on demand; a channel's administrator's **+ Rule…** on its channel's Sources tab (phase 5c-9) |
 | 0042 | Retention retires and purges releases, never builds |
 | 0043 | Promote is a placement from the previous channel |
 | 0044 | A credential row's token endpoint and prefix, a server administrator's, are hosts `egress.hosts` checks (phase 5b-4) |
 | 0045 | Superseded but the `report` kind and its page; a report is the server's to write (phase 5b-2) |
 | 0046 | The rules for feeds, statements and the relay go with them |
+| 0047 | Twelve sections, `upstreams` gone and `publisher-keys` its own, listed only while `publishers.tenant_keys` is on or the tenant holds a key (the plan of phase 5c, the owner's); `tenantSections` lists them with their ids and their groups' (phase 5c-9) |
 | 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4); `credentials[].tenants` goes (phase 5b-6); `kista admin credential list/show/add/set/remove/check/client-key`, `set` keeping what its flags leave out (phase 5c-4); the bootstrap's `credentials` write rows at a first start, checked at load by the service's own grammar (`credspec`), never changed after; the end-to-end case with a bench token endpoint (phase 5c-6); PR 3's screens: the server's Credentials forms and checks, the paste on New upstream, a text per outcome on an upstream's last run (phase 5c-7) |
 | 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded; the paste block is a JSON object, which the console's New upstream parses (phase 5c-7) |
 | 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4); `upstream credentials` is `credential list` and the client key is read by `credential client-key`; the grammar table names `documents list/set/clear` (phase 5c-4); a bootstrap section of `upstreams` alone is the server's, its upstreams made, its events' subject `server` (phase 5c-5); a section of `credentials` alone is the server's too, `publisher_keys` a tenant's part, and `-adopt` changes nothing for a server's section (phase 5c-6) |
