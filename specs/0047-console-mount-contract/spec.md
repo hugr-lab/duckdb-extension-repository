@@ -2,7 +2,7 @@
 
 - **Status**: accepted (2026-12-03; the owner's decisions of 2026-12-03; two reviews applied)
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, the plan of phase 5c, the owner's decision): a tenant has twelve sections: `upstreams` goes (an upstream is the server's), and the publisher keys are the section `publisher-keys`, listed only while `publishers.tenant_keys` is on or the tenant holds a key; spec 0053's phase 5c leaves `tenantSections` so before this spec's code freezes the ids.
-- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-11, phase 5c-9): `tenantSections` lists the twelve sections of the table below with their ids and their groups' (`sectionIds`, `groupIds` in `TenantArea.tsx`; `NavItem` gains `id` and `sectionId`), `publisher-keys` listed while `publishers.tenant_keys` is on or the tenant holds a key, and always in a server administrator's view of a tenant (who adds its keys whatever the setting); the ids are final. This spec's `menu: 'host'`, `onSections` and the rest are still its own pull request's.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-11, phase 5c-9): `tenantSections` lists the twelve sections of the table below with their ids and their groups' (`sectionIds`, `groupIds` in `TenantArea.tsx`; `NavItem` gains `id` and `sectionId`), `publisher-keys` listed while `publishers.tenant_keys` is on or the tenant holds a key, in a server administrator's view of a tenant too (its page stays at its address); the ids are final. This spec's `menu: 'host'`, `onSections` and the rest are still its own pull request's.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
