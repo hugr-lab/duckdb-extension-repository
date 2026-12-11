@@ -4408,7 +4408,8 @@ to four times the first estimates *(coordinator, review)*.
      so a later one may be added. *(coordinator, review of 5c-7)*: an optional `v`, the block's major
      version (spec 0046): left out it is 1, and any other is refused ("upgrade this kista, or ask the
      source for a v1 block"); a printer writes none. A member that is `null` counts as left out; values
-     are trimmed; `prefix` and `token_url` are `https`, each key `sha256:<64 hex>`; the prefix may be a
+     are trimmed; `prefix` and `token_url` are `https`, each key `sha256:` and 64 lowercase hex digits
+     *(coordinator, post-PR review)*; the prefix may be a
      single-tenant source's short form, `https://…/<channel>`. Spec 0049's and 0050's paste-block
      sections are amended to it (this revision), so Enterest's "Connect your own kista" prints what
      kista parses; kista's own printers (a signed channel's card and `kista admin channel show`) are
@@ -4436,9 +4437,10 @@ to four times the first estimates *(coordinator, review)*.
      changed and removed, with `web/console/e2e/run.sh`'s client key).
    - **Enterest**: its "Connect your own kista" prints the block in this syntax. *(coordinator, review
      of 5c-7)*: exactly one JSON object per channel, alone (no fence around it): `prefix` (the
-     channel's address); `keys`, each `sha256:` and the hex of the SHA-256 of the key's DER
-     SubjectPublicKeyInfo; `token_url`, exactly the `aud` its token service accepts; `client_id`, the
-     service account registered with this kista's client key; no `null` member and no `v`.
+     channel's `https` address); `keys`, each `sha256:` and the 64 lowercase hex digits of the SHA-256
+     of the key's DER SubjectPublicKeyInfo; `token_url` (`https`), exactly the `aud` its token service
+     accepts; `client_id`, the service account registered with this kista's client key; no `null`
+     member and no `v` *(the digits' case and `https`: coordinator, post-PR review)*.
    - *As built* (*implemented, 2026-12-11*; choices the plan left open are marked *(drafting)*, the two
      reviews' decisions *(coordinator, review)*: no blocker; about 720 lines of TypeScript written and
      130 removed (105 of them the Credentials page moved), 745 in tests, 100 and 15 in the docs: under
@@ -4465,17 +4467,24 @@ to four times the first estimates *(coordinator, review)*.
        *(coordinator, review)*), `host`) and its time (`checkedText`: "Checked …", or with
        `retry_after_seconds` "Not asked now: the answer of the request of …; a check asks the endpoint
        again after N seconds"), `role="status"` *(coordinator, review)*, in a **Check** column: this
-       page's checks only (P53). **A saved row is checked at once**, after **+ Credential** and
+       page's checks only (P53), kept in a `Map` by name, so a row named `constructor` reads no
+       object's own member *(coordinator, post-PR review)*; **one status per row that stays**, empty
+       until a check, its content the outcome, or "The check could not be made: …" for a failed call
+       *(coordinator, post-PR review)*. **A saved row is checked at once**, after **+ Credential** and
        **Change…**, as spec 0049's "Check now" has the console do *(drafting)*. A file entry offers no
        action. A row's actions are a group named "<name> actions" *(coordinator, review)*.
-     - **Every table's first column heads its row** (`components/ui.tsx`' `Table`: a `th scope="row"`)
-       *(coordinator, review)*, so a control in a row is read with the row's name and the buttons keep
-       their visible names; the Playwright suite and `retention.test.tsx` look for a first-column value
-       by the role `rowheader` (`access`, `catalogue`, `decisions`, `distribution`, `k4`, `licenses`,
-       `retention`); `upgrading.md` says so.
+     - **Every list table's first column heads its row** (`components/ui.tsx`' `Table`: a `th
+       scope="row"`) *(coordinator, review)*, so a control in a row is read with the row's name and the
+       buttons keep their visible names; the Playwright suite and `retention.test.tsx` look for a
+       first-column value by the role `rowheader` (`access`, `catalogue`, `decisions`, `distribution`,
+       `k4`, `licenses`, `retention`); `upgrading.md` says so, for the list tables only: the
+       catalogue's matrix and the pipeline, tables of their own, keep `td` *(coordinator, post-PR
+       review)*.
      - **The paste block** (`web/console/src/lib/paste.ts`, new): `parseBlock`: JSON; an object; an
-       optional `v`, 1 when left out, any other refused, "upgrade this kista, or ask the source for a
-       v1 block" *(coordinator, review: spec 0046, the block frozen at the release)*; `prefix` text and
+       optional `v`, 1 when left out, any other refused *(coordinator, review: spec 0046, the block
+       frozen at the release)*: an integer above 1 as "a later version … upgrade this kista, or ask the
+       source for a v1 block", any other value as "`v` is 1 or left out" *(coordinator, post-PR
+       review)*; `prefix` text and
        `https`; `keys` a list of one or more texts, each `sha256:` and 64 lowercase hex digits;
        `token_url` and `client_id` both or neither, each text, `token_url` `https` *(coordinator,
        review)*; a `null` member counted as left out *(drafting; kept, coordinator, review)*; any
@@ -4484,14 +4493,20 @@ to four times the first estimates *(coordinator, review)*.
        host and port, the path the row's or under it). `coveringRow`, **the block's row**: the block's
        `token_url` and `client_id`, its prefix covering the upstream's, the longest, then the first by
        name *(coordinator, review)*; file entries not looked at (the block's endpoint is a row's)
-       *(drafting)*. `clientElsewhere`: a row with the block's `token_url` and `client_id` whose prefix
-       is on another host (its host and port) *(coordinator, review: a confused deputy)*. `rowName`
+       *(drafting)*. `clientElsewhere` *(coordinator, review: a confused deputy)*: the rows of **the
+       block's client at that endpoint's host** (its `client_id`, and a `token_url` whose host, as the
+       URL standard reads it, lowercase and without `:443`, a trailing dot stripped, is the block's,
+       whatever its path), when they **all** have their prefix on another host than the upstream's (a
+       row of that client on this host already sends its tokens here) *(coordinator, post-PR review:
+       a `token_url` with a trailing slash or an upper-case host slipped past an exact match)*; the
+       block's row stays an exact match (the server signs `aud` byte for byte). `rowName`
        (the upstream's name when it fits `[a-z][a-z0-9-]{0,31}`, is not `client-key` *(coordinator,
        review)* and no row or file entry has it; otherwise none, and why); `credentialGrammar`, the
        grammar in words, which the name's hint always states *(coordinator, review)*.
      - **New upstream** (`Upstreams.tsx`' `NewUpstream`): **Paste block** and **Fill**: the block
-       parsed, then, when it names a token endpoint, `GET /api/v1/credentials`; a refusal or a failed
-       read shown and nothing filled; otherwise the source `repository`, the prefix and the keys
+       parsed, then, when it names a token endpoint, `GET /api/v1/credentials` through `useAction` (the
+       form busy meanwhile), the form written with a functional update *(coordinator, post-PR review)*;
+       a refusal or a failed read shown by the block and nothing filled; otherwise the source `repository`, the prefix and the keys
        (joined by commas). With `token_url` and `client_id`, for a repository not in bundle mode:
        - **the block's row** covering the prefix is named, a note saying so, and none made; when the
          upstream's new releases are public and the row does not allow public releases, the note says
@@ -4519,7 +4534,8 @@ to four times the first estimates *(coordinator, review)*.
        review)*; the next **Add** names it without a second `POST /api/v1/credentials`. **Fill** again,
        or another source kind or mode, **starts over**, saying once that the made row stays, by name
        *(coordinator, review)*; another kind or mode counts the made row among the credentials, so it
-       is the block's row from then on *(drafting)*.
+       is the block's row from then on *(drafting)*, and the note is not shown while it is; the chip
+       already pressed starts nothing over *(coordinator, post-PR review)*.
      - **An upstream's last run** (`LastRun`, now exported) and its cells: `authWords` finds
        `upstream.auth: the client is refused (<outcome>)`, `upstream.auth: no token (<outcome>)` and
        `egress-host: <host>` anywhere in a text (a run's reason carries `the run failed: ` before it)
@@ -4570,6 +4586,30 @@ to four times the first estimates *(coordinator, review)*.
        `authWords` and `Credentials`, each failing a test but one, equivalent as expected: the
        block's row looked for while a made row is held (the prefix is fixed and the credentials
        unchanged until a start over).
+     - **Post-PR review** *(coordinator, post-PR review: no blocker)*: the confused-deputy guard
+       matching the block's client at that endpoint's host, and refusing only when none of its rows is
+       on this host; the checks in a `Map`; one persistent status in the done card ("Checking the row…",
+       then the outcome) and in each row's Check cell; the chip already pressed starting nothing
+       over (a start over only when the kind changes); the "stays" note not shown while the made row is
+       the block's row; **Fill** through `useAction`; the `v` wording; `https()` without its redundant
+       host test (an `https` URL always has one); the alert and `upstreams.md` saying "the block's
+       client at that endpoint's host"; the spec's three places on the digits and `https`;
+       `upgrading.md` on the list tables only. Tests: `paste.test.tsx` (the guard at the endpoint's
+       host, five ways of writing it refused, another port and another client's case not, the block's
+       row still exact; a row of the client on this host lifting the refusal; a trailing slash refused
+       in the form; six values of `v` "1 or left out"; a start over at another kind and back, the chip
+       already pressed fixing nothing anew; a public made row still public after a start over; a typed
+       name forgotten at a start over; the box off after another Fill; another Fill with the server's
+       list holding the made row, its name then asked for; busy while the credentials are read; a
+       failed read said by the block; the done card's one status), `credentials.test.tsx` (a row
+       named `constructor`, its status empty until checked; a failed check's call in the row's
+       status). Mutation-checked (the review's runners, extended to 31 mutants of the changes: each
+       fails a test): the start over on a kind change, at the chip already pressed, its `allow_public`
+       and its `typed`; the box at Fill; the "stays" note while covering; **Fill** outside
+       `useAction`; the guard's endpoint exact, any endpoint, any client, ignoring a row on this host,
+       its host without the port or with the trailing dot; the block's row by host; `v` loose, "later"
+       for any value or a non-integer; the checks a plain object; the status only once checked; a
+       removed row's check kept.
 8. **5c-8, the console: take-backs, the channels taking an upstream and the server's reports**
    (about 1,700 written, 300 removed). The server's menu (`web/console/src/screens/Server.tsx:56-63`): Tenants, DuckDB
    versions, Upstreams, Bundle uploads, Credentials, **Take-backs**, Licences, Server events (spec
