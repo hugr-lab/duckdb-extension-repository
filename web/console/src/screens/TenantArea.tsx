@@ -83,20 +83,19 @@ export const sectionIds = {
 /** The groups' ids (spec 0047): the headings a run of sections stands under. */
 export const groupIds = { Organisation: 'organisation', Audit: 'audit' } as const
 
-/** Whether the tenant's Publisher keys section is listed (spec 0053 phase 5c-9, P44): to its
- * administrators, while the server's publishers.tenant_keys is on (the tenant's answer's tenant_keys;
- * a server administrator's view always, who adds a tenant's keys whatever the setting, as useTenantKeys
- * says) or the tenant holds a key (its keys' list, read only with the setting off). Not listed while
- * this is read; a failed read hides nothing (the page shows the failure; the API decides). */
+/** Whether the tenant's Publisher keys section is listed (spec 0053 phase 5c-9, P44, the owner's): to
+ * its administrators, a server administrator's view of the tenant too, while the server's
+ * publishers.tenant_keys is on (the tenant's answer's tenant_keys) or the tenant holds a key (its keys'
+ * list, read only with the setting off); the page stays at its address, and the CLI adds a key. Not
+ * listed while this is read; a failed read hides nothing (the page shows the failure; the API decides). */
 export function useKeysListed(): boolean {
   const { client, api, perms } = useTenant()
   const listed = useLoad(async () => {
     if (!perms.tenantAdmin) return false
-    if (perms.server) return true
     const on = await client.get<{ tenant_keys?: boolean }>(api).then((r) => r.data.tenant_keys !== false, () => true)
     if (on) return true
     return client.get<{ keys: unknown[] }>(`${api}/publisher-keys`).then((r) => (r.data.keys ?? []).length > 0, () => true)
-  }, [api, perms.tenantAdmin, perms.server])
+  }, [api, perms.tenantAdmin])
   return listed.data === true
 }
 

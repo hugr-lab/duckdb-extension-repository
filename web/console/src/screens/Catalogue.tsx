@@ -561,10 +561,13 @@ export function Catalogue() {
   const [ruling, setRuling] = useState<{ e: CatalogueEntry; channel: string } | null>(null)
   const reads = home?.reads
   const onDemand = readOnDemand(source, reads)
-  // the read of the source chosen, kept with its source: another's, still shown while the next is read, is none
+  // the read of the source chosen, its entries or its failure kept with its source: another's, still
+  // held while the next is read, is none (Loading meanwhile)
   const other = useLoad(() => (onDemand ? client.get<{ entries: CatalogueEntry[] }>(`${api}/catalogue?${new URLSearchParams({ source })}`)
-    .then((r) => ({ source, entries: r.data.entries })) : Promise.resolve(undefined)), [api, source, onDemand])
-  const demanded = other.data?.source === source ? other.data.entries : undefined
+    .then((r) => ({ source, entries: r.data.entries, error: undefined as unknown }), (error) => ({ source, entries: undefined, error }))
+    : Promise.resolve(undefined)), [api, source, onDemand])
+  const read = other.data?.source === source ? other.data : undefined
+  const demanded = read?.entries
   if (!home) return <Empty>The catalogue's matrix is its tenant administrators' page: a channel's rules are on its Sources tab.</Empty>
   const reload = () => {
     home.reload()
@@ -575,7 +578,7 @@ export function Catalogue() {
   const rows = all.filter((e) => e.name.startsWith(prefix) && (!source || e.source === source))
   const waiting = home.items.length
   const counts = groups.map(([g, title]) => [title, home.items.filter((i) => i.group === g).length] as const).filter(([, n]) => n > 0)
-  const error = home.error ?? (onDemand ? other.error : undefined)
+  const error = home.error ?? (onDemand ? read?.error : undefined)
   const ready = !!reads && (!onDemand || demanded !== undefined)
   return (
     <>
@@ -795,6 +798,8 @@ export function CatalogueNamePage() {
     entries.reload()
     home?.reload()
   }
+  // the Reports' reads: again once another source's documents are shown or hidden here
+  const [docs, setDocs] = useState(0)
   return (
     <>
       <PageTitle eyebrow={<Link to={`${base}/catalogue`} className="no-underline">Catalogue</Link>}
@@ -811,10 +816,11 @@ export function CatalogueNamePage() {
       {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
         list.map((e) => (
-          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} srcs={srcs} onChanged={reload} />
+          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} srcs={srcs} onChanged={reload}
+            onDocuments={() => setDocs((n) => n + 1)} />
         ))
       )}
-      {list.length > 0 && <Reports ext={name} />}
+      {list.length > 0 && <Reports ext={name} reread={docs} />}
     </>
   )
 }
@@ -942,8 +948,10 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
  * licence. While the sources list (srcs: the home's, or the page's own read for a caller without a
  * home) is unknown (read, or failed) what a removed source does not take is hidden: Place, the licence
  * panel, the purge of a removed source's build. */
-function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
+function SourceSection({ entry: e, many, targets, owns, srcs, onChanged, onDocuments }: {
   entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; srcs: CatalogueSource[] | undefined; onChanged: () => void
+  /** the documents shown in the tenant changed: the page's Reports are read again */
+  onDocuments?: () => void
 }) {
   const { client, api, perms, tenant } = useTenant()
   const { source, name } = e
@@ -979,7 +987,7 @@ function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
         {mayEditMeta(e, perms.tenantAdmin, owns ?? []) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
       <EntryLinks entry={e} name={name} source={source} />
-      {perms.canAudit && source !== ownSource(tenant) && <DocumentsShown source={source} name={name} />}
+      {perms.canAudit && source !== ownSource(tenant) && <DocumentsShown source={source} name={name} onChanged={onDocuments} />}
       {perms.tenantAdmin && <SourceLicence source={source} name={name} />}
       {failure != null && <ErrorBox error={failure} />}
       {versions.error instanceof ApiError && versions.error.status === 404 ? <Empty>No build of it from this source in the catalogue.</Empty>
@@ -1135,39 +1143,61 @@ export function shownWords(tenant: string, row: DocumentsRow | null | undefined)
   return `Its documents are shown in ${tenant}: set by ${row.set_by}, ${when(row.set_at)}.`
 }
 
+/** The words of Show its documents' confirmation: whose documents, to which tenant, and that a later
+ * Hide cannot take back what was read. */
+export function showWords(tenant: string, source: string, name: string): string {
+  return `${tenant}'s members then read ${source}'s documents of ${name}: the server's, and those the source shows to readers. Hiding them `
+    + 'later cannot take back what was read meanwhile.'
+}
+
 /** Whether a source's documents of a name are shown in this tenant (spec 0053 phase 5c-9, P43), on an
  * entry's page for a source not the tenant's own (whose documents it always sees): its row, GET
  * …/documents/{source}/extensions/{ext} (200 the row, 404 none), read by the tenant's administrators
- * and auditors and a server administrator; a server administrator shows them (Show its documents: PUT)
- * and hides them (Hide its documents: DELETE). One status says the state, and takes the focus after a
- * change. */
-export function DocumentsShown({ source, name }: { source: string; name: string }) {
+ * and auditors and a server administrator, kept with its path, so another entry's state is never acted
+ * on while this one's is read. A server administrator shows them (Show its documents, after a
+ * confirmation: PUT) and hides them (Hide its documents, at once: DELETE); onChanged then (the page's
+ * Reports read again). One status says the state, and takes the focus after a change. */
+export function DocumentsShown({ source, name, onChanged }: { source: string; name: string; onChanged?: () => void }) {
   const { client, api, perms, tenant } = useTenant()
   const path = documentsPath(api, source, name)
-  const row = useLoad(() => client.get<DocumentsRow>(path).then((r) => r.data, (err) => {
-    if (err instanceof ApiError && err.status === 404) return null
-    throw err
-  }), [path])
-  const { busy, failure, act } = useAction('The visibility', row.reload)
+  const row = useLoad(() => client.get<DocumentsRow>(path).then((r) => ({ path, row: r.data as DocumentsRow | null, error: undefined as unknown }),
+    (err) => ({ path, row: null, error: err instanceof ApiError && err.status === 404 ? undefined : err as unknown })), [path])
+  const read = row.data?.path === path ? row.data : undefined
+  const { busy, failure, act, setFailure } = useAction('The visibility', row.reload)
   const status = useRef<HTMLParagraphElement>(null)
+  const [showing, setShowing] = useState(false)
+  // a change that went through: the focus goes to the status (the button pressed goes), in an effect,
+  // after the dialog's own (a child's effects run first), whose close gives the focus back to the button
+  const [moved, setMoved] = useState(0)
+  useEffect(() => {
+    if (moved > 0) status.current?.focus()
+  }, [moved])
   const change = (show: boolean) => {
     act(() => (show ? client.put(path) : client.del(path))).then((ok) => {
       row.reload()
-      if (ok) status.current?.focus() // the button pressed goes: the focus to what it did
+      if (!ok) return // a refusal is shown where it was asked: the dialog, or the group
+      setShowing(false)
+      setMoved((n) => n + 1)
+      onChanged?.()
     })
   }
-  const known = row.error === undefined ? row.data : undefined
+  const known = read && read.error === undefined ? read.row : undefined
   return (
     <div role="group" aria-label={`${source}'s documents`} className="flex flex-col gap-1.5 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
         <p ref={status} tabIndex={-1} role="status" className="m-0 outline-none">
-          {row.error !== undefined ? `Whether its documents are shown here could not be read: ${errorText(row.error)}` : shownWords(tenant, known)}
+          {read?.error !== undefined ? `Whether its documents are shown here could not be read: ${errorText(read.error)}` : shownWords(tenant, known)}
         </p>
         {perms.server && known !== undefined && (known
           ? <Button tone="outline" disabled={busy} onClick={() => change(false)}>Hide its documents</Button>
-          : <Button tone="outline" disabled={busy} onClick={() => change(true)}>Show its documents</Button>)}
+          : <Button tone="outline" disabled={busy} onClick={() => { setFailure(null); setShowing(true) }}>Show its documents</Button>)}
       </div>
-      {failure != null && <ErrorBox error={failure} />}
+      {failure != null && !showing && <ErrorBox error={failure} />}
+      <Confirm open={showing} title={`Show ${source}'s documents of ${name} in ${tenant}?`} confirm="Show" busy={busy} disabled={busy}
+        onConfirm={() => change(true)} onClose={() => setShowing(false)}>
+        <p>{showWords(tenant, source, name)}</p>
+        {showing && failure != null && <ErrorBox error={failure} />}
+      </Confirm>
     </div>
   )
 }

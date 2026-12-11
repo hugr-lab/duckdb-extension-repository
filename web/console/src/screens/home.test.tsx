@@ -327,25 +327,53 @@ describe('the pages', () => {
     expect(screen.queryByRole('link', { name: 'acl' })).toBeNull()
   })
 
-  it("shows no other source's read while the source chosen is read", async () => {
+  it("shows no other source's read, nor its failure, while the source chosen is read", async () => {
     api(reads())
-    let answer: ((r: Response) => void) | undefined
-    vi.stubGlobal('fetch', ((f: typeof fetch) => vi.fn(async (input: string, init?: RequestInit) => (new URL(input).search.includes('tenant%3Agone')
-      ? new Promise<Response>((r) => { answer = r }) : f(input, init))))(fetch))
+    const pending: ((r: Response) => void)[] = []
+    let betas = 0
+    vi.stubGlobal('fetch', ((f: typeof fetch) => vi.fn(async (input: string, init?: RequestInit) => {
+      const q = new URL(input).search
+      if (q.includes('tenant%3Abeta') && ++betas > 1) return new Promise<Response>((r) => { pending.push(r) })
+      if (q.includes('tenant%3Agone')) return new Promise<Response>((r) => { pending.push(r) })
+      if (q.includes('upstream-id%3Au1')) return json({ status: 500, title: 'Internal Server Error', detail: 'u1 is away' }, 500)
+      return f(input, init)
+    }))(fetch))
     home(<Catalogue />)
     await screen.findByRole('link', { name: 'acl' })
     const choice = screen.getByLabelText('source')
     fireEvent.change(choice, { target: { value: 'tenant:beta' } })
     await screen.findByRole('link', { name: 'lens' })
     fireEvent.change(choice, { target: { value: 'tenant:gone' } })
-    await waitFor(() => expect(answer).toBeDefined())
+    await waitFor(() => expect(pending).toHaveLength(1))
     expect(screen.queryByRole('link', { name: 'lens' })).toBeNull()
     expect(screen.queryByText('Nothing matches.')).toBeNull()
     expect(screen.getByText(/Loading/)).toBeTruthy()
-    answer!(json({ entries: [entry('tenant:gone', 'older')] }))
+    pending[0](json({ entries: [entry('tenant:gone', 'older')] }))
     const older = (await screen.findByRole('link', { name: 'older' })).closest('tr')!
     expect(within(older).getByText('gone (removed)')).toBeTruthy()
     expect(within(older).queryByRole('button', { name: /rule/i })).toBeNull() // a removed source takes no rule
+    // a failure, then another source: the failure is its source's, Loading while the next is read
+    fireEvent.change(choice, { target: { value: 'upstream-id:u1' } })
+    expect(await screen.findByText('u1 is away')).toBeTruthy()
+    fireEvent.change(choice, { target: { value: 'tenant:beta' } })
+    await waitFor(() => expect(pending).toHaveLength(2))
+    expect(screen.queryByText('u1 is away')).toBeNull()
+    expect(screen.getByText(/Loading/)).toBeTruthy()
+    pending[1](json({ entries: [entry('tenant:beta', 'lens')] }))
+    expect(await screen.findByRole('link', { name: 'lens' })).toBeTruthy()
+  })
+
+  it('reads the home and the source chosen again on Refresh', async () => {
+    const calls = api(reads())
+    home(<Catalogue />)
+    await screen.findByRole('link', { name: 'acl' })
+    fireEvent.change(screen.getByLabelText('source'), { target: { value: 'tenant:beta' } })
+    await screen.findByRole('link', { name: 'lens' })
+    const catalogue = () => calls.filter((c) => c.method === 'GET' && c.path === '/catalogue').map((c) => new URLSearchParams(c.search).getAll('source').join())
+    expect(catalogue()).toEqual(['tenant:acme,upstream:ci,upstream:community', 'tenant:beta'])
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(catalogue()).toHaveLength(4))
+    expect(catalogue().slice(2).sort()).toEqual(['tenant:acme,upstream:ci,upstream:community', 'tenant:beta'])
   })
 
   // spec 0053 phase 5c-1: a removed source's entry has a page; its source is shown by its name, said

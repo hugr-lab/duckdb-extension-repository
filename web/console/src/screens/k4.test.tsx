@@ -557,9 +557,10 @@ describe("a tenant's navigation", () => {
     expect(ids(new Perms(false, [g({ package_type: 'adbc_driver' })]))).toEqual(['channels', 'stats'])
   })
 
-  // spec 0053 phase 5c-9 (P44): the Publisher keys section is listed while publishers.tenant_keys is on
-  // (the tenant's answer's tenant_keys) or the tenant holds a key, to its administrators; a server
-  // administrator's view always; not while that is read; a failed read hides nothing
+  // spec 0053 phase 5c-9 (P44, the owner's): the Publisher keys section is listed while
+  // publishers.tenant_keys is on (the tenant's answer's tenant_keys) or the tenant holds a key, to its
+  // administrators, in a server administrator's view by the same rule; not while that is read; a failed
+  // read hides nothing
   function Listed() {
     return <span data-testid="listed">{String(useKeysListed())}</span>
   }
@@ -592,7 +593,7 @@ describe("a tenant's navigation", () => {
     await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
   })
 
-  it("lists them when a read fails; not while they are read; always in a server administrator's view; never to a channel's administrator", async () => {
+  it("lists them when a read fails; not while they are read; by the rule in a server administrator's view; never to a channel's administrator", async () => {
     listed(admin, { tenant: json({ status: 500, title: 'Internal Server Error' }, 500), keys: json({ keys: [] }) })
     await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
     cleanup()
@@ -606,9 +607,16 @@ describe("a tenant's navigation", () => {
     answer!(json({ tenant_keys: true }))
     await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
     cleanup()
-    const server = listed(new Perms(true), {})
+    // a server administrator's view: the same rule, read with the server's token
+    const server = listed(new Perms(true), { tenant: json({ tenant_keys: false }), keys: json({ keys: [] }) })
+    await waitFor(() => expect(reads(server)).toEqual(['/', '/publisher-keys']))
+    expect(screen.getByTestId('listed').textContent).toBe('false')
+    cleanup()
+    listed(new Perms(true), { tenant: json({ tenant_keys: false }), keys: json({ keys: [{ id: 'k1' }] }) })
     await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
-    expect(server).toHaveLength(0)
+    cleanup()
+    listed(new Perms(true), { tenant: json({ tenant_keys: true }) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
     cleanup()
     const chan = listed(new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }]), { tenant: json({ tenant_keys: true }) })
     await new Promise((r) => setTimeout(r, 0))

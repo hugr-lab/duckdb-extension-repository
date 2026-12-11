@@ -157,19 +157,20 @@ export interface Showing {
 /** The Reports block of an extension, or of one of its bodies (a release page: attach there, when the
  * body is the tenant's own source's), narrowed to one source's when given (a release's: spec 0053
  * phase 5b-2, a document is about a source's body). */
-export function Reports(props: { ext: string; body?: string; source?: string }) {
+export function Reports(props: { ext: string; body?: string; source?: string; reread?: number }) {
   const { perms } = useTenant()
   // only for who may read them: no request is sent that would be refused
   if (!perms.extensionAdmin(props.ext) && !perms.canAudit) return null
   return <ReportsBlock {...props} />
 }
 
-function ReportsBlock({ ext, body, source }: { ext: string; body?: string; source?: string }) {
+function ReportsBlock({ ext, body, source, reread = 0 }: { ext: string; body?: string; source?: string; reread?: number }) {
   const { client, api, perms, tenant } = useTenant()
   const base = `${api}/extensions/${seg(ext)}/attachments`
+  // reread: a change of what the tenant sees elsewhere on the page (an entry's documents shown or hidden)
   const { data, error, loading, reload } = useLoad(
     () => every<Attachment>(client, body ? `${base}?${new URLSearchParams({ body_hash: body })}` : base, 'attachments'),
-    [base, body],
+    [base, body, reread],
   )
   const [pending, setPending] = useState<Pending | null>(null)
   // undefined: being found; null: could not be found

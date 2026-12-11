@@ -88,6 +88,63 @@ describe("a tenant's licences of a package type (spec 0053 phase 5c-9)", () => {
   })
 })
 
+describe("a tenant's licences of a package type, read by type (spec 0053 phase 5c-9, the coordinator's review)", () => {
+  function page() {
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <Licenses />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+  }
+  const show = (type: string) => {
+    fireEvent.change(screen.getByLabelText('Package type'), { target: { value: type } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+  }
+
+  it("shows no other type's rows, keys or import while the type chosen is read", async () => {
+    const pending: ((r: Response) => void)[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const u = new URL(input)
+      if (u.searchParams.get('type') === 'adbc_driver') return new Promise<Response>((r) => { pending.push(r) })
+      return json(u.pathname.endsWith('/licenses') ? { licenses: [licence('upstream:enterest', 'tenant')] } : { names: [] })
+    }))
+    page()
+    await screen.findByRole('button', { name: 'tresor' })
+    expect(screen.getByRole('heading', { name: 'Import a licence' })).toBeTruthy()
+    show('adbc_driver')
+    await waitFor(() => expect(pending).toHaveLength(2))
+    expect(screen.queryByRole('button', { name: 'tresor' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: /^Import a licence/ })).toBeNull()
+    expect(screen.getByText(/Loading/)).toBeTruthy()
+    expect(screen.getByLabelText('Package type')).toBeTruthy() // the choice stays
+    pending[0](json({ licenses: [] }))
+    expect(await screen.findByText('No licences.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Import a licence of adbc_driver' })).toBeTruthy()
+    // the keys of the type still read: the keys card waits, never the default type's
+    expect(screen.queryByText('No live build declares a licence key.')).toBeNull()
+    pending[1](json({ names: [] }))
+    expect(await screen.findByText('No live build declares a licence key.')).toBeTruthy()
+  })
+
+  it('keeps the type choice when the read of a type fails, and reads another', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const u = new URL(input)
+      if (u.searchParams.get('type') === 'nope') return json({ status: 400, title: 'Invalid', detail: 'type is a package type this server knows (duckdb_extension)' }, 400)
+      return json(u.pathname.endsWith('/licenses') ? { licenses: [licence('upstream:enterest', 'tenant')] } : { names: [] })
+    }))
+    page()
+    await screen.findByRole('button', { name: 'tresor' })
+    show('nope')
+    expect(await screen.findByText('type is a package type this server knows (duckdb_extension)')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'tresor' })).toBeNull()
+    show('')
+    expect(await screen.findByRole('button', { name: 'tresor' })).toBeTruthy()
+    expect(screen.queryByText(/a package type this server knows/)).toBeNull()
+  })
+})
+
 describe('server licence rows', () => {
   it("a tenant's view lists its own row and the server's of an entry, and offers no change of the server's", async () => {
     api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'tenant'), licence('upstream:enterest', 'server', 'enterest')] },

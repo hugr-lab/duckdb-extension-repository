@@ -109,9 +109,12 @@ export function findSources(choices: string[], q: string): string[] {
 }
 
 /** The names a source has in the catalogue, as the catalogue's readers read them (spec 0053 phase 5c-3:
- * a channel's administrators too): GET …/catalogue?source=, that source's entries, sorted. */
-export async function sourceNames(client: Client, api: string, source: string): Promise<string[]> {
-  const r = await client.get<{ entries: Pick<CatalogueEntry, 'name'>[] }>(`${api}/catalogue?${new URLSearchParams({ source })}`)
+ * a channel's administrators too): GET …/catalogue?source=, that source's entries of the channel's
+ * package type (type: '' the default), sorted. */
+export async function sourceNames(client: Client, api: string, source: string, type = ''): Promise<string[]> {
+  const q = new URLSearchParams({ source })
+  if (type) q.set('type', type)
+  const r = await client.get<{ entries: Pick<CatalogueEntry, 'name'>[] }>(`${api}/catalogue?${q}`)
   return [...new Set(r.data.entries.map((e) => e.name))].sort()
 }
 
@@ -128,7 +131,7 @@ export function holdInput(s: string) {
   return d ? `${Number(d[1]) * 24}h` : t
 }
 
-export function Sources({ channel, kind }: { channel: string; kind?: string }) {
+export function Sources({ channel, kind, packageType = '' }: { channel: string; kind?: string; packageType?: string }) {
   const { client, api, perms, tenant } = useTenant()
   const own = ownSource(tenant)
   // the sources the tenant reads, with the home's reads: which are removed, and their names (undefined
@@ -155,12 +158,17 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   const [adding, setAdding] = useState(false)
   const path = `${api}/channels/${seg(channel)}/sources`
   const list = useLoad(() => client.get<{ sources: SourceRow[] }>(path), [path])
+  // a rule changed: the channel's rules, and the home's reads (the matrix and the queue read them)
+  const changed = () => {
+    list.reload()
+    home?.reload()
+  }
   const { busy, failure, act } = useAction('The rule', list.reload)
   // the API answers every name of the channel at once (no pages): the prefix filters them here
   const all = list.data?.data.sources ?? []
   const rows = all.filter((r) => r.name.startsWith(prefix))
   const done = (ok: boolean) => {
-    if (ok) list.reload()
+    if (ok) changed()
   }
   const doChange = () => {
     const r = changing
@@ -184,7 +192,8 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
         <span className="ml-auto flex gap-2">
           {/* spec 0053 phase 5c-9 (spec 0041, P34): a rule for a name the channel has none for, a channel
               administrator's, as the catalogue's + Rule… is (whose matrix is a tenant administrator's page) */}
-          {signed && perms.channelAdmin(channel) && <Button tone="outline" disabled={busy} onClick={() => setAdding(true)}>+ Rule…</Button>}
+          {/* offered once the channel's rules are read: a rule the channel has for the name is never replaced unsaid */}
+          {signed && perms.channelAdmin(channel) && list.data && <Button tone="outline" disabled={busy} onClick={() => setAdding(true)}>+ Rule…</Button>}
           <Button onClick={list.reload}>Refresh</Button>
         </span>
       </div>
@@ -243,7 +252,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
         />
       )}
       {(signed || passthrough) && <Follows channel={channel} known={known} follows={follows} onChanged={list.reload} fixed={!signed} />}
-      {signed && <NewRuleDialog open={adding} channel={channel} rules={all} onClose={() => setAdding(false)} onSaved={list.reload} />}
+      {signed && <NewRuleDialog open={adding} channel={channel} packageType={packageType} rules={all} onClose={() => setAdding(false)} onSaved={changed} />}
       <Confirm open={changing !== null} title={`The rule for ${changing?.name ?? ''}`} confirm="Save" disabled={busy || !to}
         onConfirm={doChange}
         onClose={() => setChanging(null)}>
@@ -292,8 +301,8 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
  * sources the tenant reads (followChoices), a name among that source's in the catalogue (sourceNames,
  * read once a source is chosen; another may be typed, the API deciding), and a mode: PUT …/sources/{name}.
  * A rule the channel has for the name is replaced, the dialog says so. */
-function NewRuleDialog({ open, channel, rules, onClose, onSaved }: {
-  open: boolean; channel: string; rules: SourceRow[]; onClose: () => void; onSaved: () => void
+function NewRuleDialog({ open, channel, packageType, rules, onClose, onSaved }: {
+  open: boolean; channel: string; packageType: string; rules: SourceRow[]; onClose: () => void; onSaved: () => void
 }) {
   const { client, api } = useTenant()
   const [source, setSource] = useState('')
@@ -312,7 +321,11 @@ function NewRuleDialog({ open, channel, rules, onClose, onSaved }: {
     }
   }
   const choices = useLoad(() => (open ? followChoices(client, api, false) : Promise.resolve(undefined)), [api, open])
-  const names = useLoad(() => (open && source ? sourceNames(client, api, source) : Promise.resolve(undefined)), [api, open, source])
+  // the names read kept with their source: another source's, or its failure, is none while the next is read
+  const names = useLoad(() => (open && source ? sourceNames(client, api, source, packageType)
+    .then((list) => ({ source, list, error: undefined as unknown }), (error) => ({ source, list: undefined, error }))
+    : Promise.resolve(undefined)), [api, open, source, packageType])
+  const named = names.data?.source === source ? names.data : undefined
   const n = name.trim()
   const now = rules.find((r) => r.name === n && r.source)
   const save = () => {
@@ -335,13 +348,13 @@ function NewRuleDialog({ open, channel, rules, onClose, onSaved }: {
         </select>
       </Field>
       {choices.error != null && <ErrorBox error={choices.error} />}
-      <Field label="Extension" hint={!source ? 'once a source is chosen' : names.data ? `${names.data.length} in the catalogue from ${source}; another may be typed`
-        : names.error ? undefined : 'reading its names…'}>
+      <Field label="Extension" hint={!source ? 'once a source is chosen' : named?.list ? `${named.list.length} in the catalogue from ${source}; another may be typed`
+        : named?.error !== undefined ? undefined : 'reading its names…'}>
         <input className="field font-mono" list="rule-names" value={name} disabled={!source} onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />
       </Field>
-      <datalist id="rule-names">{(names.data ?? []).map((x) => <option key={x} value={x} />)}</datalist>
-      {names.error != null && <ErrorBox error={names.error} />}
+      <datalist id="rule-names">{(named?.list ?? []).map((x) => <option key={x} value={x} />)}</datalist>
+      {named?.error !== undefined && <ErrorBox error={named.error} />}
       <Field label="Mode">
         <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}>
           <option value="auto">auto</option>

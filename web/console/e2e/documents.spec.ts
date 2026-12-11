@@ -102,7 +102,9 @@ test("a server administrator shows another source's documents to a tenant, whose
   let toms = await lens(tom)
   await expect(toms.getByRole('status')).toHaveText(/^Its documents are not shown in acme/)
   await expect(toms.getByRole('button')).toHaveCount(0)
-  await expect(tom.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible()
+  // the Reports card read (its empty state) before the report's absence is asserted
+  const reportsOf = (p: Page) => p.locator('section', { has: p.getByRole('heading', { name: 'Reports', exact: true }) })
+  await expect(reportsOf(tom).getByText('No documents.')).toBeVisible()
   await expect(tom.getByText(title)).toHaveCount(0)
 
   // the server administrator shows them, from the server's view of acme
@@ -114,10 +116,18 @@ test("a server administrator shows another source's documents to a tenant, whose
   await page.getByRole('link', { name: 'acme', exact: true }).click()
   const roots = await lens(page)
   await expect(roots.getByRole('status')).toHaveText(/^Its documents are not shown in acme/)
+  await expect(reportsOf(page).getByText('No documents.')).toBeVisible()
+  // Show asks first, naming the tenant and the source; what is read cannot be taken back
   await roots.getByRole('button', { name: 'Show its documents' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: "Show tenant:orbit's documents of lens in acme?" })).toBeVisible()
+  await expect(dialog.getByText(/cannot take back what was read/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Show', exact: true }).click()
   await expect(roots.getByRole('status')).toHaveText(/^Its documents are shown in acme: set by .+/)
   await expect(roots.getByRole('status')).toBeFocused()
   await expect(roots.getByRole('button', { name: 'Hide its documents' })).toBeVisible()
+  // the page's Reports read again: the report is listed now
+  await expect(reportsOf(page).getByRole('row', { name: new RegExp(title) })).toBeVisible()
 
   // acme's administrator reads the state, and the report
   toms = await lens(tom)
@@ -125,10 +135,12 @@ test("a server administrator shows another source's documents to a tenant, whose
   await expect(toms.getByRole('button')).toHaveCount(0)
   await expect(tom.getByRole('row', { name: new RegExp(title) })).toBeVisible()
 
-  // hidden again: as it was
+  // hidden again, at once: as it was
   await roots.getByRole('button', { name: 'Hide its documents' }).click()
   await expect(roots.getByRole('status')).toHaveText(/^Its documents are not shown in acme/)
+  await expect(reportsOf(page).getByText('No documents.')).toBeVisible()
   toms = await lens(tom)
   await expect(toms.getByRole('status')).toHaveText(/^Its documents are not shown in acme/)
+  await expect(reportsOf(tom).getByText('No documents.')).toBeVisible()
   await expect(tom.getByText(title)).toHaveCount(0)
 })

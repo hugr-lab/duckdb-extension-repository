@@ -1,14 +1,31 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
-import { CatalogueNamePage, documentsPath, shownWords } from './Catalogue'
+import { CatalogueNamePage, DocumentsShown, documentsPath, showWords, shownWords } from './Catalogue'
 
 // Spec 0053 phase 5c-9 (P43): on an entry's page, a source not the tenant's own says whether its
 // documents are shown in this tenant (its row: GET …/documents/{source}/extensions/{ext}, 200 or 404),
 // and a server administrator shows them (PUT) and hides them (DELETE); the tenant's own source's are
 // always its own to see, and a caller who reads no row (a channel's administrator) is shown nothing.
+// Show its documents asks first (the coordinator's review: what is read cannot be taken back).
+
+beforeAll(() => {
+  // jsdom has no modal dialogs: open and close as the attribute, the close giving the focus back to
+  // what had it at the opening, as a browser does
+  const proto = HTMLDialogElement.prototype as { showModal?: () => void; close: () => void }
+  const opener = new WeakMap<HTMLDialogElement, Element | null>()
+  proto.showModal = function (this: HTMLDialogElement) {
+    opener.set(this, document.activeElement)
+    this.setAttribute('open', '')
+  }
+  proto.close = function (this: HTMLDialogElement) {
+    this.removeAttribute('open')
+    const back = opener.get(this)
+    if (back instanceof HTMLElement && back.isConnected) back.focus()
+  }
+})
 
 afterEach(() => {
   cleanup()
@@ -79,6 +96,8 @@ describe("an entry's documents, shown in a tenant", () => {
     expect(shownWords('acme', null)).toBe("Its documents are not shown in acme: a tenant sees another source's documents once a server administrator shows them to it.")
     expect(shownWords('acme', row)).toMatch(/^Its documents are shown in acme: set by role:ops\|kista-admin, .+\.$/)
     expect(documentsPath('/tenants/acme', 'upstream-id:u1', 'a b')).toBe('/tenants/acme/documents/upstream-id:u1/extensions/a%20b')
+    expect(showWords('acme', 'tenant:beta', 'maps')).toBe("acme's members then read tenant:beta's documents of maps: the server's, and those the source "
+      + 'shows to readers. Hiding them later cannot take back what was read meanwhile.')
   })
 
   it("lets a server administrator show another source's documents and hide them, the focus on what it did", async () => {
@@ -93,19 +112,38 @@ describe("an entry's documents, shown in a tenant", () => {
     expect(screen.queryByRole('group', { name: "tenant:acme's documents" })).toBeNull()
     expect(reads(calls, 'tenant:acme')).toHaveLength(0)
 
+    // Show asks first, naming the tenant and the source; Cancel sends nothing
+    const reports = () => calls.filter((c) => c.method === 'GET' && c.path === '/extensions/maps/attachments').length
+    await waitFor(() => expect(reports()).toBe(1))
     fireEvent.click(within(beta).getByRole('button', { name: 'Show its documents' }))
+    let dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByRole('heading').textContent).toBe("Show tenant:beta's documents of maps in acme?")
+    expect(dialog.getByText(showWords('acme', 'tenant:beta', 'maps'))).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(calls.some((c) => c.method === 'PUT')).toBe(false)
+    const show = within(beta).getByRole('button', { name: 'Show its documents' })
+    show.focus() // as a click gives it: the dialog's close gives it back
+    fireEvent.click(show)
+    dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Show' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/documents/tenant:beta/extensions/maps', search: '' }))
     await waitFor(() => expect(status.textContent).toBe(shownWords('acme', row)))
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(document.activeElement).toBe(status)
+    await waitFor(() => expect(reports()).toBe(2)) // the page's Reports read again
     expect(within(beta).queryByRole('button', { name: 'Show its documents' })).toBeNull()
     // the other source's state is its own
     expect(within(await documents('upstream:ci')).getByRole('button', { name: 'Show its documents' })).toBeTruthy()
 
+    // Hide at once
     fireEvent.click(within(beta).getByRole('button', { name: 'Hide its documents' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/documents/tenant:beta/extensions/maps' }))
     await waitFor(() => expect(status.textContent).toBe(shownWords('acme', null)))
     expect(document.activeElement).toBe(status)
     expect(reads(calls, 'tenant:beta').length).toBe(3) // read at first, and after each change
+    await waitFor(() => expect(reports()).toBe(3))
   })
 
   it("tells a tenant's administrator the state, with no switch", async () => {
@@ -126,19 +164,58 @@ describe("an entry's documents, shown in a tenant", () => {
     const ci = await documents('upstream:ci')
     await waitFor(() => expect(within(ci).getByRole('status').textContent).toBe('Whether its documents are shown here could not be read: the store is away'))
     expect(within(ci).queryByRole('button')).toBeNull() // nothing to switch while the state is unknown
-    // a change the server refuses: said in the group, the state as it was, the focus left
+    // a Hide the server refuses: said in the group, the state read again, the focus left
     const beta = await documents('tenant:beta')
     const show = await within(beta).findByRole('button', { name: 'Show its documents' })
+    let shownNow = false
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
-      calls.push({ method: init?.method ?? 'GET', path: new URL(input).pathname, search: '' })
-      return init?.method === 'PUT' ? json({ status: 404, title: 'Not Found', detail: 'no such tenant' }, 404)
-        : json({ status: 404, title: 'Not Found' }, 404)
+      const path = new URL(input).pathname.replace('/api/v1/tenants/acme', '')
+      calls.push({ method: init?.method ?? 'GET', path, search: '' })
+      if (init?.method === 'PUT') return json({ status: 503, title: 'Service Unavailable', detail: 'the store is busy' }, 503)
+      if (init?.method === 'DELETE') return json({ status: 503, title: 'Service Unavailable', detail: 'the store is still busy' }, 503)
+      return path === '/documents/tenant:beta/extensions/maps' && shownNow ? json(row) : json({ status: 404, title: 'Not Found' }, 404)
     }))
-    show.focus()
+    // a refused Show: the refusal in the dialog, which stays; the row read again answers it shown
+    // (another administrator's meanwhile), and the state says so
+    shownNow = true
     fireEvent.click(show)
-    expect(await within(beta).findByText('no such tenant')).toBeTruthy()
-    expect(within(beta).getByRole('status').textContent).toBe(shownWords('acme', null))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Show' }))
+    expect(await within(screen.getByRole('dialog')).findByText('the store is busy')).toBeTruthy()
+    await waitFor(() => expect(within(beta).getByRole('status').textContent).toBe(shownWords('acme', row)))
     expect(document.activeElement).not.toBe(within(beta).getByRole('status'))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    const hide = within(beta).getByRole('button', { name: 'Hide its documents' })
+    hide.focus()
+    fireEvent.click(hide)
+    expect(await within(beta).findByText('the store is still busy')).toBeTruthy()
+    expect(within(beta).getByRole('status').textContent).toBe(shownWords('acme', row))
+    expect(document.activeElement).not.toBe(within(beta).getByRole('status'))
+  })
+
+  // the read kept with its path: another entry's state is never acted on while this one's is read
+  it("offers no switch from another entry's state while this one's is read", async () => {
+    let answer: ((r: Response) => void) | undefined
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const path = new URL(input).pathname
+      if (path.endsWith('/extensions/maps')) return json(row)
+      return new Promise<Response>((r) => { answer = r })
+    }))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
+    const at = (name: string) => (
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(true), api: '/tenants/acme', base: '/t/acme' }}>
+          <DocumentsShown source="tenant:beta" name={name} />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    const { rerender } = render(at('maps'))
+    await screen.findByRole('button', { name: 'Hide its documents' })
+    rerender(at('geo'))
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(screen.getByRole('status').textContent).toBe(shownWords('acme', undefined))
+    expect(screen.queryByRole('button')).toBeNull()
+    answer!(json({ status: 404, title: 'Not Found' }, 404))
+    expect(await screen.findByRole('button', { name: 'Show its documents' })).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe(shownWords('acme', null))
   })
 
   it("reads no row for a channel's administrator, who reads none", async () => {

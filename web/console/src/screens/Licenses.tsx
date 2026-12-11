@@ -206,8 +206,17 @@ export function Licenses() {
   // spec 0053 phase 5c-9: the licences of one package type, as the server's Licences (spec 0034)
   const [type, setType] = useState('')
   const [shown, setShown] = useState('')
-  const list = useLoad(() => client.get<{ licenses: License[] }>(typedPath(`${api}/licenses`, shown)), [api, shown])
-  const keys = useLoad(() => client.get<{ names: NameKeys[] }>(typedPath(`${api}/license-keys`, shown)), [api, shown])
+  // each read kept with its type: another type's rows or failure, still held while the next is read,
+  // are none (Loading meanwhile, the import card unmounted), so a change or an import never meets
+  // another type's rows or ETags
+  const list = useLoad(() => client.get<{ licenses: License[] }>(typedPath(`${api}/licenses`, shown))
+    .then((r) => ({ type: shown, licenses: r.data.licenses, error: undefined as unknown }), (error) => ({ type: shown, licenses: undefined, error })),
+  [api, shown])
+  const keys = useLoad(() => client.get<{ names: NameKeys[] }>(typedPath(`${api}/license-keys`, shown))
+    .then((r) => ({ type: shown, names: r.data.names, error: undefined as unknown }), (error) => ({ type: shown, names: undefined, error })),
+  [api, shown])
+  const lr = list.data?.type === shown ? list.data : undefined
+  const kr = keys.data?.type === shown ? keys.data : undefined
   const choice = (
     <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); setOpen(''); setShown(type.trim()) }}>
       <Field label="Package type" hint="empty: DuckDB extensions, the default"><input className="field font-mono" placeholder="duckdb_extension" value={type}
@@ -220,10 +229,10 @@ export function Licenses() {
       <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or the server's (relayed from an upstream, or brought by a bundle); a licence imported here wins in its entry while it counts. kista issues none.</span>
     </PageTitle>
   )
-  if (list.loading && !list.data) return <>{title}{choice}<Loading /></>
-  if (list.error) return <>{title}{choice}<ErrorBox error={list.error} /></>
-  const ls = list.data!.data.licenses
-  const nks = keys.data?.data.names
+  if (!lr) return <>{title}{choice}<Loading /></>
+  if (lr.error !== undefined || !lr.licenses) return <>{title}{choice}<ErrorBox error={lr.error} /></>
+  const ls = lr.licenses
+  const nks = kr?.names
   const selected = ls.find((l) => licenseKey(l) === open)
   return (
     <>
@@ -256,9 +265,9 @@ export function Licenses() {
         )}
       </Card>
       {selected && <LicenseView key={licenseKey(selected)} l={selected} onChanged={() => { list.reload() }} onRemoved={() => { setOpen(''); list.reload() }} />}
-      <Import client={client} api={api} type={shown} licenses={ls} keys={nks} keysLoading={keys.loading} keysError={keys.error}
+      <Import client={client} api={api} type={shown} licenses={ls} keys={nks} keysLoading={!kr} keysError={kr?.error}
         onImported={(key) => { setOpen(key); list.reload(); keys.reload() }} onStale={() => { list.reload(); keys.reload() }} />
-      <Keys names={nks} loading={keys.loading} error={keys.error} reload={keys.reload} />
+      <Keys names={nks} loading={!kr} error={kr?.error} reload={keys.reload} />
     </>
   )
 }
