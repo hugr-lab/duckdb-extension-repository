@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { Perms, TenantContext } from '../lib/context'
+import { EpochContext, Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
 import { SourceLicence, servedRow } from './Catalogue'
 import { Licenses, removedEntry } from './Licenses'
@@ -126,6 +126,53 @@ describe("a tenant's licences of a package type, read by type (spec 0053 phase 5
     expect(screen.queryByText('No live build declares a licence key.')).toBeNull()
     pending[1](json({ names: [] }))
     expect(await screen.findByText('No live build declares a licence key.')).toBeTruthy()
+  })
+
+  // the coordinator's post-PR review: a failure stays the read's, so a new sign-in reads it again; the
+  // licence keys' failure is said by the keys' card and by the import's entries
+  it('reads a failed list again after a new sign-in', async () => {
+    let ok = false
+    let reads = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const u = new URL(input)
+      if (u.pathname.endsWith('/licenses')) {
+        reads++
+        return ok ? json({ licenses: [licence('upstream:enterest', 'tenant')] }) : json({ status: 503, title: 'Service Unavailable', detail: 'away' }, 503)
+      }
+      return json({ names: [] })
+    }))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    const at = (epoch: number) => (
+      <EpochContext.Provider value={epoch}>
+        <MemoryRouter>
+          <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+            <Licenses />
+          </TenantContext.Provider>
+        </MemoryRouter>
+      </EpochContext.Provider>)
+    const { rerender } = render(at(0))
+    expect(await screen.findByText('away')).toBeTruthy()
+    ok = true
+    rerender(at(1))
+    expect(await screen.findByRole('button', { name: 'tresor' })).toBeTruthy()
+    expect(reads).toBe(2)
+  })
+
+  it("says the licence keys' failure in the keys' card and in the import's entries", async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+      const u = new URL(input)
+      return u.pathname.endsWith('/licenses') ? json({ licenses: [] }) : json({ status: 500, title: 'Internal Server Error', detail: 'the keys are away' }, 500)
+    }))
+    page()
+    const keysCard = (await screen.findByRole('heading', { name: 'Licence keys' })).closest('section')!
+    expect(await within(keysCard).findByText('the keys are away')).toBeTruthy()
+    const b64 = (x: string) => btoa(x).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const token = `${b64('{"alg":"RS256","kid":"sha256:aa"}')}.${b64('{"ext":"tresor","plan":"pro"}')}.sig`
+    const file = Object.assign(new File([token], 'tresor.lic'), { text: async () => token })
+    fireEvent.change(screen.getByLabelText('licence file'), { target: { files: [file] } })
+    const importCard = (await screen.findByRole('heading', { name: 'Import a licence' })).closest('section')!
+    await within(importCard).findByText(/plan pro/)
+    expect(within(importCard).getByText('the keys are away')).toBeTruthy()
   })
 
   it('keeps the type choice when the read of a type fails, and reads another', async () => {

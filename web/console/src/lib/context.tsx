@@ -138,6 +138,25 @@ export function useLoad<T>(f: () => Promise<T>, deps: unknown[]) {
   return { ...state, reload }
 }
 
+/** A failure kept with the key it was read for (useKeyedLoad). */
+class KeyedFailure {
+  constructor(
+    readonly key: string,
+    readonly cause: unknown,
+  ) {}
+}
+
+/** useLoad of a read for a key (the source chosen, a path, a package type): its data and its error
+ * only while the key is the one they were read for, both undefined while the key's read is on its way
+ * (another key's, still held, is none). A failure stays a rejection, so a new sign-in loads it again as
+ * any useLoad's; reload() reads the key again, its data kept meanwhile. */
+export function useKeyedLoad<T>(key: string, f: () => Promise<T>, deps: unknown[] = []) {
+  const load = useLoad(() => f().then((data) => ({ key, data }), (cause: unknown) => Promise.reject(new KeyedFailure(key, cause))), [key, ...deps])
+  const data = load.data?.key === key ? load.data.data : undefined
+  const error = load.error instanceof KeyedFailure && load.error.key === key ? load.error.cause : undefined
+  return { data, error, loading: load.loading, reload: load.reload }
+}
+
 export interface Page<T> {
   items: T[]
   next?: string

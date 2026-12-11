@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, useTenant } from '../lib/context'
+import { useKeyedLoad, useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { type Client, ownSource, seg, sourceSeg } from '../lib/http'
 import { type CatalogueEntry, PlaceDialog, compareVersions, modeWords, placeBody } from './Catalogue'
@@ -321,11 +321,10 @@ function NewRuleDialog({ open, channel, packageType, rules, onClose, onSaved }: 
     }
   }
   const choices = useLoad(() => (open ? followChoices(client, api, false) : Promise.resolve(undefined)), [api, open])
-  // the names read kept with their source: another source's, or its failure, is none while the next is read
-  const names = useLoad(() => (open && source ? sourceNames(client, api, source, packageType)
-    .then((list) => ({ source, list, error: undefined as unknown }), (error) => ({ source, list: undefined, error }))
-    : Promise.resolve(undefined)), [api, open, source, packageType])
-  const named = names.data?.source === source ? names.data : undefined
+  // the names read kept with their source (and the channel's type): another source's, or its failure, is
+  // none while the next is read
+  const names = useKeyedLoad(open && source ? `${packageType}\n${source}` : '', () => (open && source ? sourceNames(client, api, source, packageType)
+    : Promise.resolve(undefined)), [api])
   const n = name.trim()
   const now = rules.find((r) => r.name === n && r.source)
   const save = () => {
@@ -348,13 +347,13 @@ function NewRuleDialog({ open, channel, packageType, rules, onClose, onSaved }: 
         </select>
       </Field>
       {choices.error != null && <ErrorBox error={choices.error} />}
-      <Field label="Extension" hint={!source ? 'once a source is chosen' : named?.list ? `${named.list.length} in the catalogue from ${source}; another may be typed`
-        : named?.error !== undefined ? undefined : 'reading its names…'}>
+      <Field label="Extension" hint={!source ? 'once a source is chosen' : names.data ? `${names.data.length} in the catalogue from ${source}; another may be typed`
+        : names.error !== undefined ? undefined : 'reading its names…'}>
         <input className="field font-mono" list="rule-names" value={name} disabled={!source} onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />
       </Field>
-      <datalist id="rule-names">{(named?.list ?? []).map((x) => <option key={x} value={x} />)}</datalist>
-      {named?.error !== undefined && <ErrorBox error={named.error} />}
+      <datalist id="rule-names">{(names.data ?? []).map((x) => <option key={x} value={x} />)}</datalist>
+      {names.error !== undefined && <ErrorBox error={names.error} />}
       <Field label="Mode">
         <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}>
           <option value="auto">auto</option>

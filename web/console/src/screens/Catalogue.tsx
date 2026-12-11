@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, usePaged, useTenant } from '../lib/context'
+import { useKeyedLoad, useLoad, usePaged, useTenant } from '../lib/context'
 import { homeSources, useHome } from '../lib/home'
 import { ApiError, ownSource, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
@@ -563,11 +563,10 @@ export function Catalogue() {
   const onDemand = readOnDemand(source, reads)
   // the read of the source chosen, its entries or its failure kept with its source: another's, still
   // held while the next is read, is none (Loading meanwhile)
-  const other = useLoad(() => (onDemand ? client.get<{ entries: CatalogueEntry[] }>(`${api}/catalogue?${new URLSearchParams({ source })}`)
-    .then((r) => ({ source, entries: r.data.entries, error: undefined as unknown }), (error) => ({ source, entries: undefined, error }))
-    : Promise.resolve(undefined)), [api, source, onDemand])
-  const read = other.data?.source === source ? other.data : undefined
-  const demanded = read?.entries
+  const other = useKeyedLoad(onDemand ? source : '', () => (onDemand
+    ? client.get<{ entries: CatalogueEntry[] }>(`${api}/catalogue?${new URLSearchParams({ source })}`).then((r) => r.data.entries)
+    : Promise.resolve(undefined)), [api])
+  const demanded = other.data
   if (!home) return <Empty>The catalogue's matrix is its tenant administrators' page: a channel's rules are on its Sources tab.</Empty>
   const reload = () => {
     home.reload()
@@ -578,7 +577,7 @@ export function Catalogue() {
   const rows = all.filter((e) => e.name.startsWith(prefix) && (!source || e.source === source))
   const waiting = home.items.length
   const counts = groups.map(([g, title]) => [title, home.items.filter((i) => i.group === g).length] as const).filter(([, n]) => n > 0)
-  const error = home.error ?? (onDemand ? read?.error : undefined)
+  const error = home.error ?? (onDemand ? other.error : undefined)
   const ready = !!reads && (!onDemand || demanded !== undefined)
   return (
     <>
@@ -1160,9 +1159,12 @@ export function showWords(tenant: string, source: string, name: string): string 
 export function DocumentsShown({ source, name, onChanged }: { source: string; name: string; onChanged?: () => void }) {
   const { client, api, perms, tenant } = useTenant()
   const path = documentsPath(api, source, name)
-  const row = useLoad(() => client.get<DocumentsRow>(path).then((r) => ({ path, row: r.data as DocumentsRow | null, error: undefined as unknown }),
-    (err) => ({ path, row: null, error: err instanceof ApiError && err.status === 404 ? undefined : err as unknown })), [path])
-  const read = row.data?.path === path ? row.data : undefined
+  // the row kept with its path (a 404: none): another entry's state, still held while this one's is read,
+  // is never acted on
+  const row = useKeyedLoad(path, () => client.get<DocumentsRow>(path).then((r): DocumentsRow | null => r.data, (err) => {
+    if (err instanceof ApiError && err.status === 404) return null
+    throw err
+  }))
   const { busy, failure, act, setFailure } = useAction('The visibility', row.reload)
   const status = useRef<HTMLParagraphElement>(null)
   const [showing, setShowing] = useState(false)
@@ -1172,6 +1174,24 @@ export function DocumentsShown({ source, name, onChanged }: { source: string; na
   useEffect(() => {
     if (moved > 0) status.current?.focus()
   }, [moved])
+  // a refusal is this entry's and this dialog's: forgotten when the dialog closes and when the entry
+  // changes (the coordinator's post-PR review)
+  const close = () => {
+    setShowing(false)
+    setFailure(null)
+  }
+  useEffect(() => {
+    setFailure(null)
+  }, [path, setFailure])
+  const known = row.error === undefined ? row.data : undefined
+  // a refused Show whose read again says shown (another's write meanwhile): nothing left to show
+  useEffect(() => {
+    if (showing && known) {
+      close()
+      setMoved((n) => n + 1)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showing, known])
   const change = (show: boolean) => {
     act(() => (show ? client.put(path) : client.del(path))).then((ok) => {
       row.reload()
@@ -1181,12 +1201,11 @@ export function DocumentsShown({ source, name, onChanged }: { source: string; na
       onChanged?.()
     })
   }
-  const known = read && read.error === undefined ? read.row : undefined
   return (
     <div role="group" aria-label={`${source}'s documents`} className="flex flex-col gap-1.5 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
         <p ref={status} tabIndex={-1} role="status" className="m-0 outline-none">
-          {read?.error !== undefined ? `Whether its documents are shown here could not be read: ${errorText(read.error)}` : shownWords(tenant, known)}
+          {row.error !== undefined ? `Whether its documents are shown here could not be read: ${errorText(row.error)}` : shownWords(tenant, known)}
         </p>
         {perms.server && known !== undefined && (known
           ? <Button tone="outline" disabled={busy} onClick={() => change(false)}>Hide its documents</Button>
@@ -1194,7 +1213,7 @@ export function DocumentsShown({ source, name, onChanged }: { source: string; na
       </div>
       {failure != null && !showing && <ErrorBox error={failure} />}
       <Confirm open={showing} title={`Show ${source}'s documents of ${name} in ${tenant}?`} confirm="Show" busy={busy} disabled={busy}
-        onConfirm={() => change(true)} onClose={() => setShowing(false)}>
+        onConfirm={() => change(true)} onClose={close}>
         <p>{showWords(tenant, source, name)}</p>
         {showing && failure != null && <ErrorBox error={failure} />}
       </Confirm>

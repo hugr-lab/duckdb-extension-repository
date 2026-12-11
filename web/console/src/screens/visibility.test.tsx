@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { Perms, TenantContext } from '../lib/context'
+import { EpochContext, Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
 import { CatalogueNamePage, DocumentsShown, documentsPath, showWords, shownWords } from './Catalogue'
 
@@ -156,40 +156,127 @@ describe("an entry's documents, shown in a tenant", () => {
     expect(calls.some((c) => c.method !== 'GET')).toBe(false)
   })
 
-  it("shows a read that failed, and a refused change without moving the focus", async () => {
-    const calls = api({ beta: false }, {
+  it('shows a read that failed, with no switch', async () => {
+    api({ beta: false }, {
       '/documents/upstream:ci/extensions/maps': () => json({ status: 500, title: 'Internal Server Error', detail: 'the store is away' }, 500),
     })
     page(new Perms(true))
     const ci = await documents('upstream:ci')
     await waitFor(() => expect(within(ci).getByRole('status').textContent).toBe('Whether its documents are shown here could not be read: the store is away'))
     expect(within(ci).queryByRole('button')).toBeNull() // nothing to switch while the state is unknown
-    // a Hide the server refuses: said in the group, the state read again, the focus left
-    const beta = await documents('tenant:beta')
-    const show = await within(beta).findByRole('button', { name: 'Show its documents' })
-    let shownNow = false
-    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
-      const path = new URL(input).pathname.replace('/api/v1/tenants/acme', '')
-      calls.push({ method: init?.method ?? 'GET', path, search: '' })
-      if (init?.method === 'PUT') return json({ status: 503, title: 'Service Unavailable', detail: 'the store is busy' }, 503)
-      if (init?.method === 'DELETE') return json({ status: 503, title: 'Service Unavailable', detail: 'the store is still busy' }, 503)
-      return path === '/documents/tenant:beta/extensions/maps' && shownNow ? json(row) : json({ status: 404, title: 'Not Found' }, 404)
-    }))
-    // a refused Show: the refusal in the dialog, which stays; the row read again answers it shown
-    // (another administrator's meanwhile), and the state says so
-    shownNow = true
-    fireEvent.click(show)
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Show' }))
-    expect(await within(screen.getByRole('dialog')).findByText('the store is busy')).toBeTruthy()
-    await waitFor(() => expect(within(beta).getByRole('status').textContent).toBe(shownWords('acme', row)))
-    expect(document.activeElement).not.toBe(within(beta).getByRole('status'))
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
-    const hide = within(beta).getByRole('button', { name: 'Hide its documents' })
-    hide.focus()
-    fireEvent.click(hide)
-    expect(await within(beta).findByText('the store is still busy')).toBeTruthy()
-    expect(within(beta).getByRole('status').textContent).toBe(shownWords('acme', row))
-    expect(document.activeElement).not.toBe(within(beta).getByRole('status'))
+  })
+
+  // the coordinator's post-PR review: a refusal is shown where it was asked and forgotten with it
+  describe('a refusal', () => {
+    // DocumentsShown alone, a server administrator's; the API's answers as given
+    function alone(answer: (method: string, path: string) => Response | Promise<Response>, name = 'maps', epoch = 0) {
+      vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => answer(init?.method ?? 'GET', new URL(input).pathname.replace('/api/v1/tenants/acme', ''))))
+      const client = new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
+      const at = (n: string, e: number) => (
+        <EpochContext.Provider value={e}>
+          <MemoryRouter>
+            <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(true), api: '/tenants/acme', base: '/t/acme' }}>
+              <DocumentsShown source="tenant:beta" name={n} />
+            </TenantContext.Provider>
+          </MemoryRouter>
+        </EpochContext.Provider>)
+      const r = render(at(name, epoch))
+      return (n: string, e = epoch) => r.rerender(at(n, e))
+    }
+    const notFound = () => json({ status: 404, title: 'Not Found' }, 404)
+    const busy = (detail: string) => json({ status: 503, title: 'Service Unavailable', detail }, 503)
+
+    it('of a Show is in its dialog only, and forgotten when it is cancelled', async () => {
+      alone((m) => (m === 'PUT' ? busy('the store is busy') : notFound()))
+      fireEvent.click(await screen.findByRole('button', { name: 'Show its documents' }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Show' }))
+      expect(await within(screen.getByRole('dialog')).findByText('the store is busy')).toBeTruthy()
+      expect(screen.getAllByText('the store is busy')).toHaveLength(1) // not in the group beside it
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByText('the store is busy')).toBeNull()
+      // opened again: it starts without it
+      fireEvent.click(screen.getByRole('button', { name: 'Show its documents' }))
+      expect(within(screen.getByRole('dialog')).queryByText('the store is busy')).toBeNull()
+    })
+
+    it('of a Show whose read again says shown closes the dialog, the focus on the state', async () => {
+      let shown = false
+      alone((m, path) => (m === 'PUT' ? (shown = true, busy('the store is busy')) : path.endsWith('/maps') && shown ? json(row) : notFound()))
+      const show = await screen.findByRole('button', { name: 'Show its documents' })
+      show.focus()
+      fireEvent.click(show)
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Show' }))
+      await waitFor(() => expect(screen.getByRole('status').textContent).toBe(shownWords('acme', row)))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(screen.queryByText('the store is busy')).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('status'))
+      expect(screen.getByRole('button', { name: 'Hide its documents' })).toBeTruthy()
+    })
+
+    it('a Show that went through closes its dialog, though the read again fails', async () => {
+      let put = false
+      alone((m) => (m === 'PUT' ? (put = true, json(row, 201)) : put ? busy('the store is away') : notFound()))
+      fireEvent.click(await screen.findByRole('button', { name: 'Show its documents' }))
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Show' }))
+      await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/could not be read: the store is away/))
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(document.activeElement).toBe(screen.getByRole('status'))
+    })
+
+    it('holds the dialog while its call runs: Cancel and Escape do nothing', async () => {
+      let answer: ((r: Response) => void) | undefined
+      alone((m) => (m === 'PUT' ? new Promise<Response>((r) => { answer = r }) : notFound()))
+      fireEvent.click(await screen.findByRole('button', { name: 'Show its documents' }))
+      const dialog = screen.getByRole('dialog')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Show' }))
+      await waitFor(() => expect(answer).toBeDefined())
+      expect((within(dialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true)
+      const escape = new Event('cancel', { cancelable: true })
+      dialog.dispatchEvent(escape)
+      expect(escape.defaultPrevented).toBe(true)
+      expect(screen.getByRole('dialog')).toBeTruthy()
+      answer!(busy('the store is busy'))
+      expect(await within(dialog).findByText('the store is busy')).toBeTruthy()
+      expect((within(dialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false)
+    })
+
+    it('of a Hide is in the group, the focus left; a Show after it starts without it', async () => {
+      let hidden = false
+      alone((m) => (m === 'DELETE' ? (hidden = true, busy('the store is still busy')) : hidden ? notFound() : json(row)))
+      const hide = await screen.findByRole('button', { name: 'Hide its documents' })
+      hide.focus()
+      fireEvent.click(hide)
+      expect(await screen.findByText('the store is still busy')).toBeTruthy()
+      // read again: hidden meanwhile (another's), so Show is offered
+      const show = await screen.findByRole('button', { name: 'Show its documents' })
+      expect(document.activeElement).not.toBe(screen.getByRole('status'))
+      fireEvent.click(show)
+      expect(within(screen.getByRole('dialog')).queryByText('the store is still busy')).toBeNull()
+      expect(screen.queryByText('the store is still busy')).toBeNull()
+    })
+
+    it("is forgotten when the entry changes", async () => {
+      const at = alone((m, path) => (m === 'DELETE' ? busy('the store is busy') : path.endsWith('/maps') ? json(row) : notFound()))
+      fireEvent.click(await screen.findByRole('button', { name: 'Hide its documents' }))
+      expect(await screen.findByText('the store is busy')).toBeTruthy()
+      at('geo')
+      expect(await screen.findByRole('button', { name: 'Show its documents' })).toBeTruthy()
+      expect(screen.queryByText('the store is busy')).toBeNull()
+    })
+
+    // the coordinator's post-PR review: a read that failed is read again after a new sign-in
+    it('a failed read is read again after a new sign-in', async () => {
+      let ok = false
+      let reads = 0
+      const at = alone(() => (reads++, ok ? json(row) : busy('the store is away')))
+      await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/could not be read: the store is away/))
+      const before = reads
+      ok = true
+      at('maps', 1)
+      await waitFor(() => expect(screen.getByRole('status').textContent).toBe(shownWords('acme', row)))
+      expect(reads).toBe(before + 1)
+    })
   })
 
   // the read kept with its path: another entry's state is never acted on while this one's is read

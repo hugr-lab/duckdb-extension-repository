@@ -432,6 +432,7 @@ describe("a channel's sources, for a server of many tenants (spec 0053 phase 5c-
     await waitFor(() => expect([...document.querySelectorAll('#rule-names option')].map((o) => o.getAttribute('value'))).toEqual(['geo', 'lens']))
     const read = calls.filter((c) => c.path.endsWith('/catalogue'))
     expect(read.map((c) => new URLSearchParams(c.search).get('source'))).toEqual(['tenant:beta'])
+    expect(new URLSearchParams(read[0].search).has('type')).toBe(false) // the default type: none named
     expect(dialog.getByText('2 in the catalogue from tenant:beta; another may be typed')).toBeTruthy()
     // a name the channel has a rule for: replaced, and said so
     fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'geo' } })
@@ -536,7 +537,7 @@ describe("a channel's sources, for a server of many tenants (spec 0053 phase 5c-
     expect(Object.fromEntries(new URLSearchParams(calls.find((c) => c.path.endsWith('/catalogue'))!.search))).toEqual({ source: 'tenant:beta', type: 'test_package' })
   })
 
-  it("reads the home's reads again after a rule is set, changed or cleared", async () => {
+  it("reads the home's reads again after a rule is set, changed or cleared, and a version placed", async () => {
     const calls = api((c) => {
       if (c.method === 'PUT') return json({ name: c.path.split('/').at(-1), source: (c.body as { source: string }).source, available: {} })
       if (c.method === 'DELETE') return new Response(null, { status: 204 })
@@ -565,13 +566,19 @@ describe("a channel's sources, for a server of many tenants (spec 0053 phase 5c-
     dialog = within(screen.getAllByRole('dialog').find((d) => d.textContent?.includes('The rule for geo'))!)
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(homeReads()).toBe(3))
+    // Place… (a server administrator holds promote)
+    fireEvent.click(within(screen.getByRole('group', { name: 'geo source actions' })).getByRole('button', { name: 'Place…' }))
+    dialog = within(screen.getAllByRole('dialog').find((d) => d.textContent?.includes('Place geo'))!)
+    fireEvent.change(dialog.getByLabelText('Version'), { target: { value: '1.0' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Place' }))
+    await waitFor(() => expect(homeReads()).toBe(4))
     // Clear…
     fireEvent.click(within(screen.getByRole('group', { name: 'geo source actions' })).getByRole('button', { name: 'Clear…' }))
     dialog = within(screen.getAllByRole('dialog').find((d) => d.textContent?.includes('Clear the source of geo'))!)
     fireEvent.click(dialog.getByRole('button', { name: 'Clear' }))
-    await waitFor(() => expect(homeReads()).toBe(4))
+    await waitFor(() => expect(homeReads()).toBe(5))
     expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path.split('/').slice(-2).join('/')]))
-      .toEqual([['PUT', 'sources/httpfs'], ['PUT', 'sources/geo'], ['DELETE', 'sources/geo']])
+      .toEqual([['PUT', 'sources/httpfs'], ['PUT', 'sources/geo'], ['POST', 'releases/place'], ['DELETE', 'sources/geo']])
   })
 
   it("offers + Rule… to no one else: another channel's administrator, an extension's, a passthrough channel", async () => {
