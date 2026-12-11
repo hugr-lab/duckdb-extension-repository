@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/attachment"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
 
 // Attachments over the API (spec 0011 phase 1a; spec 0053 phase 5b-2: the tenant's own source's):
@@ -274,14 +276,25 @@ func TestDocumentRoutes(t *testing.T) {
 	// source not in a form, another tenant's rows: none is this row
 	call(200, "GET", V+"?type=duckdb_extension", tom, "")
 	call(400, "GET", V+"?type=adbc_driver", tom, "")
-	call(404, "GET", T+"/documents/tenant:other/extensions/hex", tom, "")
-	call(404, "GET", T+"/documents/tenant:nope/extensions/geo", tom, "")
 	call(400, "GET", T+"/documents/other/extensions/geo", tom, "")
 	call(404, "GET", O+"/documents/tenant:other/extensions/geo", olga, "")
-	// nobody else reads it: an install holder, another tenant's administrator, a server user
-	call(404, "GET", V, ivan, "")
+	// no oracle (the coordinator's review): an unknown name, a tenant, an upstream or a removed
+	// upstream's id that is none, each answers as no row does, byte for byte
+	for _, p := range []string{"tenant:other/extensions/hex", "tenant:nope/extensions/geo", "upstream:nope/extensions/geo",
+		"upstream-id:" + store.NewID() + "/extensions/geo"} {
+		if r := call(404, "GET", T+"/documents/"+p, tom, ""); string(r.body) != string(none) {
+			t.Fatalf("%s: %s, want %s", p, r.body, none)
+		}
+	}
+	// nobody else reads it: an install holder, a channel's and an extension's administrators, another
+	// tenant's administrator, a server user
+	for who, tok := range map[string]string{"install": ivan, "channel adm": m.toks["channel adm"], "ext admin": m.toks["ext admin"],
+		"server user": m.toks["server user"]} {
+		if r := m.call(t, "GET", V, tok, ""); r.status != 404 || string(r.body) != string(none) {
+			t.Fatalf("%s reads the row: %d %s", who, r.status, r.body)
+		}
+	}
 	call(401, "GET", V, olga, "")
-	call(404, "GET", V, m.toks["server user"], "")
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 1 || got[0] != rid {
 		t.Fatalf("acme with a row: %v", got)
 	}
@@ -352,4 +365,16 @@ func TestDocumentRoutes(t *testing.T) {
 	if got := ids(O+"/extensions/geo/attachments", olga); len(got) != 1 || got[0] != onotes {
 		t.Fatalf("other after the removal: %v", got)
 	}
+	// a row of another type (spec 0034), as a later spec registers one: its own row, read with its type;
+	// the default type's none
+	unregister := pkgtype.RegisterForTest("test_package")
+	defer unregister()
+	call(404, "GET", V+"?type=test_package", tom, "")
+	call(201, "PUT", V+"?type=test_package", sa, "")
+	if v := call(200, "GET", V+"?type=test_package", tom, "").json(t); v["package_type"] != "test_package" || v["name"] != "geo" || v["source"] != "tenant:other" {
+		t.Fatalf("a typed row: %v", v)
+	}
+	call(404, "GET", V, tom, "")
+	call(204, "DELETE", V+"?type=test_package", sa, "")
+	call(404, "GET", V+"?type=test_package", tom, "")
 }

@@ -524,6 +524,23 @@ func TestDocumentVisibility(t *testing.T) {
 	if err := e.svc.ClearTenantDocuments(ctx, server, "acme", e.upID, tresor); err != nil {
 		t.Fatalf("a removed upstream's row cleared by its id: %v", err)
 	}
+	// a row of another type is its own (spec 0034): read with its type, never the default's
+	typed := pkgtype.Key{Type: "test_package", Name: "tresor"}
+	if _, err := e.svc.TenantDocumentsOf(ctx, betaAdmin, "beta", "tenant:acme", typed); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a typed row before it is written: %v", err)
+	}
+	if _, _, err := e.svc.SetTenantDocuments(ctx, server, "beta", "tenant:acme", typed); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := e.svc.TenantDocumentsOf(ctx, betaAdmin, "beta", "tenant:acme", typed); err != nil || v.PackageType != "test_package" || v.Name != "tresor" {
+		t.Errorf("the typed row: %+v %v", v, err)
+	}
+	if _, err := e.svc.TenantDocumentsOf(ctx, betaAdmin, "beta", "tenant:acme", tresor); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the default type's row, cleared above: %v", err)
+	}
+	if err := e.svc.ClearTenantDocuments(ctx, server, "beta", "tenant:acme", typed); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Spec 0053 phase 5b-2 (post-PR review): a server administrator's change on a tenant's route about
