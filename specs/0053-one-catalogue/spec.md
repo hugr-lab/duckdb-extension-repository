@@ -4844,9 +4844,10 @@ to four times the first estimates *(coordinator, review)*.
      `tenant_keys` is off and the organisation holds no key; the visibility it writes shows on the
      entry's page.
    - *As built* (*implemented, 2026-12-11*; choices the plan left open are marked *(drafting)*, the
-     two reviews' decisions *(coordinator, review)*: no blocker; about 390 lines of TypeScript
-     written and 70 removed, 50 of Go, 1,070 in tests (950 of the console's, its Playwright and
-     `run.sh` among them; 115 of Go), 90 and 25 in the docs, the reviews' included: under the
+     two reviews' decisions *(coordinator, review)*: no blocker, and the post-PR review's
+     *(coordinator, post-PR review)*; about 430 lines of TypeScript written and 75 removed, 50 of Go,
+     1,210 in tests (1,090 of the console's, its Playwright and `run.sh` among them; 120 of Go), 90
+     and 25 in the docs, the reviews' included: under the
      plan's estimate, the routes being 5b-2's, 5b-5's and 5c-3's but one):
      - **The sections (P44)**: `tenantSections` (`TenantArea.tsx`) lists the twelve with spec 0047's
        ids, `sectionIds`, and their groups', `groupIds` (`organisation`, `audit`), on `NavItem`'s new
@@ -5016,6 +5017,39 @@ to four times the first estimates *(coordinator, review)*.
        card kept across types, survived as equivalent under the Loading gate, so its `key` went. The
        first set, run again on the revised code (53 mutants, the server administrator's read of the
        setting gone with decision 1), fails a test each but the path built from its id.
+     - **Post-PR review** *(coordinator, post-PR review: no blocker, one regression of the review
+       round)*:
+       - **The keyed reads load again after a new sign-in.** The review round turned five reads'
+         failures into resolved values (the catalogue's source read on demand, an entry's documents
+         row, the Licences' list and keys of a type, the rule dialog's names), so `useLoad`'s error was
+         never set and its epoch retry skipped them. One helper, `useKeyedLoad(key, f, deps)` in
+         `lib/context.tsx`, reads through `useLoad` with the key among the dependencies, keeps a
+         failure a rejection (`KeyedFailure`, its key with it) and answers the data and the error only
+         while the key is the one they were read for; the five use it.
+       - **A documents refusal is the dialog's and the entry's**: shown in the dialog only while it is
+         open, forgotten when the dialog closes (Cancel, Escape, the close) and when the entry's path
+         changes; a refused **Show** whose read again says shown closes the dialog, the focus on the
+         status. A **Show** that went through closes it even when the read again fails.
+       - **Tests**: `lib/keyed.test.tsx` (new: a key's data and failure for that key only, none while
+         its read is on its way; a failure read again at a new sign-in, a success not); the review's
+         probe as `visibility.test.tsx`'s and `server-licenses.test.tsx`'s epoch cases (a failure,
+         the epoch moved, a read that succeeds); `visibility.test.tsx`'s refusals (in the dialog only,
+         forgotten at Cancel and at another entry, a Show's dialog closed by a read saying shown, a
+         Hide's refusal never in a new Show's dialog, the dialog held while its call runs: Cancel
+         disabled, Escape prevented; a Show that went through with its read failing); the licence
+         keys' failure in the keys' card and in the import's entries; `surfaces.test.tsx` (no `?type=`
+         for the default type; **Place…** reading the home again); the API's `TestDocumentRoutes` (an
+         administrator of `geo` itself, in every channel, answered as no row; another tenant's
+         administrator's `401` its own line).
+       - **Mutation-checked**: the review's mutants on this code, 35 (the helper's key, failure and
+         dependencies; the five reads' keys; the keys' failure in both cards; **+ Rule…**'s gate, the
+         default type, the channel's type, **Place…**, the names' type; the documents' row, the
+         confirmation, the focus, the Reports read, the busy dialog, the refusal's place and its
+         forgetting, the dialog closed by the read; the keys' rule; the row's route widened to the
+         attachments' readers), each failing a test but the last, equivalent as expected: the
+         service's own check answers the same `404`. The first set and the review round's, run again,
+         fail a test each but the equivalents named above (their mutants of the five reads' keys are
+         now the helper's and the keys', above).
 
 **Into spec 0051's pull requests** *(owner, 2026-12-10)*. The `deploy/` files are rewritten in one
 pass, with 0051's own changes to them, and every docs page's history goes in one pass, with 0051's
