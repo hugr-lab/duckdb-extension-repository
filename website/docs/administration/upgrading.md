@@ -194,6 +194,21 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 76)
 
+### The console: take-backs, the channels taking an upstream, the server's reports (spec 0053, phase 5c-8)
+
+No migration, route or command changes: the console only.
+
+- The server's menu gains **Take-backs** (between Credentials and Licences): every source's
+  [take-backs](../upstreams.md#take-backs), a version's rows as one line, filtered by source and
+  name; **Lift…** and **Take back…** of any source's version. Until this release a lift was the
+  CLI's or the API's alone.
+- An upstream's page lists the [channels taking it](../upstreams.md#who-takes-an-upstream)
+  (**Channels**, each opening the channel's Sources tab in its tenant), and the confirmations of its
+  removal and of making it private or lazy count them.
+- A server administrator in the server's view of a tenant attaches a document, a report among the
+  kinds, on a release of any source: another source's on the server's route. A release's
+  **Reports** card offered **Attach** on the tenant's own source's releases only.
+
 ### The console: credential rows and the paste block (spec 0053, phase 5c-7)
 
 No migration, route or command changes: the console only.

@@ -344,8 +344,9 @@ administrator's name reads `server`); every other tenant holding it, without tha
 sees the mark sees the reason. Taking it back again replaces the reason, except that the tenant's
 route leaves a take-back the server wrote as it is (answered `"already": true`).
 An `auto` rule does not fall back to an older version by itself: a newer version, or a placement by
-hand, is needed. Only a server administrator lifts a take-back (`kista admin catalogue lift <source>
-<name> <version>`, or `DELETE /api/v1/catalogue/take-backs?source=&name=&version=`): a tenant that
+hand, is needed. Only a server administrator lifts a take-back (the server's **Take-backs** page in
+the [console](console.md), `kista admin catalogue lift <source> <name> <version>`, or `DELETE
+/api/v1/catalogue/take-backs?source=&name=&version=`): a tenant that
 took back a version by mistake asks the operator. A take-back binds its source only: to keep the
 same bytes out of the tenant's channels from any source, block the body. See
 [Take-backs](upstreams.md#take-backs).
@@ -434,9 +435,9 @@ The lengths and the icon's bounds below are the defaults of the
   holds `promote` on the name (privately, or not current); **Purge…** deletes a build no release
   holds (offered on the tenant's own source only; held by another tenant's channel, it says how
   the build goes); the tenant's administrators take back a version of its own source with **Take back…** and
-  a reason. A taken-back version says that a server administrator lifts it: the console offers no
-  lift. While [`publishers.tenant_keys`](configuration.md#publishers) is off, **Add a build…** is
-  not offered to the tenant's principals.
+  a reason. A taken-back version says that a server administrator lifts it, on the server's
+  **Take-backs** page. While [`publishers.tenant_keys`](configuration.md#publishers) is off, **Add a
+  build…** is not offered to the tenant's principals.
 - A channel's **Sources** tab (its administrators) shows each name's source, the rule's mode, the
   version the channel holds and what waits (`waiting`, and `waits_until` while the channel's delay
   lasts), and the placement pass's last outcome;
