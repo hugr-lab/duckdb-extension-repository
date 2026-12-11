@@ -315,8 +315,10 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   stay. A tenant administrator's upload by hand reaches as far: what it uploads is placed by the
   same follows and `auto` rules, without `promote`; with `publishers.tenant_keys` off no tenant
   principal uploads, and only a server administrator (or the server's bootstrap section) adds the
-  keys. A key the bootstrap section names is added again by `kista admin bootstrap -rearm` then
-  `-adopt`: take a stolen key out of the section when it is removed. Keys are not narrowed to names or channels; the channels
+  keys. A key the bootstrap section names and an administrator removed is added again by `kista
+  admin bootstrap -rearm` then `-adopt`, but not one removed with `take_back_since`: the plan
+  refuses it as stolen, as long as the tenant's `publisher.key.remove` event is kept
+  (`events.retention`); past that it would be added again, so take a stolen key out of the section. Keys are not narrowed to names or channels; the channels
   are: a production channel follows `tenant:<tenant>` in `manual` mode (or with a
   [delay](catalogue.md#hold)), `auto` is for development and staging, and a separate trust boundary
   is a separate tenant ([Publisher keys](publishing.md#publisher-keys)).

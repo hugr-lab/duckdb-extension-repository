@@ -207,17 +207,22 @@ the new members keeps its digest and needs nothing.
     made before the upstreams, which may name them. A row is made once: a credential changed in the
     section later changes no row.
   - `publisher_keys`: the tenant's [publisher keys](../publishing.md#publisher-keys), each
-    `{public_key, expires}`, `expires` a duration from the apply (`8760h`; not the CLI's `365d`);
-    planned `publisher-key <fingerprint>`, added after the grants whatever `publishers.tenant_keys`
-    says. `-rearm` then `-adopt` adds again a key removed since.
+    `{public_key, lifetime}`, `lifetime` a duration from the apply (`8760h`; not the CLI's
+    `-expires 365d`); planned `publisher-key <fingerprint>`, added after the grants whatever
+    `publishers.tenant_keys` says. A key the tenant holds is `same`, expired or not; `-rearm` then
+    `-adopt` adds again a key removed since, but refuses one removed as stolen (`take_back_since`)
+    while its event is kept.
 - **Whose section it is**: `publisher_keys` is a tenant's part, so on a single-tenant server a
   section naming it is the server's tenant's, and on a multi-tenant server it needs `tenant.name`; a
   section of `versions`, `upstreams` and `credentials` alone is the server's, and `-adopt` changes
   nothing for it (it has no tenant).
+- **The plan's order** is the apply's: the credential rows and the upstreams are listed before the
+  channels.
 - **What kista says**: when the section changed after it was applied, `serve`'s warning is now `the
-  section changed after it was applied: nothing is changed; change what it made through the API`,
-  with `changed=<fields>`; `kista admin bootstrap` ends its error with `change what it made through
-  the API, or kista admin bootstrap -accept`.
+  section changed after it was applied: it is not applied again; change what it made through the
+  API (or -accept)`, with `changed=<fields>` (and no `tenant` for a server's section); `kista admin
+  bootstrap` ends its error with `change what it made through the API, or kista admin bootstrap
+  -accept`.
 
 ### The bootstrap: what a channel takes (spec 0053, phase 5c-5)
 

@@ -1422,7 +1422,7 @@ not have it. `client-key` is no credential's name: it is the route of the server
 ### The file's credentials {#the-files-credentials}
 
 They are for what only the server's file can hold: the platform's identity, files mounted into the
-pod, a client secret, a bootstrap's upstream. The operator names them in `upstreams.credentials`; a
+pod, a client secret. The operator names them in `upstreams.credentials`; a
 server administrator's upstream picks one by name. The database and the API hold the name only. An
 entry names no tenants (a `tenants` member is refused, an unknown key): every upstream is the
 server's.
@@ -1539,17 +1539,20 @@ start warns when it holds more (a ceiling lowered under them).
 **From the bootstrap.** A first start can write rows: the [bootstrap](configuration.md#bootstrap)
 section's `credentials` take the members above, are checked when the configuration loads as the
 `POST` checks them (a file entry's name, and a section without `upstreams.client_key`, are refused
-there), and are made by `system:bootstrap` before the section's upstreams, which may name them; a
-row of the name with the same members is left alone, one with others is refused. **A row is made
-once**: a credential changed in the section afterwards changes no row (`serve` logs that the
-section changed, `changed=credentials`); change the row with `credential set` or the `PUT`, then
-`kista admin bootstrap -accept`.
+there), and are made as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) before
+the section's upstreams, which may name them; a row of the name with the same members is left alone,
+one with others is refused. **A row is made once**: a credential changed in the section afterwards
+changes no row (`serve` logs that the section changed, `changed=credentials`); change the row with
+`credential set` or the `PUT` (a prefix does not change: remove the row and add another), then
+`kista admin bootstrap -accept`. The section below names no tenant: on a single-tenant server (the
+default) its `channels` are the server's tenant's; a multi-tenant server's section names
+`tenant.name`.
 
 ```yaml
 upstreams: { client_key: "azure:kista-client/<version>" }
 bootstrap:
   credentials:
-    - { name: enterest, prefix: "https://enterest.example/acme", token_url: "https://enterest.example/oauth2/token", client_id: sa-0b6f... }
+    - { name: enterest, prefix: "https://enterest.example/acme", token_url: "https://enterest.example/oauth2/token", client_id: "sa-0b6f…" }
   upstreams:
     - { name: hugr, kind: repository, prefix: "https://enterest.example/acme/prod", keys: ["sha256:3f9a…"], credential: enterest,
         platforms: [linux_amd64], extensions: [ { name: tresor } ] }

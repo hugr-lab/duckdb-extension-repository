@@ -964,9 +964,8 @@ key stays in its key source.
 What signs with it is a [credential row](upstreams.md#credential-rows): a row a server administrator
 writes over the API or with `kista admin credential add`, or the
 [bootstrap](configuration.md#bootstrap) section's `credentials` at a first start. One key signs for
-every row: the
-assertion's `aud` is always the row's own token endpoint, so an endpoint that receives one cannot use
-it at another. There is one client key per server.
+every row: the assertion's `aud` is always the row's own token endpoint, so an endpoint that
+receives one cannot use it at another. There is one client key per server.
 
 - **The key** is RSA-2048 in any key source, made the way a channel key is, for this role only:
   on Azure, AWS and Google Cloud it carries `kista-purpose=client-assertion`. Never reuse a channel

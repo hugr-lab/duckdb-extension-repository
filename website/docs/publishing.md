@@ -622,16 +622,17 @@ still write its metadata and documents and take back its versions.
 
 **From the bootstrap.** A template's first start can register the tenant's keys: the
 [bootstrap](configuration.md#bootstrap) section's `publisher_keys`, each the `.pub` line and an
-optional `expires`, a duration from the apply (`8760h` for a year: not the CLI's `365d`, nor a time),
-added as `system:bootstrap` whatever `publishers.tenant_keys` says. A key the tenant holds is left
-alone; one it holds expired is refused (remove it first). `kista admin bootstrap -rearm` then
-`-adopt` adds again a key removed since, as it restores a revoked grant: when a key is removed
-because it was stolen, take it out of the section too.
+optional `lifetime`, a duration from the apply (`8760h` for a year), added as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`)
+whatever `publishers.tenant_keys` says. A key the tenant holds is left alone, an expired one too: it
+is not renewed, so rotate it with a new key in the section. `kista admin bootstrap -rearm` then
+`-adopt` adds again a key removed since, as it restores a revoked grant, but never one removed as
+stolen (with `take_back_since`): the plan refuses it while the removal's event is kept
+(`events.retention`); take a stolen key out of the section.
 
 ```yaml
 bootstrap:
   publisher_keys:
-    - { public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA… acl-ci", expires: 8760h }
+    - { public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA… acl-ci", lifetime: 8760h }
 ```
 
 ### Keys
@@ -643,7 +644,7 @@ bootstrap:
 - **A key is known by its fingerprint**, `SHA256:…`, as `ssh-keygen -lf publisher_key.pub` prints
   it. A fingerprint is unique in a tenant (`409`); the same key may also be another tenant's.
 - **Expiry** is optional: `-expires` takes `<days>d` or an RFC 3339 time, within the server's limit (`limits.ceilings.publisher_key_lifetime`, a year by default); over the
-  API, `expires_at` in RFC 3339; in the bootstrap section, `expires` a duration from the apply
+  API, `expires_at` in RFC 3339; in the bootstrap section, `lifetime` a duration from the apply
   (`8760h`). A year is recommended. An expired key verifies nothing.
 - **A tenant holds at most 100 keys** by default (`limits.ceilings.publisher_keys`), expired ones
   not counted: a rotation never waits for an old key's removal. Counting expired ones it holds at

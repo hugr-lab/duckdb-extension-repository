@@ -602,7 +602,7 @@ and the credentials of private upstreams. The whole block is file-only and read 
 | `upstreams.pull_max_per_tenant` | integer | `4` | Fetches at once per asking tenant on a replica, never every worker: at most `upstreams.concurrency` − 1, at least 1; `1..32`. |
 | `upstreams.pull_tenant_per_minute` | integer | `60` | Fetches an asking tenant may start in a minute on a replica; `1..100000`. |
 | `upstreams.pull_max_per_host` | integer | `1` | A lazy mirror's first requests fetched at once per upstream host and asking tenant on a replica, a gate apart from runs'; `1..32`. |
-| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret, a bootstrap's upstream. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, with `kista admin credential add` or in the [bootstrap](#bootstrap) section's `credentials`, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
+| `upstreams.credentials` | list | none | The file's credentials, below: the platform's identity, files mounted into the pod, a client secret. A server administrator writes [credential rows](upstreams.md#credential-rows) over the API, with `kista admin credential add` or in the [bootstrap](#bootstrap) section's `credentials`, in one name space with these: kista refuses to start while a name is both an entry here and a row. No entry is named `client-key`. |
 | `upstreams.client_key` | signer reference | none | The server's [client key](signing-keys.md#the-client-key): the key that signs every credential row's `private_key_jwt` assertion, made for the purpose `client-assertion`, never a channel key. Opened, checked, probed and registered as the client key at start: kista refuses to start on a reference not allowed, a key its source does not have, the wrong purpose, a failed check, or a fingerprint registered to another key; a key source that fails (unreachable, a timeout, access denied) is a warning, the key opened at its first use once the source is back, with no restart. Without it no credential row is written, and a bootstrap section with `credentials` is refused. Not the same reference as a bootstrap channel's `key`. Read at start. |
 | `upstreams.token_max_size` | size | `16KiB` | A credential row's token endpoint: an `access_token` longer than this is no token; `64B..1MiB`. |
 | `upstreams.token_max_life` | duration | `1h` | A credential row's token is cached no longer than this, whatever the endpoint's `expires_in` says; `1m..24h`. |
@@ -996,10 +996,10 @@ bootstrap:
   grants:                                # principals of that issuer, as grant add
     - { principal: "role:entra|kista-admin", verbs: [admin] }  # optional channel, extension, package_type
   publisher_keys:                        # optional, the tenant's, as tenant publisher-key add, whatever publishers.tenant_keys says
-    - { public_key: "ssh-ed25519 AAAA… acl-ci", expires: 8760h }   # expires: a Go duration from the apply; none: never
-  credentials:                           # optional, the server's credential rows, as credential add: needs upstreams.client_key
+    - { public_key: "ssh-ed25519 AAAA… acl-ci", lifetime: 8760h }  # a Go duration from the apply; none: never expires
+  credentials:                           # optional, the server's credential rows (not file entries), as credential add: needs upstreams.client_key
     - name: vendor
-      prefix: https://repo.example.com/vendor/   # the one prefix its token is sent under
+      prefix: https://repo.example.com/vendor/   # the one prefix its token is sent under (no prefixes, no kind)
       token_url: https://login.example.com/oauth2/token
       client_id: kista-mirror            # also scope, audience, allow_public
   upstreams:                             # optional, as upstream add (spec 0024): the server's, named by no channel
@@ -1039,7 +1039,8 @@ bootstrap:
     of the name exists on the server`);
   - a credential row of the name whose members differ (`its <member> differs: a credential row of
     the name exists on the server`);
-  - a publisher key the tenant holds expired (an expired key is not renewed in place);
+  - a publisher key the tenant removed as stolen (with `take_back_since`), while the removal's event
+    is kept;
   - a follow of another mode, a rule of another source or mode, another hold, and a passthrough
     channel that follows another upstream (what a channel takes, below);
   - a tenant or a channel to make whose name a later route at the server's root may take
@@ -1065,9 +1066,11 @@ bootstrap:
   when the configuration loads (its prefixes and `allow_public`); another name, a row the server
   has, when the plan reads it.
 - **Credential rows.** The section's `credentials` are the server's
-  [credential rows](upstreams.md#credential-rows) (`credential <name>`), made through `credential
-  add` before the upstreams, so an upstream of the section may name one: its plan checks it without
-  the row, which does not exist yet, and its add checks it again once the row is made. A row is
+  [credential rows](upstreams.md#credential-rows) (`credential <name>`), in the row's shape (one
+  `prefix`, no `kind`), not file entries of `upstreams.credentials` (`prefixes`, `kind`). They are made
+  through `credential add` as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) before the upstreams, so an upstream of the section may
+  name one: its plan checks it without the row, which does not exist yet, and its add checks it
+  again once the row is made; an upstream naming a row the server has is checked with that row. A row is
   checked as `credential add` checks it (its members, a name no file entry has, the client key,
   `egress.hosts`); one the server has with the section's members is `same`, one with other members
   is refused; a name an upstream names already is refused too, as the API refuses it (a row adopts no
@@ -1077,18 +1080,22 @@ bootstrap:
   load without one. **A row is made once**: the section is applied once, so a credential changed in
   it later changes no row: `serve` logs that the section changed (`changed=credentials`) and starts,
   and the row stays as it was made. Change it with `kista admin credential set` or the API (`PUT
-  /api/v1/credentials/{name}`), then take the section with `kista admin bootstrap -accept`.
+  /api/v1/credentials/{name}`; a prefix does not change: remove the row and add another), then take
+  the section with `kista admin bootstrap -accept`.
 - **Publisher keys.** The section's `publisher_keys` are the tenant's
   [publisher keys](publishing.md#publisher-keys) (`publisher-key <fingerprint>`), added after the
-  grants as `system:bootstrap` through `tenant publisher-key add`, whatever `publishers.tenant_keys`
-  says: the bootstrap is the server's act. `expires` is a duration counted from the apply (`8760h`, a
-  year), as every duration here, not the CLI's `365d` nor a time, which the section, kept in the
-  file, would pass; without it the key never expires. A key the tenant holds unexpired is `same`; one
-  it holds expired is refused, since an expired key is not renewed in place (remove it first). Every
-  key the section would add counts against `limits.ceilings.publisher_keys` with the tenant's, and
-  its expiry against `limits.ceilings.publisher_key_lifetime`, both in force when it is planned.
-  **`-rearm` then `-adopt` adds again a key an administrator removed**, as it restores a revoked
-  grant: a key removed because it was stolen comes back unless it is taken out of the section too.
+  grants as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) through `tenant publisher-key add`, whatever `publishers.tenant_keys` says:
+  the bootstrap is the server's act. `lifetime` is a duration counted from the apply (`8760h`, a
+  year), as every duration here and as `limits.ceilings.publisher_key_lifetime` bounds it; the CLI's
+  `-expires 365d` and the API's `expires_at` are theirs; without it the key never expires. A key the
+  tenant holds is `same`, an expired one too (`expired <time>: not renewed; rotate it (a new key in
+  the section)`): it never blocks an apply. Every key the section would add counts against
+  `limits.ceilings.publisher_keys` with the tenant's, and its lifetime against
+  `limits.ceilings.publisher_key_lifetime`, both in force when it is planned. **`-rearm` then
+  `-adopt` adds again a key an administrator removed** (`removed <time> by <actor>; added again`),
+  as it restores a revoked grant, but never one removed as stolen, with `take_back_since`: the plan
+  refuses it (`removed as stolen at <time>: take it out of the section`) as long as the tenant's
+  `publisher.key.remove` event is kept (`events.retention`); take it out of the section.
 - **What a channel takes.** Each is an item of the plan, checked as the command of the same purpose
   checks it and made through it:
   - a passthrough channel's `upstream` (`passthrough <channel> upstream:<name>`), its one follow: the
@@ -1141,7 +1148,7 @@ bootstrap:
   made, and creates only what is still absent.
 - **Once.** The record (table `bootstrap`) keeps the applied section and its digest. The digest is
   taken with defaults filled in (a follow's mode, a rule's, an upstream's visibility), a hold and a
-  publisher key's `expires` written as Go writes the duration (`24h0m0s`, `8760h0m0s`), and Azure
+  publisher key's `lifetime` written as Go writes the duration (`24h0m0s`, `8760h0m0s`), and Azure
   and Cloud KMS key versions left out, so writing a default out, a duration otherwise (`1440m`), or a
   redeployment that renders a new key version, is no change. When the section changes later, nothing
   it made is changed:
@@ -1155,7 +1162,11 @@ bootstrap:
   `duckdb_extension` and one without an extension of every type (`*`), as before. It is never filled
   in by the defaults and is left out of a grant's identity when it is that default, so a section
   applied before keeps its digest.
-- **Validation at load:**
+- **Validation at load**, against the settings of the configuration being loaded: a lowered
+  ceiling, a narrowed `egress.hosts` or a removed `upstreams.client_key` can refuse a later start of
+  a section applied long ago; edit the section to recover (then `kista admin bootstrap -accept` takes
+  the edited one).
+  What is checked:
   - a tenant's name where the section is a tenant's (above);
   - names, kinds, verbs, versions, C APIs and signer references are checked;
   - nothing is listed twice: a version, an audience, a channel or its version, a grant, a signer
@@ -1188,13 +1199,13 @@ bootstrap:
       DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB
       versions; the apply counts every one registered);
   - a credential row passes `credential add`'s checks of its members (`name`, `token_url`,
-    `client_id`, `scope`, `audience`, `prefix`; https, or http to loopback in the dev profile with
-    `egress.allow_loopback_http`), is not named `client-key` nor as an entry of
+    `client_id`, `scope`, `audience`, `prefix`: `token_url` https, or http to loopback in the dev
+    profile with `egress.allow_loopback_http`; `prefix` https), is not named `client-key` nor as an entry of
     `upstreams.credentials` (one name space), and needs `upstreams.client_key`; with
     `egress.hosts_enforce`, its token endpoint's and prefix's hosts are on `egress.hosts`; at most
     `limits.ceilings.credentials` rows (100 by default);
   - a publisher key is an `ssh-ed25519` or `ecdsa-sha2-nistp256` line as `ssh-keygen` writes it, its
-    fingerprint once; `expires` a positive duration (`365d` and a time are refused) up to
+    fingerprint once; `lifetime` a positive duration (`365d` and a time are refused) up to
     `limits.ceilings.publisher_key_lifetime` (366 days by default); at most
     `limits.ceilings.publisher_keys` keys (100 by default);
   - what a channel takes, as the commands that set it check their arguments:
