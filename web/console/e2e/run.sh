@@ -117,6 +117,8 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/vi
 # spec 0053 phase 5c-8: compass 1.0, the tenant's, which takebacks.spec.ts takes back and lifts (no
 # other spec reads it)
 "$work/fixture" "$work/compass10.duckdb_extension" 1.0 u compass
+# spec 0053 phase 5c-9: lens 1.0, tenant orbit's own (below), which no channel of acme's takes
+"$work/fixture" "$work/lens10.duckdb_extension" 1.0 v lens
 # K4: a build a server administrator adds to the catalogue from the console, its footer read there
 "$work/fixture" "$work/k4_tool.duckdb_extension" 0.4 j k4_tool
 # spec 0036: geo_tools' icon (the key sets it), and one tom gives maps in the console
@@ -195,6 +197,11 @@ k tenant publisher-key add acme "$work/ci.pub" -expires 1d
 k catalogue add acme "$work/hello.duckdb_extension" -name hello_acme
 k release place acme/prod -name hello_acme -source tenant:acme -version 1.0
 k tenant create scratch -display-name Scratch   # deleted from the console (spec 0019)
+# spec 0053 phase 5c-9: another tenant whose own source (tenant:orbit) holds lens 1.0, in no channel:
+# acme's catalogue reads it on demand (catalogue.spec.ts), and a server administrator shows its
+# documents to acme (documents.spec.ts)
+k tenant create orbit -display-name Orbit
+k catalogue add orbit "$work/lens10.duckdb_extension" -name lens
 k channel create scratch/prod -kind signed
 k key add scratch/prod -signer file:s.pem -active
 # spec 0033 phase C: the key publishes geo_tools 0.9 and 1.0 and hello_acme 2.0 into the catalogue

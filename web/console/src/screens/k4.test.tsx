@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
 import { Client } from '../lib/http'
 import { nameFromFile, parseFooter } from '../lib/footer'
@@ -11,7 +11,7 @@ import { HoldForm } from './Holds'
 import { Keys, firstActive } from './Keys'
 import { PromoteButton, allLive, liveVersions, promoteBody, promoteTargets, readOrder, sourceOf } from './Promote'
 import { Credentials } from './Credentials'
-import { tenantSections } from './TenantArea'
+import { TenantArea, groupIds, sectionIds, tenantSections, useKeysListed } from './TenantArea'
 
 // Console gaps (K4): the promotion dialog (spec 0053 phase 4d: a placement by hand), a channel's hold
 // set in place, a build added to the catalogue, the server's credentials, a channel's first key
@@ -522,6 +522,125 @@ describe("a tenant's navigation", () => {
     expect(tabs.find((t) => t.label === 'Channels')?.section).toBeUndefined()
     expect(tabs.find((t) => t.label === 'Access')?.section).toBe('Organisation')
     expect(tabs.find((t) => t.label === 'Events')?.section).toBe('Audit')
+  })
+
+  // spec 0047's table, as a literal (spec 0053 phase 5c-9, P44: twelve, the publisher keys their own):
+  // an id renamed, or given to another section, fails here; a new one is added to the table
+  const contract: [string, string | undefined][] = [['catalogue', undefined], ['decisions', undefined], ['channels', undefined],
+    ['groups', 'organisation'], ['access', 'organisation'], ['identity', 'organisation'], ['publisher-keys', 'organisation'], ['blocks', 'organisation'],
+    ['licenses', 'organisation'], ['limits', 'organisation'], ['events', 'audit'], ['stats', 'audit']]
+  const ids = (p: Perms, keys = true) => tenantSections(p, '/t/acme', 0, keys).map((t) => t.id)
+
+  it("offers a tenant administrator the twelve sections of spec 0047's table, in its order, each in its group", () => {
+    expect(Object.values(sectionIds)).toEqual(contract.map(([id]) => id))
+    expect(groupIds).toEqual({ Organisation: 'organisation', Audit: 'audit' })
+    for (const p of [new Perms(true), new Perms(false, [{ principal: 'p', verbs: ['admin'] }])]) {
+      const tabs = tenantSections(p, '/t/acme', 2, true)
+      expect(tabs.map((t) => [t.id, t.sectionId])).toEqual(contract)
+      // a group's id with its heading; the paths below the tenant's, the badge on the decisions only
+      expect(tabs.every((t) => (t.sectionId ? t.section === { organisation: 'Organisation', audit: 'Audit' }[t.sectionId] : !t.section))).toBe(true)
+      expect(tabs.map((t) => t.to)).toEqual(['catalogue', 'decisions', 'channels', 'groups', 'access', 'identity', 'publisher-keys', 'blocks', 'licenses',
+        'limits', 'events', 'stats'].map((x) => `/t/acme/${x}`))
+      expect(tabs.filter((t) => t.badge).map((t) => [t.id, t.badge])).toEqual([['decisions', 2]])
+    }
+  })
+
+  it('lists each grant its sections, and the publisher keys only while they are listed', () => {
+    const g = (more: object, verbs = ['admin']) => ({ principal: 'p', verbs, ...more })
+    expect(ids(new Perms(false, [g({})]), false)).toEqual(contract.map(([id]) => id).filter((id) => id !== 'publisher-keys'))
+    expect(ids(new Perms(false, [g({ channel: 'prod' })]))).toEqual(['channels', 'stats'])
+    expect(ids(new Perms(false, [], true))).toEqual(['events', 'stats'])
+    expect(ids(new Perms(false, [g({ extension_group: 'platform' })]))).toEqual(['channels', 'groups', 'stats'])
+    expect(ids(new Perms(false, [g({ channel: 'prod' })], true))).toEqual(['channels', 'events', 'stats'])
+    expect(ids(new Perms(false, [g({}, ['install'])]))).toEqual([])
+    // a tenant-wide grant of one type administers no tenant-level section (spec 0034)
+    expect(ids(new Perms(false, [g({ package_type: 'adbc_driver' })]))).toEqual(['channels', 'stats'])
+  })
+
+  // spec 0053 phase 5c-9 (P44, the owner's): the Publisher keys section is listed while
+  // publishers.tenant_keys is on (the tenant's answer's tenant_keys) or the tenant holds a key, to its
+  // administrators, in a server administrator's view by the same rule; not while that is read; a failed
+  // read hides nothing
+  function Listed() {
+    return <span data-testid="listed">{String(useKeysListed())}</span>
+  }
+  function listed(perms: Perms, answers: { tenant?: Response | (() => Response); keys?: Response | (() => Response) }) {
+    const calls = api((c) => {
+      const a = c.path === '/api/v1/tenants/acme' ? answers.tenant : c.path === '/api/v1/tenants/acme/publisher-keys' ? answers.keys : undefined
+      return (typeof a === 'function' ? a() : a) ?? json({}, 404)
+    })
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: perms.server ? '/' : '/tenants/', getToken: async () => 'tok' })
+    render(<TenantContext.Provider value={{ client, tenant: 'acme', perms, api: '/tenants/acme', base: '/t/acme' }}><Listed /></TenantContext.Provider>)
+    return calls
+  }
+  const admin = new Perms(false, [{ principal: 'p', verbs: ['admin'] }])
+  const reads = (calls: Call[]) => calls.map((c) => c.path.replace('/api/v1/tenants/acme', '') || '/')
+
+  it('lists the publisher keys while tenant_keys is on, reading no keys', async () => {
+    const calls = listed(admin, { tenant: json({ name: 'acme', tenant_keys: true }) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+    expect(reads(calls)).toEqual(['/'])
+  })
+
+  it('lists them with tenant_keys off only while the tenant holds a key', async () => {
+    let keys: object[] = []
+    const calls = listed(admin, { tenant: () => json({ name: 'acme', tenant_keys: false }), keys: () => json({ keys }) })
+    await waitFor(() => expect(reads(calls)).toEqual(['/', '/publisher-keys']))
+    expect(screen.getByTestId('listed').textContent).toBe('false')
+    cleanup()
+    keys = [{ id: 'k1', fingerprint: 'SHA256:x' }]
+    listed(admin, { tenant: () => json({ name: 'acme', tenant_keys: false }), keys: () => json({ keys }) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+  })
+
+  it("lists them when a read fails; not while they are read; by the rule in a server administrator's view; never to a channel's administrator", async () => {
+    listed(admin, { tenant: json({ status: 500, title: 'Internal Server Error' }, 500), keys: json({ keys: [] }) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+    cleanup()
+    listed(admin, { tenant: json({ tenant_keys: false }), keys: json({ status: 500, title: 'Internal Server Error' }, 500) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+    cleanup()
+    let answer: ((r: Response) => void) | undefined
+    listed(admin, { tenant: () => new Promise<Response>((r) => { answer = r }) as unknown as Response })
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(screen.getByTestId('listed').textContent).toBe('false')
+    answer!(json({ tenant_keys: true }))
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+    cleanup()
+    // a server administrator's view: the same rule, read with the server's token
+    const server = listed(new Perms(true), { tenant: json({ tenant_keys: false }), keys: json({ keys: [] }) })
+    await waitFor(() => expect(reads(server)).toEqual(['/', '/publisher-keys']))
+    expect(screen.getByTestId('listed').textContent).toBe('false')
+    cleanup()
+    listed(new Perms(true), { tenant: json({ tenant_keys: false }), keys: json({ keys: [{ id: 'k1' }] }) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+    cleanup()
+    listed(new Perms(true), { tenant: json({ tenant_keys: true }) })
+    await waitFor(() => expect(screen.getByTestId('listed').textContent).toBe('true'))
+    cleanup()
+    const chan = listed(new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }]), { tenant: json({ tenant_keys: true }) })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.getByTestId('listed').textContent).toBe('false')
+    expect(chan).toHaveLength(0)
+  })
+
+  it("draws a tenant administrator's navigation without the publisher keys while tenant_keys is off and no key is held", async () => {
+    const calls = api((c) => (c.path === '/api/v1/tenants/acme' ? json({ name: 'acme', tenant_keys: false })
+      : c.path === '/api/v1/tenants/acme/publisher-keys' ? json({ keys: [] }) : json({}, 404)))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter initialEntries={['/t/acme/limits']}>
+        <FrameProvider embedded={false}>
+          <Shell>
+            <TenantContext.Provider value={{ client, tenant: 'acme', perms: admin, api: '/tenants/acme', base: '/t/acme' }}>
+              <Routes><Route path="/t/acme/*" element={<TenantArea />} /></Routes>
+            </TenantContext.Provider>
+          </Shell>
+        </FrameProvider>
+      </MemoryRouter>)
+    const org = await screen.findByRole('group', { name: 'Organisation' })
+    await waitFor(() => expect(calls.some((c) => c.path === '/api/v1/tenants/acme/publisher-keys')).toBe(true))
+    await waitFor(() => expect(within(org).getAllByRole('link').map((l) => l.textContent)).toEqual(['Groups', 'Access', 'Identity', 'Blocks', 'Licences', 'Limits']))
   })
 
   function Offer() {

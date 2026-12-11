@@ -579,7 +579,7 @@ Who manages a tenant's publisher keys (spec 0053 phase 5b-1). The whole block is
 
 | Setting | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `publishers.tenant_keys` | boolean | `true` | Whether a tenant's administrators add and remove its publisher keys and upload its builds by hand. Off (a hosted server whose pipeline signs every build), a server administrator adds and removes them (`403`, type `forbidden`, for the tenant's principals), the keys still publish, and no tenant principal uploads by hand; its administrators still write its entries' metadata, attach its documents and take back its versions. The tenant's answer (`GET /api/v1/tenants/{t}`) carries it as `tenant_keys`, and the console hides **+ Key**, **Remove…** and **Add a build…** from the tenant's principals while it is off. |
+| `publishers.tenant_keys` | boolean | `true` | Whether a tenant's administrators add and remove its publisher keys and upload its builds by hand. Off (a hosted server whose pipeline signs every build), a server administrator adds and removes them (`403`, type `forbidden`, for the tenant's principals), the keys still publish, and no tenant principal uploads by hand; its administrators still write its entries' metadata, attach its documents and take back its versions. The tenant's answer (`GET /api/v1/tenants/{t}`) carries it as `tenant_keys`, and the console hides **+ Key**, **Remove…** and **Add a build…** from the tenant's principals while it is off, and does not list a tenant's **Publisher keys** section while it is off and the tenant holds no key (in a server administrator's view too; the page stays at its address). |
 
 ## upstreams
 

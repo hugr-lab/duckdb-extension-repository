@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, usePaged, useTenant } from '../lib/context'
-import { useHome } from '../lib/home'
+import { useKeyedLoad, useLoad, usePaged, useTenant } from '../lib/context'
+import { homeSources, useHome } from '../lib/home'
 import { ApiError, ownSource, seg, sourceSeg } from '../lib/http'
 import { type Cell, type HomeReads, cellOf, followMode, groups } from '../lib/queue'
 import { sizeText } from '../lib/size'
@@ -535,27 +535,56 @@ export function MetaDialog(props: {
   )
 }
 
-/** The tenant's home (spec 0041): every (source, name) of the catalogue against the tenant's signed
- * channels of the default type, each cell what the channel's rule does with the entry; filtered by
- * a name prefix and a source. The API answers it whole, so the filters are applied here. */
+/** The sources the source choice offers (spec 0053 phase 5c-9, P46): every source the tenant reads
+ * (the sources list, removed ones among them), and any the home's entries name besides. */
+export function sourceOptions(reads: Pick<HomeReads, 'entries' | 'sources'>): string[] {
+  return [...new Set([...(reads.sources ?? []).map((s) => s.source), ...reads.entries.map((e) => e.source)])].sort()
+}
+
+/** Whether a source chosen is read on demand (spec 0053 phase 5c-9, P46): one the home did not read
+ * (homeSources: the tenant's own, and those its channels rule or follow). */
+export function readOnDemand(source: string, reads: HomeReads | undefined): boolean {
+  return !!source && !!reads && !homeSources(reads.own ?? [], reads.channels, reads.sources).includes(source)
+}
+
+/** The tenant's home (spec 0041): the catalogue, as the tenant reads it, against the tenant's signed
+ * channels of the default type, each cell what the channel's rule does with the entry; filtered by a
+ * name prefix and a source. The home reads the sources the tenant has to do with (homeSources; its
+ * queue covers those), and the source choice offers every source the tenant reads, one the home did
+ * not read read on demand, its rows offering + Rule… (spec 0053 phase 5c-9, P46). The API answers a
+ * read whole, so the filters are applied here. */
 export function Catalogue() {
-  const { base } = useTenant()
+  const { client, api, base } = useTenant()
   const home = useHome()
   const [prefix, setPrefix] = useState('')
   const [source, setSource] = useState('')
   const [ruling, setRuling] = useState<{ e: CatalogueEntry; channel: string } | null>(null)
+  const reads = home?.reads
+  const onDemand = readOnDemand(source, reads)
+  // the read of the source chosen, its entries or its failure kept with its source: another's, still
+  // held while the next is read, is none (Loading meanwhile)
+  const other = useKeyedLoad(onDemand ? source : '', () => (onDemand
+    ? client.get<{ entries: CatalogueEntry[] }>(`${api}/catalogue?${new URLSearchParams({ source })}`).then((r) => r.data.entries)
+    : Promise.resolve(undefined)), [api])
+  const demanded = other.data
   if (!home) return <Empty>The catalogue's matrix is its tenant administrators' page: a channel's rules are on its Sources tab.</Empty>
-  const reads = home.reads
-  const all = (reads?.entries ?? []).map((e) => ({ ...e, key: `${e.source} ${e.name}` }))
-  const sources = [...new Set(all.map((e) => e.source))].sort()
+  const reload = () => {
+    home.reload()
+    other.reload()
+  }
+  const all = ((onDemand ? demanded : reads?.entries) ?? []).map((e) => ({ ...e, key: `${e.source} ${e.name}` }))
+  const sources = reads ? sourceOptions(reads) : []
   const rows = all.filter((e) => e.name.startsWith(prefix) && (!source || e.source === source))
   const waiting = home.items.length
   const counts = groups.map(([g, title]) => [title, home.items.filter((i) => i.group === g).length] as const).filter(([, n]) => n > 0)
+  const error = home.error ?? (onDemand ? other.error : undefined)
+  const ready = !!reads && (!onDemand || demanded !== undefined)
   return (
     <>
       <PageTitle title="Catalogue">
-        <span className="pb-1 text-ink-muted">Every build in the catalogue, by its source (any tenant's, any upstream), and what each of the tenant's channels takes of it.</span>
-        <span className="ml-auto pb-1"><AddBuildButton onAdded={home.reload} /></span>
+        <span className="pb-1 text-ink-muted">The catalogue, as the tenant reads it: the sources it has to do with (its own, and those its channels rule or
+          follow), against what each of its channels takes of them. Any other source is read when chosen.</span>
+        <span className="ml-auto pb-1"><AddBuildButton onAdded={reload} /></span>
       </PageTitle>
       {waiting > 0 && (
         <Note><Link to={`${base}/decisions`}>{waiting === 1 ? '1 decision waits' : `${waiting} decisions wait`}</Link>:{' '}
@@ -564,19 +593,19 @@ export function Catalogue() {
       <div role="search" className="flex flex-wrap items-center gap-2">
         <SearchBox label="Find an extension in the catalogue" value={prefix} onChange={setPrefix} />
         <select aria-label="source" className="field py-1 text-[13px]" value={source} onChange={(e) => setSource(e.target.value)}>
-          <option value="">Every source</option>
+          <option value="">The sources the tenant has to do with</option>
           {sources.map((s) => <option key={s} value={s}>{sourceName(s, reads?.sources)}</option>)}
         </select>
-        <span className="ml-auto"><Button onClick={home.reload}>Refresh</Button></span>
+        <span className="ml-auto"><Button onClick={reload}>Refresh</Button></span>
       </div>
-      {home.error ? <ErrorBox error={home.error} /> : !reads ? <Loading /> : rows.length === 0 ? (
+      {error ? <ErrorBox error={error} /> : !ready || !reads ? <Loading /> : rows.length === 0 ? (
         <Empty>{prefix || source ? 'Nothing matches.' : 'The catalogue is empty.'}</Empty>
       ) : (
         <Matrix rows={rows} reads={reads} onRule={(e, channel) => setRuling({ e, channel })} />
       )}
       <RuleDialog open={ruling !== null} channel={ruling?.channel ?? ''} name={ruling?.e.name ?? ''} source={ruling?.e.source ?? ''}
         entry={ruling?.e} rule={ruling ? reads?.channels.find((c) => c.name === ruling.channel)?.sources.find((s) => s.name === ruling.e.name && s.source) : undefined}
-        hold={reads?.channels.find((c) => c.name === ruling?.channel)?.hold} onClose={() => setRuling(null)} onSaved={home.reload} />
+        hold={reads?.channels.find((c) => c.name === ruling?.channel)?.hold} onClose={() => setRuling(null)} onSaved={reload} />
     </>
   )
 }
@@ -768,6 +797,8 @@ export function CatalogueNamePage() {
     entries.reload()
     home?.reload()
   }
+  // the Reports' reads: again once another source's documents are shown or hidden here
+  const [docs, setDocs] = useState(0)
   return (
     <>
       <PageTitle eyebrow={<Link to={`${base}/catalogue`} className="no-underline">Catalogue</Link>}
@@ -784,10 +815,11 @@ export function CatalogueNamePage() {
       {home?.reads && list.length > 0 && <RulesCard name={name} entries={list} reads={home.reads} onSaved={reload} />}
       {!entries.data ? (entries.error ? null : <Loading />) : list.length === 0 ? <Empty>No build of it in the catalogue.</Empty> : (
         list.map((e) => (
-          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} srcs={srcs} onChanged={reload} />
+          <SourceSection key={e.source} entry={e} many={list.length > 1} targets={targets} owns={owns} srcs={srcs} onChanged={reload}
+            onDocuments={() => setDocs((n) => n + 1)} />
         ))
       )}
-      {list.length > 0 && <Reports ext={name} />}
+      {list.length > 0 && <Reports ext={name} reread={docs} />}
     </>
   )
 }
@@ -915,8 +947,10 @@ function RulesCard({ name, entries, reads, onSaved }: { name: string; entries: C
  * licence. While the sources list (srcs: the home's, or the page's own read for a caller without a
  * home) is unknown (read, or failed) what a removed source does not take is hidden: Place, the licence
  * panel, the purge of a removed source's build. */
-function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
+function SourceSection({ entry: e, many, targets, owns, srcs, onChanged, onDocuments }: {
   entry: CatalogueEntry; many: boolean; targets: string[]; owns: Owns; srcs: CatalogueSource[] | undefined; onChanged: () => void
+  /** the documents shown in the tenant changed: the page's Reports are read again */
+  onDocuments?: () => void
 }) {
   const { client, api, perms, tenant } = useTenant()
   const { source, name } = e
@@ -952,6 +986,7 @@ function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
         {mayEditMeta(e, perms.tenantAdmin, owns ?? []) && <span className="ml-auto"><Button disabled={busy} onClick={() => setEditing(true)}>Edit…</Button></span>}
       </div>
       <EntryLinks entry={e} name={name} source={source} />
+      {perms.canAudit && source !== ownSource(tenant) && <DocumentsShown source={source} name={name} onChanged={onDocuments} />}
       {perms.tenantAdmin && <SourceLicence source={source} name={name} />}
       {failure != null && <ErrorBox error={failure} />}
       {versions.error instanceof ApiError && versions.error.status === 404 ? <Empty>No build of it from this source in the catalogue.</Empty>
@@ -1084,6 +1119,105 @@ export function SourceLicence({ source, name }: { source: string; name: string }
       {keys.data && (kids.length === 0 ? <li className="text-ink-muted">Its builds declare no licence key.</li>
         : <li>Licence keys its builds declare: {kids.map((k) => <span key={k.kid} className="mr-2"><Mono>{k.kid}</Mono> ({k.builds} {k.builds === 1 ? 'build' : 'builds'})</span>)}</li>)}
     </ul>
+  )
+}
+
+/** A tenant's row of an entry's documents (spec 0053 phase 5b-2): the tenant sees them. */
+export interface DocumentsRow {
+  source: string
+  name: string
+  package_type?: string
+  set_by: string
+  set_at: string
+}
+
+/** The route of a tenant's row of an entry's documents (spec 0053 phase 5b-2; its GET phase 5c-9). */
+export const documentsPath = (api: string, source: string, name: string) => `${api}/documents/${sourceSeg(source)}/extensions/${seg(name)}`
+
+/** Whether a source's documents of a name are shown in this tenant, in words: shown (its row), not
+ * shown (null), or not known yet (undefined). */
+export function shownWords(tenant: string, row: DocumentsRow | null | undefined): string {
+  if (row === undefined) return 'Reading whether its documents are shown here…'
+  if (row === null) return `Its documents are not shown in ${tenant}: a tenant sees another source's documents once a server administrator shows them to it.`
+  return `Its documents are shown in ${tenant}: set by ${row.set_by}, ${when(row.set_at)}.`
+}
+
+/** The words of Show its documents' confirmation: whose documents, to which tenant, and that a later
+ * Hide cannot take back what was read. */
+export function showWords(tenant: string, source: string, name: string): string {
+  return `${tenant}'s members then read ${source}'s documents of ${name}: the server's, and those the source shows to readers. Hiding them `
+    + 'later cannot take back what was read meanwhile.'
+}
+
+/** Whether a source's documents of a name are shown in this tenant (spec 0053 phase 5c-9, P43), on an
+ * entry's page for a source not the tenant's own (whose documents it always sees): its row, GET
+ * …/documents/{source}/extensions/{ext} (200 the row, 404 none), read by the tenant's administrators
+ * and auditors and a server administrator, kept with its path, so another entry's state is never acted
+ * on while this one's is read. A server administrator shows them (Show its documents, after a
+ * confirmation: PUT) and hides them (Hide its documents, at once: DELETE); onChanged then (the page's
+ * Reports read again). One status says the state, and takes the focus after a change. */
+export function DocumentsShown({ source, name, onChanged }: { source: string; name: string; onChanged?: () => void }) {
+  const { client, api, perms, tenant } = useTenant()
+  const path = documentsPath(api, source, name)
+  // the row kept with its path (a 404: none): another entry's state, still held while this one's is read,
+  // is never acted on
+  const row = useKeyedLoad(path, () => client.get<DocumentsRow>(path).then((r): DocumentsRow | null => r.data, (err) => {
+    if (err instanceof ApiError && err.status === 404) return null
+    throw err
+  }))
+  const { busy, failure, act, setFailure } = useAction('The visibility', row.reload)
+  const status = useRef<HTMLParagraphElement>(null)
+  const [showing, setShowing] = useState(false)
+  // a change that went through: the focus goes to the status (the button pressed goes), in an effect,
+  // after the dialog's own (a child's effects run first), whose close gives the focus back to the button
+  const [moved, setMoved] = useState(0)
+  useEffect(() => {
+    if (moved > 0) status.current?.focus()
+  }, [moved])
+  // a refusal is this entry's and this dialog's: forgotten when the dialog closes and when the entry
+  // changes (the coordinator's post-PR review)
+  const close = () => {
+    setShowing(false)
+    setFailure(null)
+  }
+  useEffect(() => {
+    setFailure(null)
+  }, [path, setFailure])
+  const known = row.error === undefined ? row.data : undefined
+  // a refused Show whose read again says shown (another's write meanwhile): nothing left to show
+  useEffect(() => {
+    if (showing && known) {
+      close()
+      setMoved((n) => n + 1)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showing, known])
+  const change = (show: boolean) => {
+    act(() => (show ? client.put(path) : client.del(path))).then((ok) => {
+      row.reload()
+      if (!ok) return // a refusal is shown where it was asked: the dialog, or the group
+      setShowing(false)
+      setMoved((n) => n + 1)
+      onChanged?.()
+    })
+  }
+  return (
+    <div role="group" aria-label={`${source}'s documents`} className="flex flex-col gap-1.5 text-[13px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <p ref={status} tabIndex={-1} role="status" className="m-0 outline-none">
+          {row.error !== undefined ? `Whether its documents are shown here could not be read: ${errorText(row.error)}` : shownWords(tenant, known)}
+        </p>
+        {perms.server && known !== undefined && (known
+          ? <Button tone="outline" disabled={busy} onClick={() => change(false)}>Hide its documents</Button>
+          : <Button tone="outline" disabled={busy} onClick={() => { setFailure(null); setShowing(true) }}>Show its documents</Button>)}
+      </div>
+      {failure != null && !showing && <ErrorBox error={failure} />}
+      <Confirm open={showing} title={`Show ${source}'s documents of ${name} in ${tenant}?`} confirm="Show" busy={busy} disabled={busy}
+        onConfirm={() => change(true)} onClose={close}>
+        <p>{showWords(tenant, source, name)}</p>
+        {showing && failure != null && <ErrorBox error={failure} />}
+      </Confirm>
+    </div>
   )
 }
 

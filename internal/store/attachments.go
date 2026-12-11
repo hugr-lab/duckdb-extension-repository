@@ -433,6 +433,17 @@ func (t *Tx) ClearTenantDocuments(ctx context.Context, tenantID, packageType, so
 	return nil
 }
 
+// TenantDocumentsOf reads a tenant's row of an entry (spec 0053 phase 5c-9, P43); ErrNotFound when
+// it has none.
+func (s *Store) TenantDocumentsOf(ctx context.Context, tenantID, packageType, source, name string) (TenantDocuments, error) {
+	d, err := scanTenantDocuments(s.queryRow(ctx, "SELECT "+tenantDocumentsCols+" FROM tenant_documents WHERE tenant_id = ? AND package_type = ? AND source = ? AND name = ?",
+		tenantID, packageType, source, name).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return TenantDocuments{}, fmt.Errorf("%w: no visibility of %s's documents", ErrNotFound, name)
+	}
+	return d, err
+}
+
 // TenantDocumentsAfter is a position in a tenant's rows: the last (package type, source, name) read.
 type TenantDocumentsAfter struct{ PackageType, Source, Name string }
 

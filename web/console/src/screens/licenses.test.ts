@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { arrival, declared, entriesFor, expiry, importPath, licenseKey, licensePath, overridden, peek, preselect, replaced, sourcesLine, syncLine } from './Licenses'
+import { arrival, declared, entriesFor, expiry, importPath, licenseKey, licensePath, overridden, peek, preselect, replaced, sourcesLine, syncLine, typedPath } from './Licenses'
 import type { License, NameKeys } from './Licenses'
 import { usageLines } from './Stats'
 
@@ -47,6 +47,15 @@ describe('licences', () => {
     expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' })).toBe('/api/v1/tenants/acme/licenses/tresor?source=upstream%3Aci')
     expect(licensePath('/api/v1/tenants/acme', { name: 'tresor', entry: 'upstream:ci' }, 'public'))
       .toBe('/api/v1/tenants/acme/licenses/tresor/public?source=upstream%3Aci')
+    // spec 0053 phase 5c-9: a licence of another package type names it (spec 0034)
+    expect(licensePath('/api/v1/tenants/acme', { name: 'pg', entry: 'tenant:acme', package_type: 'adbc_driver' }, 'private'))
+      .toBe('/api/v1/tenants/acme/licenses/pg/private?source=tenant%3Aacme&type=adbc_driver')
+  })
+  it("reads and imports the licences of one package type (spec 0053 phase 5c-9)", () => {
+    expect(typedPath('/tenants/acme/licenses', '')).toBe('/tenants/acme/licenses')
+    expect(typedPath('/tenants/acme/license-keys', 'adbc_driver')).toBe('/tenants/acme/license-keys?type=adbc_driver')
+    expect(importPath('/tenants/acme', 'tenant:acme', 'adbc_driver')).toBe('/tenants/acme/licenses?source=tenant%3Aacme&type=adbc_driver')
+    expect(importPath('/tenants/acme', 'tenant:acme', '')).toBe('/tenants/acme/licenses?source=tenant%3Aacme')
   })
   it("chooses an import's entry: listed by its key, preselected only when it is the only one (spec 0035)", () => {
     expect(entriesFor(names, 'tresor', 'sha256:aa').map((s) => s.name)).toEqual(['acme', 'org'])

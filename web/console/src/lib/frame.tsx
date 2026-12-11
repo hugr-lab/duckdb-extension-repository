@@ -7,11 +7,16 @@ export interface NavItem {
   to: string
   label: string
   icon: LucideIcon
+  /** The section's stable id (spec 0047: a tenant's sections, `catalogue`, `channels`, …): never
+   * renamed nor given to another section; not a path, not a text. */
+  id?: string
   /** Active on this path only, not below it. */
   end?: boolean
   /** The section the item is in, within its group ("Organisation", "Audit"): a heading above each
    * run of items in the same section. */
   section?: string
+  /** That section's stable id (spec 0047 names it the item's group: `organisation`, `audit`). */
+  sectionId?: string
   /** A count beside the label (spec 0041: the decisions that wait); none for 0. */
   badge?: number
 }

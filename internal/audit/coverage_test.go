@@ -156,7 +156,7 @@ var writes = map[string]map[string][]audit.Kind{
 		"Attach": {"attachment.add"}, "SetVisibility": {"attachment.change"}, "Remove": {"attachment.remove"},
 		// spec 0053 phase 5b-2: a tenant's visibility of an entry's documents, a server administrator's
 		"SetTenantDocuments": {"documents.set"}, "ClearTenantDocuments": {"documents.clear"},
-		"List": nil, "Get": nil, "Heads": nil, "Labels": nil, "Content": nil, "ReadContent": nil, "TenantDocuments": nil,
+		"List": nil, "Get": nil, "Heads": nil, "Labels": nil, "Content": nil, "ReadContent": nil, "TenantDocuments": nil, "TenantDocumentsOf": nil,
 	},
 	"licenses.Service": {
 		"Import": {"license.import"}, "Remove": {"license.remove"}, "SetVisibility": {"license.change"},

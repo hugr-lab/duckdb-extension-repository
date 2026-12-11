@@ -2,10 +2,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Perms, TenantContext } from '../lib/context'
+import { HomeProvider } from '../lib/home'
 import { Client } from '../lib/http'
 import { type ChannelReads, actsManual, followMode, queue } from '../lib/queue'
+import { Channel } from './Channel'
 import { Channels, channelBody, passthroughUnfit, passthroughUpstreams, unfitWords } from './Channels'
-import { Sources, followBody, followWords, keptFollowWords } from './Sources'
+import { Sources, findSources, followBody, followWords, keptFollowWords } from './Sources'
 import { MatrixVersions, UpstreamPage, Upstreams, UpstreamsAreaProvider, matrixChoices, matrixWords, relays, serverVersionsWords, upstreamBody,
   type Upstream, type UpstreamForm } from './Upstreams'
 
@@ -13,8 +15,7 @@ import { MatrixVersions, UpstreamPage, Upstreams, UpstreamsAreaProvider, matrixC
 // shown, and what the queue reads of it), a passthrough channel following an existing upstream (and
 // following one again once its upstream is gone), an upstream's own DuckDB versions. Phase 4d: an
 // upstream connected by a follow (the sources suggested to follow). Phase 5b-6 (P28): upstreams are
-// the server's, in the server area, any tenant's channel follows one; their followers are not read
-// until 5c.
+// the server's, in the server area, any tenant's channel follows one.
 
 beforeAll(() => {
   // jsdom has no modal dialogs: open and close as the attribute
@@ -356,6 +357,239 @@ describe('an upstream connected by a follow (spec 0053 phase 4d)', () => {
     await screen.findByText('geo') // the rules, read with the follows
     expect(screen.queryByLabelText('Follow a source')).toBeNull()
     expect(calls.some((c) => c.path.endsWith('/catalogue/sources'))).toBe(false)
+  })
+})
+
+// Spec 0053 phase 5c-9: a channel's Sources tab for a server of many tenants: the Follow form's choices
+// searched; a channel's administrator's + Rule… (spec 0041, P34), a source's names from the catalogue's
+// read (phase 5c-3).
+describe("a channel's sources, for a server of many tenants (spec 0053 phase 5c-9)", () => {
+  const listed = [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true }, { source: 'tenant:beta', kind: 'tenant', name: 'beta' },
+    { source: 'tenant:bethel', kind: 'tenant', name: 'bethel' }, { source: 'upstream-id:0190', kind: 'upstream', name: 'gone', removed: true },
+    { source: 'upstream:core', kind: 'upstream', name: 'core', upstream: { kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'public' } }]
+  // prod's one rule, geo from upstream:old; beta's catalogue lens and geo; a PUT answered as stored
+  function sources(perms?: Perms, kind = 'signed') {
+    const calls = api((c) => {
+      if (c.method === 'PUT') return json({ name: c.path.split('/').at(-1), source: (c.body as { source: string }).source, available: {} })
+      if (c.path.endsWith('/follows')) return json({ follows: [] })
+      if (c.path.endsWith('/hold')) return json({ hold: '0s' })
+      if (c.path.endsWith('/catalogue/sources')) return json({ sources: listed })
+      if (c.path.endsWith('/catalogue')) {
+        const src = new URLSearchParams(c.search).get('source')
+        return json({ entries: src === 'tenant:beta' ? [{ source: 'tenant:beta', name: 'lens', versions: ['1.0'], rules: {} },
+          { source: 'tenant:beta', name: 'geo', versions: ['2.0'], rules: {} }] : [] })
+      }
+      // zip: a name with releases and no rule, which no rule replaces
+      return json({ sources: [{ name: 'geo', source: 'upstream:old', mode: 'manual', available: { 'upstream:old': 1 } },
+        { name: 'zip', source: '', available: { 'upstream:old': 1 } }] })
+    })
+    tenant(<Sources channel="prod" kind={kind} />, perms)
+    return calls
+  }
+  const prodAdmin = new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod' }])
+
+  it('finds the choices containing a search, whatever its case', () => {
+    const all = ['tenant:acme', 'tenant:beta', 'tenant:bethel', 'upstream:Core']
+    expect(findSources(all, '')).toEqual(all)
+    expect(findSources(all, '  ')).toEqual(all)
+    expect(findSources(all, 'BET')).toEqual(['tenant:beta', 'tenant:bethel'])
+    expect(findSources(all, ' core ')).toEqual(['upstream:Core'])
+    expect(findSources(all, 'upstream:')).toEqual(['upstream:Core'])
+    expect(findSources(all, 'zz')).toEqual([])
+  })
+
+  it('searches the Follow choices; one found fills the form, the focus on it', async () => {
+    const calls = sources(prodAdmin)
+    const search = await screen.findByRole('searchbox', { name: 'Find a source to follow' })
+    expect(screen.queryByRole('list', { name: 'sources found' })).toBeNull() // nothing searched yet
+    fireEvent.change(search, { target: { value: 'BET' } })
+    const found = await screen.findByRole('list', { name: 'sources found' })
+    expect(within(found).getAllByRole('button').map((b) => b.textContent)).toEqual(['tenant:beta', 'tenant:bethel'])
+    fireEvent.click(within(found).getByRole('button', { name: 'Follow tenant:beta: fill the form' }))
+    const field = screen.getByLabelText('Follow a source') as HTMLInputElement
+    expect(field.value).toBe('tenant:beta')
+    expect(document.activeElement).toBe(field)
+    fireEvent.click(screen.getByRole('button', { name: 'Follow' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/prod/follows/tenant:beta' }))
+    // a search that finds none says how a source not listed is followed; a colon kept, other marks not
+    fireEvent.change(search, { target: { value: 'zz<' } })
+    expect((search as HTMLInputElement).value).toBe('zz')
+    expect(await screen.findByText(/No source suggested contains “zz”/)).toBeTruthy()
+    fireEvent.change(search, { target: { value: 'upstream:co' } })
+    expect(within(await screen.findByRole('list', { name: 'sources found' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['upstream:core'])
+  })
+
+  it("gives a channel's administrator + Rule…: a live source, one of its names, a mode", async () => {
+    const calls = sources(prodAdmin)
+    fireEvent.click(await screen.findByRole('button', { name: '+ Rule…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    const set = dialog.getByRole('button', { name: 'Set rule' }) as HTMLButtonElement
+    expect(set.disabled).toBe(true)
+    const source = dialog.getByLabelText('Source') as HTMLSelectElement
+    await waitFor(() => expect([...source.options].map((o) => o.value)).toEqual(['', 'tenant:acme', 'tenant:beta', 'tenant:bethel', 'upstream:core']))
+    expect((dialog.getByLabelText('Extension') as HTMLInputElement).disabled).toBe(true)
+    fireEvent.change(source, { target: { value: 'tenant:beta' } })
+    await waitFor(() => expect([...document.querySelectorAll('#rule-names option')].map((o) => o.getAttribute('value'))).toEqual(['geo', 'lens']))
+    const read = calls.filter((c) => c.path.endsWith('/catalogue'))
+    expect(read.map((c) => new URLSearchParams(c.search).get('source'))).toEqual(['tenant:beta'])
+    expect(new URLSearchParams(read[0].search).has('type')).toBe(false) // the default type: none named
+    expect(dialog.getByText('2 in the catalogue from tenant:beta; another may be typed')).toBeTruthy()
+    // a name the channel has a rule for: replaced, and said so
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'geo' } })
+    expect(dialog.getByText(/names/).textContent).toBe('Its rule for geo names upstream:old now (manual): this replaces it.')
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'zip' } })
+    expect(dialog.queryByText(/this replaces it/)).toBeNull() // a name without a rule
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: ' lens ' } })
+    expect(dialog.queryByText(/this replaces it/)).toBeNull()
+    expect((dialog.getByLabelText('Mode') as HTMLSelectElement).value).toBe('manual')
+    fireEvent.change(dialog.getByLabelText('Mode'), { target: { value: 'auto' } })
+    fireEvent.click(set)
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/api/v1/tenants/acme/channels/prod/sources/lens',
+      body: { source: 'tenant:beta', mode: 'auto' } }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(calls.filter((c) => c.method === 'GET' && c.path.endsWith('/channels/prod/sources'))).toHaveLength(2) // read again
+    // another opening starts afresh
+    fireEvent.click(screen.getByRole('button', { name: '+ Rule…' }))
+    expect((within(screen.getByRole('dialog')).getByLabelText('Extension') as HTMLInputElement).value).toBe('')
+  })
+
+  it("shows a refused rule in the dialog, which stays", async () => {
+    api((c) => (c.method === 'PUT' ? json({ status: 400, title: 'Invalid', detail: 'lens: no such source' }, 400)
+      : c.path.endsWith('/catalogue/sources') ? json({ sources: listed }) : c.path.endsWith('/catalogue') ? json({ entries: [] })
+        : c.path.endsWith('/follows') ? json({ follows: [] }) : c.path.endsWith('/hold') ? json({ hold: '0s' }) : json({ sources: [] })))
+    tenant(<Sources channel="prod" kind="signed" />)
+    fireEvent.click(await screen.findByRole('button', { name: '+ Rule…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect((dialog.getByLabelText('Source') as HTMLSelectElement).options.length).toBe(5))
+    fireEvent.change(dialog.getByLabelText('Source'), { target: { value: 'upstream:core' } })
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'lens' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Set rule' }))
+    expect(await dialog.findByText('lens: no such source')).toBeTruthy()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+  })
+
+  // the coordinator's review: + Rule… once the rules are read (a rule is never replaced unsaid); the
+  // names kept with their source; the channel's type; a change reads the home's reads again
+  it('offers + Rule… only once the channel\'s rules are read', async () => {
+    let answer: ((r: Response) => void) | undefined
+    api((c) => (c.path.endsWith('/channels/prod/sources') ? new Promise<Response>((r) => { answer = r }) as unknown as Response
+      : c.path.endsWith('/follows') ? json({ follows: [] }) : c.path.endsWith('/hold') ? json({ hold: '0s' }) : json({ sources: listed })))
+    tenant(<Sources channel="prod" kind="signed" />)
+    await waitFor(() => expect(answer).toBeDefined())
+    expect(screen.queryByRole('button', { name: '+ Rule…' })).toBeNull()
+    answer!(json({ sources: [{ name: 'geo', source: 'upstream:old', mode: 'manual', available: {} }] }))
+    expect(await screen.findByRole('button', { name: '+ Rule…' })).toBeTruthy()
+  })
+
+  it("keeps a source's names with it, and reads them of the channel's type", async () => {
+    const pending: ((r: Response) => void)[] = []
+    const calls = api((c) => {
+      if (c.path.endsWith('/catalogue')) {
+        const src = new URLSearchParams(c.search).get('source')
+        if (src === 'upstream:core') return new Promise<Response>((r) => { pending.push(r) }) as unknown as Response
+        return json({ entries: [{ source: 'tenant:beta', name: 'lens', versions: ['1.0'], rules: {} }] })
+      }
+      return c.path.endsWith('/catalogue/sources') ? json({ sources: listed }) : c.path.endsWith('/follows') ? json({ follows: [] })
+        : c.path.endsWith('/hold') ? json({ hold: '0s' }) : json({ sources: [] })
+    })
+    tenant(<Sources channel="prod" kind="signed" packageType="test_package" />)
+    fireEvent.click(await screen.findByRole('button', { name: '+ Rule…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    const source = dialog.getByLabelText('Source') as HTMLSelectElement
+    await waitFor(() => expect(source.options.length).toBe(5))
+    const names = () => [...document.querySelectorAll('#rule-names option')].map((o) => o.getAttribute('value'))
+    fireEvent.change(source, { target: { value: 'tenant:beta' } })
+    await waitFor(() => expect(names()).toEqual(['lens']))
+    const read = calls.find((c) => c.path.endsWith('/catalogue'))!
+    expect(Object.fromEntries(new URLSearchParams(read.search))).toEqual({ source: 'tenant:beta', type: 'test_package' })
+    fireEvent.change(source, { target: { value: 'upstream:core' } })
+    await waitFor(() => expect(pending).toHaveLength(1))
+    expect(names()).toEqual([])
+    expect(dialog.getByText('reading its names…')).toBeTruthy()
+    pending[0](json({ status: 500, title: 'Internal Server Error', detail: 'core is away' }, 500))
+    expect(await dialog.findByText('core is away')).toBeTruthy()
+    fireEvent.change(source, { target: { value: 'tenant:beta' } })
+    await waitFor(() => expect(dialog.queryByText('core is away')).toBeNull())
+  })
+
+  it("reads a source's names of the channel's own type from its page's Sources tab", async () => {
+    const calls = api((c) => {
+      if (c.path === '/api/v1/tenants/acme/channels/drivers') return json({ name: 'drivers', kind: 'signed', package_type: 'test_package', duckdb_versions: [] })
+      if (c.path.endsWith('/catalogue/sources')) return json({ sources: listed })
+      if (c.path.endsWith('/catalogue')) return json({ entries: [{ source: 'tenant:beta', name: 'pg', versions: ['1.0'], rules: {} }] })
+      if (c.path.endsWith('/follows')) return json({ follows: [] })
+      if (c.path.endsWith('/hold')) return json({ hold: '0s' })
+      if (c.path.endsWith('/sources')) return json({ sources: [] })
+      return json({}, 404)
+    })
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter initialEntries={['/t/acme/channels/drivers?tab=sources']}>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <Routes><Route path="/t/acme/channels/:c" element={<Channel />} /></Routes>
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: '+ Rule…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect((dialog.getByLabelText('Source') as HTMLSelectElement).options.length).toBe(5))
+    fireEvent.change(dialog.getByLabelText('Source'), { target: { value: 'tenant:beta' } })
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith('/catalogue'))).toBe(true))
+    expect(Object.fromEntries(new URLSearchParams(calls.find((c) => c.path.endsWith('/catalogue'))!.search))).toEqual({ source: 'tenant:beta', type: 'test_package' })
+  })
+
+  it("reads the home's reads again after a rule is set, changed or cleared, and a version placed", async () => {
+    const calls = api((c) => {
+      if (c.method === 'PUT') return json({ name: c.path.split('/').at(-1), source: (c.body as { source: string }).source, available: {} })
+      if (c.method === 'DELETE') return new Response(null, { status: 204 })
+      if (c.path.endsWith('/catalogue/sources')) return json({ sources: listed })
+      if (c.path.endsWith('/catalogue')) return json({ entries: [] })
+      if (c.path.endsWith('/follows')) return json({ follows: [] })
+      if (c.path.endsWith('/hold')) return json({ hold: '0s' })
+      if (c.path.endsWith('/channels')) return json({ channels: [] })
+      if (c.path.endsWith('/decisions')) return json({ decisions: [] })
+      if (c.path.endsWith('/channel-order')) return json({ order: [] })
+      return json({ sources: [{ name: 'geo', source: 'upstream:old', mode: 'manual', available: { 'upstream:old': 1 } }] })
+    })
+    tenant(<HomeProvider><Sources channel="prod" kind="signed" /></HomeProvider>)
+    const homeReads = () => calls.filter((c) => c.method === 'GET' && c.path.endsWith('/channel-order')).length
+    await waitFor(() => expect(homeReads()).toBe(1))
+    // + Rule…
+    fireEvent.click(await screen.findByRole('button', { name: '+ Rule…' }))
+    let dialog = within(screen.getByRole('dialog'))
+    await waitFor(() => expect((dialog.getByLabelText('Source') as HTMLSelectElement).options.length).toBe(5))
+    fireEvent.change(dialog.getByLabelText('Source'), { target: { value: 'upstream:core' } })
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'httpfs' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Set rule' }))
+    await waitFor(() => expect(homeReads()).toBe(2))
+    // Change…
+    fireEvent.click(within(screen.getByRole('group', { name: 'geo source actions' })).getByRole('button', { name: 'Change…' }))
+    dialog = within(screen.getAllByRole('dialog').find((d) => d.textContent?.includes('The rule for geo'))!)
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(homeReads()).toBe(3))
+    // Place… (a server administrator holds promote)
+    fireEvent.click(within(screen.getByRole('group', { name: 'geo source actions' })).getByRole('button', { name: 'Place…' }))
+    dialog = within(screen.getAllByRole('dialog').find((d) => d.textContent?.includes('Place geo'))!)
+    fireEvent.change(dialog.getByLabelText('Version'), { target: { value: '1.0' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Place' }))
+    await waitFor(() => expect(homeReads()).toBe(4))
+    // Clear…
+    fireEvent.click(within(screen.getByRole('group', { name: 'geo source actions' })).getByRole('button', { name: 'Clear…' }))
+    dialog = within(screen.getAllByRole('dialog').find((d) => d.textContent?.includes('Clear the source of geo'))!)
+    fireEvent.click(dialog.getByRole('button', { name: 'Clear' }))
+    await waitFor(() => expect(homeReads()).toBe(5))
+    expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.path.split('/').slice(-2).join('/')]))
+      .toEqual([['PUT', 'sources/httpfs'], ['PUT', 'sources/geo'], ['POST', 'releases/place'], ['DELETE', 'sources/geo']])
+  })
+
+  it("offers + Rule… to no one else: another channel's administrator, an extension's, a passthrough channel", async () => {
+    for (const [perms, kind] of [[new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'staging' }]), 'signed'],
+      [new Perms(false, [{ principal: 'p', verbs: ['admin'], channel: 'prod', extension: 'geo' }]), 'signed'],
+      [new Perms(true), 'passthrough']] as const) {
+      sources(perms, kind)
+      await screen.findByText('geo')
+      expect(screen.queryByRole('button', { name: '+ Rule…' })).toBeNull()
+      cleanup()
+    }
   })
 })
 

@@ -34,7 +34,7 @@ export function Channel() {
   // a link may open a section (?tab=sources: the queue's link to a channel's follows)
   const [params] = useSearchParams()
   const [picked, setTab] = useState<{ c: string; tab: Tab }>({ c, tab: (params.get('tab') as Tab | null) ?? 'extensions' })
-  const detail = useLoad(() => client.get<{ kind: string; duckdb_versions?: ChannelVersion[] }>(`${api}/channels/${seg(c)}`), [api, c])
+  const detail = useLoad(() => client.get<{ kind: string; package_type?: string; duckdb_versions?: ChannelVersion[] }>(`${api}/channels/${seg(c)}`), [api, c])
   const versions = detail.data?.data.duckdb_versions?.map((v) => v.duckdb_version) ?? []
   // spec 0041: a channel's administrator who does not audit the tenant reads its channel's events here
   // spec 0042: a signed channel's retention
@@ -52,7 +52,7 @@ export function Channel() {
       {admin && detail.data && <ChannelVersions key={c} channel={c} versions={versions} onChanged={detail.reload} />}
       {tabs.length > 1 && <Chips label="channel sections" value={tab} options={tabs} onChange={(t) => setTab({ c, tab: t })} />}
       {tab === 'events' ? <Events key={c} client={client} path={`${api}/events`} title="Events" subject={`channel:${c}`} hidden={servingKinds} /> : tab === 'keys' ? <Keys channel={c} /> :
-        tab === 'retention' ? <Retention key={c} channel={c} versions={detail.data?.data.duckdb_versions ?? []} /> : tab === 'releases' ? <Releases channel={c} /> : tab === 'sources' ? <Sources channel={c} kind={detail.data?.data.kind} /> : !admin ? <Mine channel={c} /> :
+        tab === 'retention' ? <Retention key={c} channel={c} versions={detail.data?.data.duckdb_versions ?? []} /> : tab === 'releases' ? <Releases channel={c} /> : tab === 'sources' ? <Sources channel={c} kind={detail.data?.data.kind} packageType={detail.data?.data.package_type} /> : !admin ? <Mine channel={c} /> :
         detail.error ? <ErrorBox error={detail.error} /> : !detail.data ? <Loading /> : <Extensions channel={c} versions={versions} />}
     </>
   )

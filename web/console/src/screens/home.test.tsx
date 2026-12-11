@@ -6,7 +6,7 @@ import { HomeProvider, homeSources } from '../lib/home'
 import { Client } from '../lib/http'
 import { type ChannelReads, type Decision, type HomeReads, cellOf, decisionBody, queue } from '../lib/queue'
 import type { CatalogueEntry } from './Catalogue'
-import { Catalogue, CatalogueNamePage, ruleChanges, whatHappens } from './Catalogue'
+import { Catalogue, CatalogueNamePage, readOnDemand, ruleChanges, sourceOptions, whatHappens } from './Catalogue'
 import { Decisions } from './Decisions'
 import { Events, kindParam, families } from './Events'
 import { servingKinds } from './Channel'
@@ -218,7 +218,13 @@ function api(r: HomeReads, deleted = 204) {
     if (c.path === '/catalogue/sources') {
       return json({ sources: [{ source: 'tenant:acme', kind: 'tenant', name: 'acme', own: true },
         { source: 'upstream:ci', kind: 'upstream', name: 'ci' }, { source: 'upstream:community', kind: 'upstream', name: 'community' },
-        { source: 'upstream-id:u1', kind: 'upstream', name: 'mirror', removed: true }, { source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true }] })
+        { source: 'upstream-id:u1', kind: 'upstream', name: 'mirror', removed: true }, { source: 'tenant:gone', kind: 'tenant', name: 'gone', removed: true },
+        { source: 'tenant:beta', kind: 'tenant', name: 'beta' }] })
+    }
+    if (c.method === 'PUT' && /^\/channels\/[^/]+\/sources\/[^/]+$/.test(c.path)) return json({ ...(body as object), name: c.path.split('/').at(-1) })
+    // spec 0053 phase 5c-9 (P46): beta's own source, which no channel of acme's rules or follows, read on demand
+    if (c.path === '/catalogue' && new URLSearchParams(c.search).getAll('source').join() === 'tenant:beta') {
+      return json({ entries: [entry('tenant:beta', 'lens'), entry('tenant:beta', 'acl')] })
     }
     if (c.path === '/catalogue') return json({ entries: r.entries })
     if (c.path === '/licenses') return json({ licenses: [] })
@@ -260,6 +266,114 @@ describe('the pages', () => {
     await screen.findByRole('link', { name: 'acl' })
     const read = calls.find((c) => c.method === 'GET' && c.path === '/catalogue')!
     expect(new URLSearchParams(read.search).getAll('source')).toEqual(['tenant:acme', 'upstream:ci', 'upstream:community'])
+  })
+
+  // spec 0053 phase 5c-9 (P46): the home reads the sources the tenant has to do with (its queue covers
+  // those); the source choice offers every source the tenant reads, one the home did not read read on
+  // demand, its rows offering + Rule…
+  it('offers every source the tenant reads, and reads one the home did not read on demand, its rows offering a rule', async () => {
+    const calls = api(reads())
+    home(<Catalogue />)
+    await screen.findByRole('link', { name: 'acl' })
+    const choice = screen.getByLabelText('source') as HTMLSelectElement
+    expect([...choice.options].map((o) => o.value)).toEqual(['', 'tenant:acme', 'tenant:beta', 'tenant:gone', 'upstream-id:u1', 'upstream:ci', 'upstream:community'])
+    expect(choice.options[0].text).toBe('The sources the tenant has to do with')
+    const catalogue = () => calls.filter((c) => c.method === 'GET' && c.path === '/catalogue')
+    expect(catalogue()).toHaveLength(1) // the home's read
+    expect(screen.getByText(/as the tenant reads it/)).toBeTruthy()
+
+    fireEvent.change(choice, { target: { value: 'tenant:beta' } })
+    const lens = (await screen.findByRole('link', { name: 'lens' })).closest('tr')!
+    expect(catalogue()).toHaveLength(2)
+    expect(new URLSearchParams(catalogue()[1].search).getAll('source')).toEqual(['tenant:beta'])
+    expect(within(lens).getByText('tenant:beta')).toBeTruthy()
+    expect(within(lens).getAllByRole('button', { name: /^Add a rule for lens in / }).map((b) => b.getAttribute('aria-label')))
+      .toEqual(['Add a rule for lens in nightly', 'Add a rule for lens in prod'])
+    // beta's acl: prod and nightly serve acl from upstream:ci, each cell saying so
+    const acl = screen.getByRole('link', { name: 'acl' }).closest('tr')!
+    expect(within(acl).getAllByText('upstream:ci')).toHaveLength(2)
+    // the home's queue is the home's sources': nothing of beta's waits
+    expect(screen.getByText(/new versions under manual rules 1, holds ending within a day 1/)).toBeTruthy()
+
+    // a rule set from it, then both reads again
+    fireEvent.click(within(lens).getByRole('button', { name: 'Add a rule for lens in prod' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Set rule' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'PUT')).toMatchObject({ path: '/channels/prod/sources/lens',
+      body: { source: 'tenant:beta', mode: 'manual' } }))
+    await waitFor(() => expect(catalogue()).toHaveLength(4))
+    expect(catalogue().slice(2).map((c) => new URLSearchParams(c.search).getAll('source').join())).toContain('tenant:beta')
+
+    // a source the home read: its entries filtered from the home's, nothing read
+    fireEvent.change(choice, { target: { value: 'upstream:ci' } })
+    await screen.findByRole('link', { name: 'geo' })
+    expect(screen.queryByRole('link', { name: 'lens' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'maps' })).toBeNull()
+    expect(catalogue()).toHaveLength(4)
+  })
+
+  it("reads a source on demand only when the home did not read it, and says a failed read", async () => {
+    const r = { ...reads(), own: ['tenant:acme'] }
+    expect([readOnDemand('', r), readOnDemand('tenant:acme', r), readOnDemand('upstream:ci', r), readOnDemand('upstream:community', r),
+      readOnDemand('tenant:beta', r), readOnDemand('tenant:gone', r), readOnDemand('upstream-id:u1', r), readOnDemand('tenant:beta', undefined)])
+      .toEqual([false, false, false, false, true, true, true, false])
+    expect(sourceOptions({ entries: [entry('upstream:x', 'a')], sources: [{ source: 'tenant:b', kind: 'tenant', name: 'b' }] })).toEqual(['tenant:b', 'upstream:x'])
+    api(reads())
+    vi.stubGlobal('fetch', ((f: typeof fetch) => vi.fn(async (input: string, init?: RequestInit) => (new URL(input).search.includes('tenant%3Abeta')
+      ? json({ status: 500, title: 'Internal Server Error', detail: 'beta is away' }, 500) : f(input, init))))(fetch))
+    home(<Catalogue />)
+    await screen.findByRole('link', { name: 'acl' })
+    fireEvent.change(screen.getByLabelText('source'), { target: { value: 'tenant:beta' } })
+    expect(await screen.findByText('beta is away')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'acl' })).toBeNull()
+  })
+
+  it("shows no other source's read, nor its failure, while the source chosen is read", async () => {
+    api(reads())
+    const pending: ((r: Response) => void)[] = []
+    let betas = 0
+    vi.stubGlobal('fetch', ((f: typeof fetch) => vi.fn(async (input: string, init?: RequestInit) => {
+      const q = new URL(input).search
+      if (q.includes('tenant%3Abeta') && ++betas > 1) return new Promise<Response>((r) => { pending.push(r) })
+      if (q.includes('tenant%3Agone')) return new Promise<Response>((r) => { pending.push(r) })
+      if (q.includes('upstream-id%3Au1')) return json({ status: 500, title: 'Internal Server Error', detail: 'u1 is away' }, 500)
+      return f(input, init)
+    }))(fetch))
+    home(<Catalogue />)
+    await screen.findByRole('link', { name: 'acl' })
+    const choice = screen.getByLabelText('source')
+    fireEvent.change(choice, { target: { value: 'tenant:beta' } })
+    await screen.findByRole('link', { name: 'lens' })
+    fireEvent.change(choice, { target: { value: 'tenant:gone' } })
+    await waitFor(() => expect(pending).toHaveLength(1))
+    expect(screen.queryByRole('link', { name: 'lens' })).toBeNull()
+    expect(screen.queryByText('Nothing matches.')).toBeNull()
+    expect(screen.getByText(/Loading/)).toBeTruthy()
+    pending[0](json({ entries: [entry('tenant:gone', 'older')] }))
+    const older = (await screen.findByRole('link', { name: 'older' })).closest('tr')!
+    expect(within(older).getByText('gone (removed)')).toBeTruthy()
+    expect(within(older).queryByRole('button', { name: /rule/i })).toBeNull() // a removed source takes no rule
+    // a failure, then another source: the failure is its source's, Loading while the next is read
+    fireEvent.change(choice, { target: { value: 'upstream-id:u1' } })
+    expect(await screen.findByText('u1 is away')).toBeTruthy()
+    fireEvent.change(choice, { target: { value: 'tenant:beta' } })
+    await waitFor(() => expect(pending).toHaveLength(2))
+    expect(screen.queryByText('u1 is away')).toBeNull()
+    expect(screen.getByText(/Loading/)).toBeTruthy()
+    pending[1](json({ entries: [entry('tenant:beta', 'lens')] }))
+    expect(await screen.findByRole('link', { name: 'lens' })).toBeTruthy()
+  })
+
+  it('reads the home and the source chosen again on Refresh', async () => {
+    const calls = api(reads())
+    home(<Catalogue />)
+    await screen.findByRole('link', { name: 'acl' })
+    fireEvent.change(screen.getByLabelText('source'), { target: { value: 'tenant:beta' } })
+    await screen.findByRole('link', { name: 'lens' })
+    const catalogue = () => calls.filter((c) => c.method === 'GET' && c.path === '/catalogue').map((c) => new URLSearchParams(c.search).getAll('source').join())
+    expect(catalogue()).toEqual(['tenant:acme,upstream:ci,upstream:community', 'tenant:beta'])
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(catalogue()).toHaveLength(4))
+    expect(catalogue().slice(2).sort()).toEqual(['tenant:acme,upstream:ci,upstream:community', 'tenant:beta'])
   })
 
   // spec 0053 phase 5c-1: a removed source's entry has a page; its source is shown by its name, said

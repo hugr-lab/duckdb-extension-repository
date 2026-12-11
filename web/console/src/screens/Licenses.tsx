@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, useTenant } from '../lib/context'
+import { useKeyedLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { seg } from '../lib/http'
 import type { Client } from '../lib/http'
@@ -66,14 +66,27 @@ export function licenseKey(l: Pick<License, 'name' | 'entry'> & { level?: Licens
 }
 
 /** A licence's route, by its entry (spec 0035): the licence, or one of its actions (public,
- * private), the entry in the query after the path. */
-export function licensePath(api: string, l: Pick<License, 'name' | 'entry'>, action?: 'public' | 'private') {
-  return `${api}/licenses/${seg(l.name)}${action ? `/${action}` : ''}?source=${encodeURIComponent(l.entry)}`
+ * private), the entry in the query after the path, and its type when it is not the default (spec
+ * 0034: the licence's package_type). */
+export function licensePath(api: string, l: Pick<License, 'name' | 'entry' | 'package_type'>, action?: 'public' | 'private') {
+  const q = new URLSearchParams({ source: l.entry })
+  if (l.package_type) q.set('type', l.package_type)
+  return `${api}/licenses/${seg(l.name)}${action ? `/${action}` : ''}?${q}`
 }
 
-/** An import's route: into the entry it names (spec 0035, required). */
-export function importPath(api: string, entry: string) {
-  return `${api}/licenses?source=${encodeURIComponent(entry)}`
+/** An import's route: into the entry it names (spec 0035, required), of a package type ('': the
+ * default). */
+export function importPath(api: string, entry: string, type = '') {
+  const q = new URLSearchParams({ source: entry })
+  if (type) q.set('type', type)
+  return `${api}/licenses?${q}`
+}
+
+/** A tenant's licences' or licence keys' list route (…/licenses, …/license-keys), of a package type
+ * ('': the default; spec 0053 phase 5c-9: the Package type choice, as the server's Licences have,
+ * trimmed when chosen). */
+export function typedPath(path: string, type: string) {
+  return type ? `${path}?${new URLSearchParams({ type })}` : path
 }
 
 /** An entry as the licence routes name it: upstream:<name>, tenant:<name>. */
@@ -190,19 +203,37 @@ export function syncLine(r?: SyncResult | null) {
 export function Licenses() {
   const { client, api } = useTenant()
   const [open, setOpen] = useState('')
-  const list = useLoad(() => client.get<{ licenses: License[] }>(`${api}/licenses`), [api])
-  const keys = useLoad(() => client.get<{ names: NameKeys[] }>(`${api}/license-keys`), [api])
-  if (list.loading && !list.data) return <Loading />
-  if (list.error) return <ErrorBox error={list.error} />
-  const ls = list.data!.data.licenses
-  const nks = keys.data?.data.names
+  // spec 0053 phase 5c-9: the licences of one package type, as the server's Licences (spec 0034)
+  const [type, setType] = useState('')
+  const [shown, setShown] = useState('')
+  // each read kept with its type: another type's rows or failure, still held while the next is read,
+  // are none (Loading meanwhile, the import card unmounted), so a change or an import never meets
+  // another type's rows or ETags
+  const list = useKeyedLoad(shown, () => client.get<{ licenses: License[] }>(typedPath(`${api}/licenses`, shown)).then((r) => r.data.licenses), [api])
+  const keys = useKeyedLoad(shown, () => client.get<{ names: NameKeys[] }>(typedPath(`${api}/license-keys`, shown)).then((r) => r.data.names), [api])
+  const choice = (
+    <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); setOpen(''); setShown(type.trim()) }}>
+      <Field label="Package type" hint="empty: DuckDB extensions, the default"><input className="field font-mono" placeholder="duckdb_extension" value={type}
+        onChange={(e) => setType(e.target.value)} /></Field>
+      <Button type="submit">Show</Button>
+    </form>
+  )
+  const title = (
+    <PageTitle title="Licences">
+      <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or the server's (relayed from an upstream, or brought by a bundle); a licence imported here wins in its entry while it counts. kista issues none.</span>
+    </PageTitle>
+  )
+  if (list.error !== undefined) return <>{title}{choice}<ErrorBox error={list.error} /></>
+  if (!list.data) return <>{title}{choice}<Loading /></>
+  const ls = list.data
+  const nks = keys.data
+  const keysRead = keys.data !== undefined || keys.error !== undefined
   const selected = ls.find((l) => licenseKey(l) === open)
   return (
     <>
-      <PageTitle title="Licences">
-        <span className="pb-1 text-ink-muted">What extensions read from this tenant: imported here, or the server's (relayed from an upstream, or brought by a bundle); a licence imported here wins in its entry while it counts. kista issues none.</span>
-      </PageTitle>
-      <Card title="Licences" actions={<Button onClick={list.reload}>Refresh</Button>}>
+      {title}
+      {choice}
+      <Card title={shown ? <>Licences of <Mono>{shown}</Mono></> : 'Licences'} actions={<Button onClick={list.reload}>Refresh</Button>}>
         {ls.length === 0 ? <Empty>No licences.</Empty> : (
           <Table
             rows={ls}
@@ -229,9 +260,9 @@ export function Licenses() {
         )}
       </Card>
       {selected && <LicenseView key={licenseKey(selected)} l={selected} onChanged={() => { list.reload() }} onRemoved={() => { setOpen(''); list.reload() }} />}
-      <Import client={client} api={api} licenses={ls} keys={nks} keysLoading={keys.loading} keysError={keys.error}
+      <Import client={client} api={api} type={shown} licenses={ls} keys={nks} keysLoading={!keysRead} keysError={keys.error}
         onImported={(key) => { setOpen(key); list.reload(); keys.reload() }} onStale={() => { list.reload(); keys.reload() }} />
-      <Keys names={nks} loading={keys.loading} error={keys.error} reload={keys.reload} />
+      <Keys names={nks} loading={!keysRead} error={keys.error} reload={keys.reload} />
     </>
   )
 }
@@ -328,8 +359,8 @@ export function importEntry(listed: KeySource[], choice: string, typed: string):
  * the file's key are listed, the only one preselected (never one among several); another may be
  * named, and kista refuses it unless its keys verify the licence. The licence stored in that entry is
  * replaced after a confirmation. A refusal reads the list and the keys again. */
-export function Import({ client, api, licenses, keys, keysLoading, keysError, onImported, onStale }: {
-  client: Client; api: string; licenses: License[]; keys?: NameKeys[]; keysLoading: boolean; keysError?: unknown
+export function Import({ client, api, type = '', licenses, keys, keysLoading, keysError, onImported, onStale }: {
+  client: Client; api: string; type?: string; licenses: License[]; keys?: NameKeys[]; keysLoading: boolean; keysError?: unknown
   onImported: (key: string) => void; onStale: () => void
 }) {
   const file = useRef<HTMLInputElement>(null)
@@ -365,7 +396,7 @@ export function Import({ client, api, licenses, keys, keysLoading, keysError, on
   const send = async () => {
     setReplacing(false)
     const ok = await act(async () => {
-      const r = await client.post<License>(importPath(api, entry), { raw: { body: new Blob([token]), type: 'application/jwt' }, ifMatch: stored?.etag })
+      const r = await client.post<License>(importPath(api, entry, type), { raw: { body: new Blob([token]), type: 'application/jwt' }, ifMatch: stored?.etag })
       onImported(licenseKey(r.data))
       return r
     })
@@ -410,7 +441,7 @@ export function Import({ client, api, licenses, keys, keysLoading, keysError, on
     )
   }
   return (
-    <Card title="Import a licence">
+    <Card title={type ? <>Import a licence of <Mono>{type}</Mono></> : 'Import a licence'}>
       <div className="flex flex-col gap-3">
         <Note>For an air-gapped site, or a licence received by other means. It goes into one catalogue entry, a source's builds of its extension: it must be in force and verify against a key that a live build of that entry declares (Licence keys, below).</Note>
         <input ref={file} aria-label="licence file" type="file" onChange={(e) => pick(e.target.files?.[0])} />

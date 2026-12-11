@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
-import { useLoad, useTenant } from '../lib/context'
+import { useKeyedLoad, useLoad, useTenant } from '../lib/context'
 import { useHome } from '../lib/home'
 import { type Client, ownSource, seg, sourceSeg } from '../lib/http'
-import { PlaceDialog, compareVersions, modeWords, placeBody } from './Catalogue'
+import { type CatalogueEntry, PlaceDialog, compareVersions, modeWords, placeBody } from './Catalogue'
 import { type CatalogueSource, catalogueSources, isRemoved, sourceName } from '../lib/sources'
 import { passthroughUpstreams, upstreamCandidates } from './Channels'
 import { HoldForm } from './Holds'
@@ -101,6 +101,23 @@ export async function followChoices(client: Client, api: string, passthrough: bo
   return srcs.filter((s) => !s.removed).map((s) => s.source).sort()
 }
 
+/** The choices a search finds (spec 0053 phase 5c-9: a server of many tenants): those containing it,
+ * whatever the case; every one for an empty search. */
+export function findSources(choices: string[], q: string): string[] {
+  const t = q.trim().toLowerCase()
+  return t ? choices.filter((s) => s.toLowerCase().includes(t)) : choices
+}
+
+/** The names a source has in the catalogue, as the catalogue's readers read them (spec 0053 phase 5c-3:
+ * a channel's administrators too): GET …/catalogue?source=, that source's entries of the channel's
+ * package type (type: '' the default), sorted. */
+export async function sourceNames(client: Client, api: string, source: string, type = ''): Promise<string[]> {
+  const q = new URLSearchParams({ source })
+  if (type) q.set('type', type)
+  const r = await client.get<{ entries: Pick<CatalogueEntry, 'name'>[] }>(`${api}/catalogue?${q}`)
+  return [...new Set(r.data.entries.map((e) => e.name))].sort()
+}
+
 /** A hold as the API answers it (a Go duration) in words: "24h0m0s" is 24h, "0s" none. */
 export function holdWords(h?: string) {
   if (!h || /^0[a-z]*$/.test(h)) return 'none'
@@ -114,7 +131,7 @@ export function holdInput(s: string) {
   return d ? `${Number(d[1]) * 24}h` : t
 }
 
-export function Sources({ channel, kind }: { channel: string; kind?: string }) {
+export function Sources({ channel, kind, packageType = '' }: { channel: string; kind?: string; packageType?: string }) {
   const { client, api, perms, tenant } = useTenant()
   const own = ownSource(tenant)
   // the sources the tenant reads, with the home's reads: which are removed, and their names (undefined
@@ -138,14 +155,20 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
   const [mode, setMode] = useState('')
   const [clearing, setClearing] = useState('')
   const [placing, setPlacing] = useState<SourceRow | null>(null)
+  const [adding, setAdding] = useState(false)
   const path = `${api}/channels/${seg(channel)}/sources`
   const list = useLoad(() => client.get<{ sources: SourceRow[] }>(path), [path])
+  // a rule changed: the channel's rules, and the home's reads (the matrix and the queue read them)
+  const changed = () => {
+    list.reload()
+    home?.reload()
+  }
   const { busy, failure, act } = useAction('The rule', list.reload)
   // the API answers every name of the channel at once (no pages): the prefix filters them here
   const all = list.data?.data.sources ?? []
   const rows = all.filter((r) => r.name.startsWith(prefix))
   const done = (ok: boolean) => {
-    if (ok) list.reload()
+    if (ok) changed()
   }
   const doChange = () => {
     const r = changing
@@ -166,7 +189,13 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
       {signed && <ChannelHold channel={channel} />}
       <div role="search" className="flex flex-wrap items-center gap-2">
         <SearchBox label="Find an extension's source" value={prefix} onChange={setPrefix} />
-        <span className="ml-auto"><Button onClick={list.reload}>Refresh</Button></span>
+        <span className="ml-auto flex gap-2">
+          {/* spec 0053 phase 5c-9 (spec 0041, P34): a rule for a name the channel has none for, a channel
+              administrator's, as the catalogue's + Rule… is (whose matrix is a tenant administrator's page) */}
+          {/* offered once the channel's rules are read: a rule the channel has for the name is never replaced unsaid */}
+          {signed && perms.channelAdmin(channel) && list.data && <Button tone="outline" disabled={busy} onClick={() => setAdding(true)}>+ Rule…</Button>}
+          <Button onClick={list.reload}>Refresh</Button>
+        </span>
       </div>
       {failure != null && <ErrorBox error={failure} />}
       {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Loading /> : rows.length === 0 ? (
@@ -223,6 +252,7 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
         />
       )}
       {(signed || passthrough) && <Follows channel={channel} known={known} follows={follows} onChanged={list.reload} fixed={!signed} />}
+      {signed && <NewRuleDialog open={adding} channel={channel} packageType={packageType} rules={all} onClose={() => setAdding(false)} onSaved={changed} />}
       <Confirm open={changing !== null} title={`The rule for ${changing?.name ?? ''}`} confirm="Save" disabled={busy || !to}
         onConfirm={doChange}
         onClose={() => setChanging(null)}>
@@ -264,6 +294,75 @@ export function Sources({ channel, kind }: { channel: string; kind?: string }) {
           act(() => client.post(`${api}/channels/${seg(channel)}/extensions/${seg(r.name)}/releases/place`, { body: placeBody(r.source, p) })).then(done)
         }} />
     </>
+  )
+}
+
+/** A rule for a name in a channel (spec 0053 phase 5c-9, P34; spec 0041): a source among the live
+ * sources the tenant reads (followChoices), a name among that source's in the catalogue (sourceNames,
+ * read once a source is chosen; another may be typed, the API deciding), and a mode: PUT …/sources/{name}.
+ * A rule the channel has for the name is replaced, the dialog says so. */
+function NewRuleDialog({ open, channel, packageType, rules, onClose, onSaved }: {
+  open: boolean; channel: string; packageType: string; rules: SourceRow[]; onClose: () => void; onSaved: () => void
+}) {
+  const { client, api } = useTenant()
+  const [source, setSource] = useState('')
+  const [name, setName] = useState('')
+  const [mode, setMode] = useState('manual')
+  const [opened, setOpened] = useState(false)
+  const { busy, failure, act, setFailure } = useAction('The rule')
+  if (open !== opened) {
+    // each opening starts afresh
+    setOpened(open)
+    if (open) {
+      setSource('')
+      setName('')
+      setMode('manual') // a new rule is manual, as the catalogue's (spec 0053 phase 4d)
+      setFailure(null)
+    }
+  }
+  const choices = useLoad(() => (open ? followChoices(client, api, false) : Promise.resolve(undefined)), [api, open])
+  // the names read kept with their source (and the channel's type): another source's, or its failure, is
+  // none while the next is read
+  const names = useKeyedLoad(open && source ? `${packageType}\n${source}` : '', () => (open && source ? sourceNames(client, api, source, packageType)
+    : Promise.resolve(undefined)), [api])
+  const n = name.trim()
+  const now = rules.find((r) => r.name === n && r.source)
+  const save = () => {
+    if (!source || !n) return
+    act(() => client.put(`${api}/channels/${seg(channel)}/sources/${seg(n)}`, { body: { source, mode } })).then((ok) => {
+      if (ok) {
+        onClose()
+        onSaved()
+      }
+    })
+  }
+  return (
+    <Confirm open={open} title={`A rule in ${channel}`} confirm="Set rule" disabled={busy || !source || !n} busy={busy} onConfirm={save} onClose={onClose}>
+      <p>The channel serves the name from the source: <b>auto</b> takes each new version once the channel's hold (its delay) has passed;
+        <b> manual</b> takes the versions placed by hand.</p>
+      <Field label="Source" hint={choices.error ? undefined : 'the live sources the tenant reads'}>
+        <select className="field font-mono" value={source} onChange={(e) => { setSource(e.target.value); setName('') }} data-autofocus>
+          <option value="">{choices.data ? 'choose a source' : 'reading the sources…'}</option>
+          {(choices.data ?? []).map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+      </Field>
+      {choices.error != null && <ErrorBox error={choices.error} />}
+      <Field label="Extension" hint={!source ? 'once a source is chosen' : names.data ? `${names.data.length} in the catalogue from ${source}; another may be typed`
+        : names.error !== undefined ? undefined : 'reading its names…'}>
+        <input className="field font-mono" list="rule-names" value={name} disabled={!source} onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />
+      </Field>
+      <datalist id="rule-names">{(names.data ?? []).map((x) => <option key={x} value={x} />)}</datalist>
+      {names.error !== undefined && <ErrorBox error={names.error} />}
+      <Field label="Mode">
+        <select className="field" value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value="auto">auto</option>
+          <option value="manual">manual</option>
+        </select>
+      </Field>
+      {now && <p className="text-[13px] text-warning">Its rule for <Mono>{n}</Mono> names <Mono>{now.source}</Mono> now ({modeWords(now.mode)}): this replaces it.</p>}
+      {failure != null && <ErrorBox error={failure} />}
+    </Confirm>
   )
 }
 
@@ -312,6 +411,10 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
   const [mode, setMode] = useState('')
   const [removing, setRemoving] = useState('')
   const [switching, setSwitching] = useState<FollowRow | null>(null)
+  // spec 0053 phase 5c-9: the choices searched, for a server of many tenants; one found fills the field
+  const [find, setFind] = useState('')
+  const found = findSources(choices, find)
+  const field = useRef<HTMLInputElement>(null)
   const reload = () => {
     list.reload()
     onChanged()
@@ -355,6 +458,22 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
             )] as [string, (f: FollowRow) => React.ReactNode]]),
           ]} />
         )}
+        {offer && choices.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <SearchBox label="Find a source to follow" placeholder="Source contains…" value={find} onChange={setFind} refuse={/[^A-Za-z0-9_.:-]/g} mono />
+            {find.trim() !== '' && (found.length === 0 ? <span className="text-[13px] text-ink-muted">No source suggested contains “{find.trim()}”: a source not
+              listed is followed by typing its name.</span> : (
+              <ul aria-label="sources found" className="m-0 flex max-h-40 list-none flex-wrap gap-1.5 overflow-y-auto p-0">
+                {found.map((s) => (
+                  <li key={s}>
+                    <button type="button" className="chip border border-line font-mono text-ink hover:bg-row" aria-label={`Follow ${s}: fill the form`}
+                      onClick={() => { setSource(s); field.current?.focus() }}>{s}</button>
+                  </li>
+                ))}
+              </ul>
+            ))}
+          </div>
+        )}
         {offer && (
           <form className="flex items-end gap-2" onSubmit={(e) => {
             e.preventDefault()
@@ -368,7 +487,7 @@ function Follows({ channel, known, follows: list, onChanged, fixed }: {
             })
           }}>
             <Field label="Follow a source" hint={fixed ? 'upstream:<name> of a public DuckDB core upstream' : `tenant:<name> (${own}: the tenant's own) or upstream:<name>`}>
-              <input className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
+              <input ref={field} className="field font-mono" list="follow-choices" required value={source} onChange={(e) => setSource(e.target.value)} />
             </Field>
             <datalist id="follow-choices">{choices.map((s) => <option key={s} value={s} />)}</datalist>
             {!fixed && (

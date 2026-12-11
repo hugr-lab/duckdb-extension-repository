@@ -194,6 +194,34 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 76)
 
+### The console: a tenant's area and its final sections (spec 0053, phase 5c-9)
+
+No migration or command changes; one route added, the rest the console's.
+
+- `GET /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=]` reads one entry's
+  [visibility row](../attachments.md#who-sees-a-document): `200` with it, `404` without one, for the
+  tenant's administrators and auditors and server administrators. `PUT` and `DELETE` there are
+  unchanged.
+- **A tenant has twelve sections** (spec 0047's ids: `catalogue`, `decisions`, `channels`; in
+  `organisation` `groups`, `access`, `identity`, `publisher-keys`, `blocks`, `licenses`, `limits`;
+  in `audit` `events`, `stats`). **Publisher keys** is listed while `publishers.tenant_keys` is on or
+  the tenant holds a key, in a server administrator's view of a tenant too; before this release it
+  was always listed to the tenant's administrators. A script that opened it from the navigation with
+  the setting off and no key goes to its address, `…/publisher-keys`, which is unchanged (there a
+  server administrator adds the first key, or `kista admin tenant publisher-key add`).
+- The **Catalogue**'s source choice offers every source the tenant reads, its first entry "The
+  sources the tenant has to do with" (it read "Every source" and offered the sources of the home's
+  entries only); a source the home does not read is read when chosen, its rows offering **+ Rule…**.
+- An entry's page says, for a source not the tenant's own, whether its documents are shown in the
+  tenant; a server administrator there shows them (**Show its documents**, after a confirmation)
+  and hides them (**Hide its documents**), which only `kista admin documents set` and `clear` or the
+  API did before.
+- A channel's **Sources** tab: **Find a source to follow** searches the Follow form's suggestions,
+  and **+ Rule…** gives a name a rule from a live source (a signed channel's administrators: a
+  channel's administrator added none in the console before).
+- The tenant's **Licences** show the licences of a **Package type** (the default when empty), as the
+  server's do.
+
 ### The console: take-backs, the channels taking an upstream, the server's reports (spec 0053, phase 5c-8)
 
 No migration, route or command changes: the console only.

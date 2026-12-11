@@ -84,6 +84,19 @@ describe('Import', () => {
     expect(calls).toEqual([{ method: 'POST', path: '/api/v1/tenants/acme/licenses?source=upstream%3Aorg', ifMatch: null }])
   })
 
+  // spec 0053 phase 5c-9: the Licences' Package type choice: an import of that type names it
+  it('imports into an entry of the package type chosen', async () => {
+    const calls = api()
+    const onImported = vi.fn()
+    render(<Import client={client()} api="/tenants/acme" type="adbc_driver" licenses={[]} keys={keys('tenant:acme')} keysLoading={false}
+      onImported={onImported} onStale={vi.fn()} />)
+    expect(screen.getByRole('heading', { name: 'Import a licence of adbc_driver' })).toBeTruthy()
+    await pickFile()
+    fireEvent.click(importButton())
+    await waitFor(() => expect(onImported).toHaveBeenCalledTimes(1))
+    expect(calls).toEqual([{ method: 'POST', path: '/api/v1/tenants/acme/licenses?source=tenant%3Aacme&type=adbc_driver', ifMatch: null }])
+  })
+
   it('preselects the only entry listed, and replaces its licence with If-Match after a confirmation', async () => {
     const calls = api()
     const stored = { name: 'tresor', entry: 'tenant:acme', etag: '"v7"', source: 'import' } as License

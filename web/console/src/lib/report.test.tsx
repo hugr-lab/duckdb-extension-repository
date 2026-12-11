@@ -399,7 +399,7 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
     const status = await screen.findByRole('status')
     await waitFor(() => expect(status.textContent).toBe('Attached as the server, about upstream:core’s build. It is on upstream:core\'s entry for the whole '
       + "server, seen by every tenant shown upstream:core's documents of geo. acme sees it only through its own visibility row, which it has not, so it is "
-      + 'not listed here (kista admin documents set acme upstream:core geo writes one).'))
+      + 'not listed here (Show its documents on the entry’s page, or kista admin documents set acme upstream:core geo, writes one).'))
     // another attach starts without it
     fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
     expect(screen.queryByRole('status')).toBeNull()
