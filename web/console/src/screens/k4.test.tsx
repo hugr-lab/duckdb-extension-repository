@@ -10,7 +10,7 @@ import { AddBuildButton, addBuildPath, fromFile, wasmPlatform } from './AddBuild
 import { HoldForm } from './Holds'
 import { Keys, firstActive } from './Keys'
 import { PromoteButton, allLive, liveVersions, promoteBody, promoteTargets, readOrder, sourceOf } from './Promote'
-import { Credentials } from './ServerLists'
+import { Credentials } from './Credentials'
 import { tenantSections } from './TenantArea'
 
 // Console gaps (K4): the promotion dialog (spec 0053 phase 4d: a placement by hand), a channel's hold

@@ -5,7 +5,9 @@ import { useAction } from '../lib/action'
 import { useLoad, usePaged } from '../lib/context'
 import { ApiError, type Client, fingerprintSeg, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
+import { type PasteBlock, coveringRow, credentialName, parseBlock, rowName } from '../lib/paste'
 import { platforms } from './Channel'
+import { type CheckResult, CheckOutcome, type Credential, credentialPath, rowBody } from './Credentials'
 import { type SyncResult, syncLine } from './Licenses'
 
 // Upstreams (spec 0009; console phase 2b): where the catalogue's mirrored extensions come from, what
@@ -13,7 +15,9 @@ import { type SyncResult, syncLine } from './Licenses'
 // of any tenant follows it, or takes its builds by its rules. Spec 0053 phase 5b-6 (P28): upstreams
 // are the server's, a server administrator's, in the server area (/api/v1/upstreams…); which
 // channels follow one is not read here until 5c. A remote's revocations are never read or applied
-// (spec 0053 phase 5b-1): a version removed there is no longer synced; what landed stays.
+// (spec 0053 phase 5b-1): a version removed there is no longer synced; what landed stays. Spec 0053
+// phase 5c-7 (spec 0049's PR 3): New upstream takes a source's paste block, and a run's credential
+// outcome is said in words.
 
 /** The server area the upstreams' screens live in: its client (the server's token) and where its
  * pages are ("/server" standalone, "" embedded). */
@@ -186,7 +190,7 @@ function UpstreamList() {
         <span className="pb-1 text-ink-muted">What kista mirrors into the catalogue: DuckDB's signature is checked at intake, and each channel's key signs what it serves.</span>
         <span className="ml-auto"><Button tone="brand" onClick={() => setAdding(!adding)}>{adding ? 'Close' : 'New upstream'}</Button></span>
       </PageTitle>
-      {adding && <NewUpstream />}
+      {adding && <NewUpstream onAdded={list.reload} />}
       {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : list.items.length === 0 ? <Empty>No upstreams: nothing is mirrored.</Empty> : (
         <Table
           rows={list.items}
@@ -243,25 +247,130 @@ export function matrixWords(u: Pick<Upstream, 'mode' | 'fetch'>) {
     : 'A run fetches every listed extension and platform for each.'
 }
 
-function NewUpstream() {
+/** A pasted block's credential (spec 0053 phase 5c-7): its token endpoint and client, and the server's
+ * credentials read when it was pasted (a row that covers the prefix is named; otherwise one is made). */
+interface BlockCredential {
+  token_url: string
+  client_id: string
+  creds: Credential[]
+}
+
+/** What one Add did with a block's credential: the row made, the upstream naming it, the row's check. */
+interface Connected {
+  row: string
+  upstream: string
+  check: CheckResult | { failed: unknown }
+}
+
+function NewUpstream({ onAdded }: { onAdded: () => void }) {
   const { client, base } = useArea()
   const nav = useNavigate()
   const registered = useRegistered()
   const [f, setF] = useState<UpstreamForm>({ name: '', kind: 'duckdb-core', mode: 'mirror', fetch: 'eager', visibility: 'private', prefix: '', keys: '', names: '', credential: '' })
   const [plats, setPlats] = useState<string[]>(['linux_amd64', 'linux_arm64', 'osx_arm64'])
   const { busy, failure, act } = useAction()
+  const [paste, setPaste] = useState('')
+  const [pasteFailure, setPasteFailure] = useState<unknown>(null)
+  const [block, setBlock] = useState<BlockCredential | null>(null)
+  // the new row's name as typed; null: the upstream's, when it is a credential's and free
+  const [typed, setTyped] = useState<string | null>(null)
+  // a row this form made whose upstream was not added: named again, never made twice
+  const [made, setMade] = useState('')
+  const [done, setDone] = useState<Connected | null>(null)
   const set = (k: keyof UpstreamForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
   const repo = f.kind === 'repository'
   const choices = matrixChoices(registered.data ?? [], f.kind)
+  // the block's credential applies to a repository a token is sent to (never to bundle mode)
+  const viaBlock = block && repo && f.mode !== 'bundle' ? block : null
+  const covering = viaBlock && !made ? coveringRow(viaBlock.creds, f.prefix) : undefined
+  const derived = viaBlock ? rowName(f.name, viaBlock.creds) : { name: '' }
+  const rowNamed = made || (typed ?? derived.name)
+  const fill = async () => {
+    setPasteFailure(null)
+    let b: PasteBlock
+    try {
+      b = parseBlock(paste)
+    } catch (e) {
+      setPasteFailure(e)
+      return
+    }
+    let creds: Credential[] = []
+    if (b.token_url) {
+      // the server's credentials, read first: a row covering the prefix, and the names taken
+      try {
+        creds = (await client.get<{ credentials: Credential[] }>('/credentials')).data.credentials
+      } catch (e) {
+        setPasteFailure(e)
+        return
+      }
+    }
+    setF({ ...f, kind: 'repository', prefix: b.prefix, keys: b.keys.join(', ') })
+    setBlock(b.token_url && b.client_id ? { token_url: b.token_url, client_id: b.client_id, creds } : null)
+    setTyped(null)
+    setMade('')
+    setDone(null)
+  }
+  // one Add, three calls (no compound route): the row, the upstream naming it, the row's check
+  const connect = async (g: UpstreamForm, b: BlockCredential) => {
+    let row = made
+    if (!row) {
+      const name = rowNamed.trim()
+      const ok = await act(async () => {
+        try {
+          await client.post('/credentials', { body: rowBody({ name, prefix: g.prefix, token_url: b.token_url, client_id: b.client_id, scope: '',
+            audience: '', allow_public: g.visibility === 'public' }) })
+        } catch (e) {
+          // a file entry's name, a row's, or upstreams naming it already: another name, nothing else made
+          if (e instanceof ApiError && e.status === 409) setTyped('')
+          throw e
+        }
+      })
+      if (!ok) return
+      row = name
+      setMade(name)
+    }
+    if (!(await act(() => client.post(upstreamsPath, { body: upstreamBody({ ...g, credential: row }, plats) })))) return
+    onAdded()
+    let check: Connected['check']
+    try {
+      check = (await client.post<CheckResult>(`${credentialPath(row)}/check`)).data
+    } catch (e) {
+      check = { failed: e }
+    }
+    setDone({ row, upstream: g.name, check })
+  }
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     // a choice another kind offered (a development build for a repository) is not sent
     const g = { ...f, duckdbVersions: (f.duckdbVersions ?? []).filter((v) => choices.includes(v)) }
-    if (await act(() => client.post(upstreamsPath, { body: upstreamBody(g, plats) }))) nav(`${base}/upstreams/${seg(f.name)}`)
+    if (viaBlock && !covering) return connect(g, viaBlock)
+    const body = upstreamBody(viaBlock && covering ? { ...g, credential: covering.name } : g, plats)
+    if (await act(() => client.post(upstreamsPath, { body }))) nav(`${base}/upstreams/${seg(f.name)}`)
+  }
+  if (done) {
+    return (
+      <Card title="New upstream">
+        <div role="status" className="flex flex-col gap-3">
+          <p className="m-0">Credential row <Mono>{done.row}</Mono> made, for <Mono>{f.prefix}</Mono>.</p>
+          <p className="m-0">Upstream <Link className="font-mono" to={`${base}/upstreams/${seg(done.upstream)}`}>{done.upstream}</Link> added, naming it.</p>
+          <div className="flex flex-col gap-1"><span>The row&rsquo;s check:</span><CheckOutcome result={done.check} /></div>
+          <Note>{'outcome' in done.check && done.check.outcome === 'ok' ? '' : 'Until a check says a token came, the upstream’s runs get none: register the '
+            + 'server’s client key’s public key at the token endpoint (the Credentials page shows it), or correct the row there, then check it again. '}
+            Which channels follow the upstream is theirs: a channel&rsquo;s Sources tab.</Note>
+        </div>
+      </Card>
+    )
   }
   return (
     <Card title="New upstream">
       <form onSubmit={submit} className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2">
+          <Field label="Paste block" hint={'optional: the JSON a source prints for its channel, {"prefix", "keys"}, with its token endpoint and client when it is the identity provider too; Fill puts its prefix and keys below'}>
+            <textarea className="field font-mono" rows={2} value={paste} onChange={(e) => setPaste(e.target.value)} />
+          </Field>
+          <div><Button disabled={busy || !paste.trim()} onClick={fill}>Fill</Button></div>
+          {pasteFailure != null && <ErrorBox error={pasteFailure} />}
+        </div>
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">Source</span>
           <Chips label="source" value={f.kind} options={kinds} onChange={(k) => setF({ ...f, kind: k })} />
@@ -281,8 +390,24 @@ function NewUpstream() {
           </Field>
           {repo && <Field label="Repository prefix" hint={f.mode === 'bundle' ? 'https://…, the source’s identity: never contacted' : 'https://…, its .well-known must list a pinned key'}><input className="field font-mono" required type="url" value={f.prefix} onChange={set('prefix')} /></Field>}
           {repo && <Field label="Pinned keys" hint="sha256:… fingerprints, separated by commas"><input className="field font-mono" required value={f.keys} onChange={set('keys')} /></Field>}
-          {repo && f.mode !== 'bundle' && <Field label="Credential" hint="a server credential's name, for a private repository"><input className="field font-mono" value={f.credential} onChange={set('credential')} /></Field>}
+          {repo && f.mode !== 'bundle' && !viaBlock && <Field label="Credential" hint="a server credential's name, for a private repository"><input className="field font-mono" value={f.credential} onChange={set('credential')} /></Field>}
+          {viaBlock && !covering && (
+            <Field label="Credential name" hint={made ? 'made by this form: the upstream names it, and no other row is made'
+              : typed === null && derived.why ? derived.why : 'the new credential row’s, which the upstream names'}>
+              <input className="field font-mono" required readOnly={!!made} pattern="[a-z][a-z0-9\-]{0,31}" value={rowNamed} onChange={(e) => setTyped(e.target.value)} />
+            </Field>
+          )}
         </div>
+        {viaBlock && (covering ? (
+          <Note>The credential row <Mono>{covering.name}</Mono> covers the prefix: the upstream names it, and no row is made.
+            {(covering.token_url !== viaBlock.token_url || covering.client_id !== viaBlock.client_id)
+              && <> Its token endpoint or client id is not the block&rsquo;s: change the row on the Credentials page if the block&rsquo;s are the ones.</>}</Note>
+        ) : (
+          <Note>The block names a token endpoint (<Mono>{viaBlock.token_url}</Mono>) and a client (<Mono>{viaBlock.client_id}</Mono>): Add makes a credential row
+            for the prefix, signed by the server&rsquo;s client key, the upstream naming it, and a check of the row, and shows each.
+            {f.visibility === 'public' ? ' The row allows public releases: the upstream’s are public.' : ''}
+            {made ? <> The row <Mono>{made}</Mono> was made and stays: Add names it.</> : null}</Note>
+        ))}
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">Platforms</span>
           <Checks label="platforms" options={platforms} value={plats} onChange={setPlats} />
@@ -297,7 +422,9 @@ function NewUpstream() {
           <input className="field font-mono" value={f.names} onChange={set('names')} />
         </Field>
         {failure != null && <ErrorBox error={failure} />}
-        <div><Button type="submit" tone="brand" disabled={busy || plats.length === 0}>Add</Button></div>
+        {failure != null && made && <Note>The credential row <Mono>{made}</Mono> was made and stays; the upstream was not added. Correct the form and Add
+          again: the upstream names the row, and no other is made. A row no upstream names does nothing (remove it on the Credentials page).</Note>}
+        <div><Button type="submit" tone="brand" disabled={busy || plats.length === 0 || (!!viaBlock && !covering && !credentialName.test(rowNamed.trim()))}>Add</Button></div>
       </form>
     </Card>
   )
@@ -394,7 +521,36 @@ function UpstreamView({ name }: { name: string }) {
   )
 }
 
-function LastRun({ u, onRefresh }: { u: Upstream; onRefresh: () => void }) {
+// A credential row's outcome as a run's reason or a cell's detail carries it, in brackets (spec 0049's
+// PR 3): "upstream.auth: the client is refused (<outcome>)", "upstream.auth: no token (<outcome>)", and
+// "egress-host: <host>" for its token endpoint's host.
+const authOutcomes: Record<string, string> = {
+  client: 'The token endpoint refuses kista’s client: register the server’s client key’s public key there for the credential’s client, or correct its client id.',
+  clock: 'The token endpoint refuses kista’s client, and this server’s clock is off: set it (the credential’s check says by how much).',
+  denied: 'The token endpoint knows the client and gives it no token: at the source, give the client the channels.',
+  key: 'No token: the server’s client key is missing or changed at its key source (the credential’s check says which).',
+  'no-token': 'No token: the token endpoint gave none (the credential’s check shows its answer).',
+  unreachable: 'No token: the token endpoint could not be reached: check its address, or egress.allow.',
+}
+
+/** What a run's reason or a cell's detail says of a credential row's token request, in words, with
+ * what to do; '' when it carries no outcome. The credential's check (the server's Credentials page)
+ * says more. */
+export function authWords(text?: string): string {
+  if (!text) return ''
+  const m = /upstream\.auth: (?:the client is refused|no token) \(([a-z-]+)\)/.exec(text)
+  if (m) return authOutcomes[m[1]] ?? ''
+  const h = /(?:^|: )egress-host: (\S+)/.exec(text)
+  return h ? `No token: the token endpoint’s host ${h[1]} is not on egress.hosts: the server’s operator lists it.` : ''
+}
+
+/** A cell's detail, and its credential outcome in words. */
+export function Why({ detail }: { detail?: string }) {
+  const words = authWords(detail)
+  return <span className="text-[13px]">{detail ?? ''}{words && <span className="block text-ink-muted">{words}</span>}</span>
+}
+
+export function LastRun({ u, onRefresh }: { u: Upstream; onRefresh: () => void }) {
   const r = u.last_run
   return (
     <Card title="Last run" actions={<Button onClick={onRefresh}>Refresh</Button>}>
@@ -402,6 +558,7 @@ function LastRun({ u, onRefresh }: { u: Upstream; onRefresh: () => void }) {
         <div className="flex flex-col gap-3">
           <p className="m-0">{when(r.started)} – {when(r.ended)}{r.dry_run && <span className="chip ml-2 bg-surface-soft text-ink">dry run</span>}</p>
           {r.error && <ErrorBox error={r.error} />}
+          {authWords(r.error) && <Note>{authWords(r.error)}</Note>}
           {upstreamOlder(u) && <Note>{upstreamOlder(u)}</Note>}
           <div className="flex flex-wrap gap-1.5">
             {counts(r).length === 0 ? <span className="text-ink-muted">nothing to do</span> : counts(r).map(([k, n]) => <span key={k} className="chip bg-surface-soft text-ink">{k} {n}</span>)}
@@ -411,7 +568,7 @@ function LastRun({ u, onRefresh }: { u: Upstream; onRefresh: () => void }) {
               ['Extension', (p) => <Mono>{p.name}</Mono>],
               ['For', (p) => <Mono>{p.duckdb_version} {p.platform}</Mono>],
               ['Outcome', (p) => <Badge>{outcomeWords(p.outcome)}</Badge>],
-              ['Why', (p) => <span className="text-[13px]">{p.detail ?? ''}</span>],
+              ['Why', (p) => <Why detail={p.detail} />],
             ]} />
           )}
         </div>
@@ -660,7 +817,7 @@ function Cells({ path, lazy }: { path: string; lazy: boolean }) {
             ['DuckDB', (c) => <Mono>{c.duckdb_version}</Mono>],
             ['Platform', (c) => <Mono>{c.platform}</Mono>],
             ['Outcome', (c) => <Badge>{outcomeWords(c.outcome)}</Badge>],
-            ['Why', (c) => <span className="text-[13px]">{c.detail ?? ''}</span>],
+            ['Why', (c) => <Why detail={c.detail} />],
             ['Fetched', (c) => <span className="text-[13px] text-ink-muted">{c.fetched_at ? when(c.fetched_at) : ''}</span>],
           ]} />
         )}
