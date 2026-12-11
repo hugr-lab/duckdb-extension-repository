@@ -90,12 +90,13 @@ func TestEgressHostsBootstrap(t *testing.T) {
 	sec := func(hosts string) string {
 		return base + "egress: { hosts_enforce: true, hosts: [" + hosts + "] }\n" + `bootstrap:
   tenant: { name: main }
-  channels: [ { name: prod, kind: signed, versions: [v1.4.1], key: "file:a.pem" } ]
+  channels:
+    - { name: prod, kind: signed, versions: [v1.4.1], key: "file:a.pem", follows: [ { source: "upstream:core" }, { source: "upstream:community" }, { source: "upstream:r" } ] }
   issuer: { name: entra, url: 'https://login.example/x', jwks_uri: 'https://keys.example/jwks' }
   upstreams:
-    - { name: core, kind: duckdb-core, channel: prod, platforms: [linux_amd64], extensions: [{ name: httpfs }] }
-    - { name: community, kind: duckdb-community, channel: prod, platforms: [linux_amd64], extensions: [{ name: h3 }] }
-    - { name: r, kind: repository, prefix: 'https://Repo.Example/acme', keys: [` + fp + `], channel: prod, platforms: [linux_amd64], extensions: [{ name: tresor }] }
+    - { name: core, kind: duckdb-core, platforms: [linux_amd64], extensions: [{ name: httpfs }] }
+    - { name: community, kind: duckdb-community, platforms: [linux_amd64], extensions: [{ name: h3 }] }
+    - { name: r, kind: repository, prefix: 'https://Repo.Example/acme', keys: [` + fp + `], platforms: [linux_amd64], extensions: [{ name: tresor }] }
 `
 	}
 	all := []string{"login.example", "keys.example", "extensions.duckdb.org", "community-extensions.duckdb.org", "repo.example"}

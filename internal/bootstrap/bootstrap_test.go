@@ -26,6 +26,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keysource"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/signer"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store/storetest"
@@ -82,12 +83,14 @@ func newEnv(t *testing.T, e storetest.Engine) *env {
 	k, _ := rsa.GenerateKey(rand.Reader, 2048)
 	az := authz.ServerAdmin{}
 	idp := &fakeIDP{key: k}
+	ks := &keys.Service{Store: st, Authz: az, Signers: purposeFiles{Resolver: signer.Resolver{FileDir: dir, AllowFile: true},
+		purposes: map[string]string{"file:a.pem": keysource.PurposeChannel, "file:client.pem": keysource.PurposeClientAssertion}}}
 	return &env{st: st, dir: dir, idp: idp, d: bootstrap.Deps{Store: st,
-		Tenants: &tenants.Service{Store: st, Authz: az},
-		Auth:    &tenants.AuthAdmin{Store: st, Authz: az, Fetch: idp, PublicURL: "https://kista.example"},
-		Keys: &keys.Service{Store: st, Authz: az, Signers: purposeFiles{Resolver: signer.Resolver{FileDir: dir, AllowFile: true},
-			purposes: map[string]string{"file:a.pem": keysource.PurposeChannel, "file:client.pem": keysource.PurposeClientAssertion}}},
-		Log: slog.New(slog.DiscardHandler)}}
+		Tenants:  &tenants.Service{Store: st, Authz: az},
+		Auth:     &tenants.AuthAdmin{Store: st, Authz: az, Fetch: idp, PublicURL: "https://kista.example"},
+		Keys:     ks,
+		Releases: &release.Service{Store: st, Signers: ks, Authz: az},
+		Log:      slog.New(slog.DiscardHandler)}}
 }
 
 // purposeFiles is a file resolver that opens for a purpose, as the server's key sources do: a key
@@ -262,7 +265,7 @@ func TestBootstrapDigest(t *testing.T) {
 	// spec 0032: a mirror without a fetch mode digests as before it existed (an applied section
 	// stays applied after the upgrade)
 	m := section()
-	m.Upstreams = []config.BootstrapUpstream{{Name: "core", Kind: "duckdb-core", Channel: m.Channels[0].Name, Platforms: []string{"linux_amd64"},
+	m.Upstreams = []config.BootstrapUpstream{{Name: "core", Kind: "duckdb-core", Platforms: []string{"linux_amd64"},
 		Extensions: []config.BootstrapUpstreamEntry{{Name: "httpfs"}}}}
 	if _, js, err := bootstrap.Digest(m); err != nil || strings.Contains(js, "fetch") || strings.Contains(js, "eager") {
 		t.Fatalf("a mirror's section: %s %v", js, err)

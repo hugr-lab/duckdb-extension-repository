@@ -954,8 +954,8 @@ console own what it made, and it never undoes an administrator's change.
   `channels`, an `issuer`, `grants` or the tenant's fields is the server's tenant's.
   `tenant.name` may be left out; given, it must be that tenant, or the configuration is refused.
   The section is the same, and has the same digest, either way.
-- A section without them (`versions` alone) is the server's, on either flavour: applied, recorded
-  without a tenant, and told at the server (the subject `server`).
+- A section without them (`versions` and `upstreams` alone) is the server's, on either flavour:
+  applied, recorded without a tenant, and told at the server (the subject `server`).
 - On a multi-tenant server a section that names a tenant's parts needs `tenant.name`.
 
 ```yaml
@@ -974,6 +974,15 @@ bootstrap:
       kind: signed                       # signed (needs key) or passthrough
       versions: [v1.4.1]                 # added to the channel, never removed
       key: azure:kista-channel/<version> # a signer reference: the channel's first, active key
+      hold: 24h                          # optional, as the API's hold (a Go duration; not the CLI's 2d): the channel's delay, 0 for none
+      follows:                           # optional, as channel follow: tenant:<name> or upstream:<name>
+        - { source: "tenant:main" }      # mode auto (the default) or manual
+        - { source: "upstream:vendor", mode: manual }
+      rules:                             # optional, as channel source: a name's source in the channel
+        - { name: httpfs, source: "upstream:core", mode: auto }   # mode manual (the default) or auto
+    - name: core
+      kind: passthrough
+      upstream: core                     # its one follow: the section's upstream or one the server has
   issuer:                                # optional, as issuer add
     name: entra
     url: https://login.microsoftonline.com/<tid>/v2.0
@@ -984,24 +993,22 @@ bootstrap:
     console: { client_id: <id>, audience: api://kista-main }   # optional, as issuer console; also scopes, audience_parameter
   grants:                                # principals of that issuer, as grant add
     - { principal: "role:entra|kista-admin", verbs: [admin] }  # optional channel, extension, package_type
-  upstreams:                             # optional, as upstream add (spec 0024): the server's
+  upstreams:                             # optional, as upstream add (spec 0024): the server's, named by no channel
     - name: core
       kind: duckdb-core                  # duckdb-core, duckdb-community or repository
-      channel: prod                      # one of the section's channels: sugar for the server's upstream and that channel's follow of it
       platforms: [linux_amd64, linux_arm64]
       extensions: [ { name: httpfs } ]   # also versions, eager (spec 0032)
-      visibility: public                 # default: private (public on a passthrough channel)
+      visibility: public                 # default: private, whatever takes it; a passthrough channel's upstream is public
     - name: vendor
       kind: repository
       prefix: https://repo.example.com/vendor/prod
       keys: ["sha256:<fingerprint>"]     # pinned: one of them signs the source
       credential: vendor                 # optional: a file entry (upstreams.credentials) or a credential row
-      mode: mirror                       # or pull-through
-      fetch: lazy                        # a mirror's: eager (default) or lazy (spec 0032)
-      channel: prod
+      mode: mirror                       # or pull-through, which a channel with a hold never asks
+      fetch: eager                       # a mirror's: eager (default) or lazy (spec 0032), which a channel with a hold never asks either
       platforms: [linux_amd64]
       extensions: [ { name: acl } ]
-      duckdb_versions: [v2.0.0]          # optional: its own matrix, each registered (the section's or the server's; a dev one for a repository upstream only); default the server's
+      duckdb_versions: [v1.4.1]          # optional: its own matrix, each registered (the section's or the server's; a dev one for a repository upstream only); default the server's
 ```
 
 - **Where it runs.** `kista serve` applies it as `system:bootstrap`, after migrations and before its
@@ -1021,6 +1028,8 @@ bootstrap:
   - a suspended or deleted tenant;
   - an upstream of the name the server holds whose spec differs (`its <field> differs: an upstream
     of the name exists on the server`);
+  - a follow of another mode, a rule of another source or mode, another hold, and a passthrough
+    channel that follows another upstream (what a channel takes, below);
   - a tenant or a channel to make whose name a later route at the server's root may take
     (`livez`, `v2`, `auth`, `oauth`, `login`, `assets`), and on a single-tenant server a channel to
     make that is named as a tenant (the section's own, or a deleted one's). A channel that exists
@@ -1031,27 +1040,50 @@ bootstrap:
   The check opens and probes the signers and fetches a new
   issuer's discovery document and JWKS. For an upstream, it makes the checks `upstream add` makes:
   - a source's `.well-known` is read, and one of the pinned keys must be in it;
-  - in a channel that exists, the checks of its follow there (the channel's package type; a
-    passthrough channel's one follow);
   - the limits.
 
-  A section's upstream is sugar for an upstream of the server's and the section's channel's follow
-  of it. One the server holds by the name is reused only when its spec is the section's: its kind,
-  prefix, mode, fetch mode, visibility, credential and own DuckDB versions, and exactly the section's
-  keys, platforms and allowlist (each name with the same versions and `eager`); a key, platform or
-  name more or less is a difference, refused. Every upstream the section would make counts against
-  `limits.ceilings.upstreams` with the server's when the section is planned (`the server would hold
-  N upstreams`), one whose DuckDB versions the section itself registers too. A
-  `credential` naming a file entry is checked when the configuration loads (its prefixes and
-  `allow_public`); another name, a credential row, when the plan reads it. When the section's channel does not follow an upstream that is the
-  same (a channel that exists, or one the section makes in the same run), the follow is planned
-  (`follow <channel> upstream:<name>`, `create`) and made; it is checked when planned, as `channel
-  follow` checks it (the channel's package type; a passthrough channel's one follow, of an eager or
-  bundle-mode public `duckdb-core` upstream), and refused there otherwise.
+  A section's upstreams are the server's, made before the channels: they name no channel, and a
+  channel names those it takes. One the server holds by the name is reused only when its spec is the
+  section's: its kind, prefix, mode, fetch mode, visibility, credential and own DuckDB versions, and
+  exactly the section's keys, platforms and allowlist (each name with the same versions and
+  `eager`); a key, platform or name more or less is a difference, refused. Every upstream the
+  section would make counts against `limits.ceilings.upstreams` with the server's when the section
+  is planned (`the server would hold N upstreams`), one whose DuckDB versions the section itself
+  registers too. A `credential` naming a file entry is checked when the configuration loads (its
+  prefixes and `allow_public`); another name, a credential row, when the plan reads it.
+- **What a channel takes.** Each is an item of the plan, checked as the command of the same purpose
+  checks it and made through it:
+  - a passthrough channel's `upstream` (`passthrough <channel> upstream:<name>`), its one follow: the
+    section's upstream or one the server has, an eager or bundle-mode public `duckdb-core` upstream;
+    made with the channel (as `channel create -kind passthrough -upstream`), or by `channel follow`
+    in a channel that exists without a follow; refused when the channel follows another upstream;
+  - a signed channel's `hold` (`hold <channel>`), as `channel hold`, up to the ceiling in force
+    (`limits.ceilings.max_hold`, refused past it); a new channel's `0` plans nothing;
+  - its `rules` (`rule <channel> <name>`), as `channel source <name> -set <source>`, `manual` unless
+    `mode` says `auto`;
+  - its `follows` (`follow <channel> <source>`), as `channel follow`, `auto` unless `mode` says
+    `manual`.
+
+  A source is `tenant:<name>` (the section's own tenant, or another, live) or `upstream:<name>` (the
+  section's, or one the server has); the section's tenant and upstreams count as made, and a deleted
+  tenant "was removed". A source whose names are of another package type than a channel that exists
+  is refused, as the API refuses it. One that exists the same is `same`. One that is absent is made:
+  a new channel's, or one removed or cleared since; a rule naming a removed source counts as none
+  too, and the section's rule takes it over. A rule a follow wrote (mode `follow`) is taken over when
+  it names the section's source, its mode alone changing; naming another source it differs (`its
+  source differs (it is <source>, a follow's rule, …)`), since taking it over would stop serving the
+  name. One that exists otherwise is refused (`its mode differs`, `its source differs`, `its hold
+  differs`): the bootstrap never changes what an administrator set, except a hold an administrator
+  cleared to none, which the store does not tell from none ever set (`-rearm` then `-adopt` sets the
+  section's hold again). After the grants every hold is set first, so a rule's or a follow's first
+  automatic placement waits for its channel's delay; then the rules, so the placement pass never lets
+  a follow take a name a section's rule gives another source; then the follows.
 - **The client key** is the server's setting `upstreams.client_key`, no tenant's: the section has
   no member for it, and a channel's `key` that is the same reference is refused (listed twice).
 - **Existing tenants.** The bootstrap never creates anything in a tenant it did not make. Only
-  `kista admin bootstrap -adopt` does. Server-wide DuckDB versions and C APIs are not a tenant's.
+  `kista admin bootstrap -adopt` does. Server-wide DuckDB versions and C APIs are not a tenant's;
+  a tenant's section makes its upstreams, the server's, with the rest (in a tenant that exists, with
+  `-adopt`).
   A tenant whose objects are all the same is just recorded.
 - **Failures that pass.** A failure that may pass is tried again for up to four minutes, after which
   `serve` exits without binding:
@@ -1069,8 +1101,10 @@ bootstrap:
   The record is `pending` from before its first write. The next start goes on with the tenant it
   made, and creates only what is still absent.
 - **Once.** The record (table `bootstrap`) keeps the applied section and its digest. The digest is
-  taken with defaults filled in and Azure and Cloud KMS key versions left out, so a redeployment
-  that renders a new key version is no change. When the section changes later:
+  taken with defaults filled in (a follow's mode, a rule's, an upstream's visibility), a hold written
+  as Go writes the duration (`24h0m0s`), and Azure and Cloud KMS key versions left out, so writing a
+  default out, a hold otherwise (`1440m`), or a redeployment that renders a new key version, is no
+  change. When the section changes later:
   - `serve` logs one warning and starts;
   - `kista admin bootstrap` exits `1`, naming the changed fields, until `-accept`.
 
@@ -1084,9 +1118,9 @@ bootstrap:
   - a tenant's name where the section is a tenant's (above);
   - names, kinds, verbs, versions, C APIs and signer references are checked;
   - nothing is listed twice: a version, an audience, a channel or its version, a grant, a signer
-    reference, an upstream, or a name within an upstream (spec 0053 phase 4d: two upstreams of one
-    channel may list one name, and two of them may take `*`: each is its own source, the follow set
-    first taking the name);
+    reference, an upstream, or a name within an upstream (two upstreams one channel follows may list
+    one name, and two of them may take `*`: each is its own source, the follow set first taking the
+    name);
   - an audience may be neither under `serve.public_url` nor a server audience;
   - the issuer passes the checks of `issuer add` (https, `max_lifetime` within 1m to 7d);
   - with `egress.hosts_enforce`, the issuer's URL and explicit `jwks_uri`, and each upstream's
@@ -1100,11 +1134,9 @@ bootstrap:
       port egress reaches, and pinned fingerprints;
     - the allowlist: at least one name for a mirror, canonical names (no alias), and `"*"` only on a pull-through upstream or a
       `repository` mirror whose source answers as a kista;
-    - its channel is one of the section's: sugar for the server's upstream, which fills the
-      catalogue in no channel, and that channel's follow of it (in a passthrough channel, its one
-      follow), so the channel takes its builds; any other channel, of any tenant, may follow it
-      later. A passthrough channel takes `duckdb-core` mirrors only, with public
-      releases, never lazy;
+    - it names no channel (`channel` is an unknown key): the server's upstream fills the catalogue
+      in no channel, and the channels that take it name it; any channel, of any tenant, may follow
+      it later. Its visibility is `private` unless the section says `public`;
     - `fetch` is a mirror's, `eager` (the default) or `lazy`, and `eager` entries are a mirror's;
     - a credential naming one of `upstreams.credentials` covers the prefix and allows public
       releases when the upstream makes them; any other name is taken for a credential row and
@@ -1115,6 +1147,18 @@ bootstrap:
       versions per name, 10 keys, and 20,000 cells per upstream counted from the
       DuckDB versions the section names (spec 0053 phase 4b: a matrix is the server's DuckDB
       versions; the apply counts every one registered);
+  - what a channel takes, as the commands that set it check their arguments:
+    - `upstream` is a passthrough channel's only. Naming one of the section's upstreams, that one is
+      a `duckdb-core` mirror, not lazy, and public: a private one (the default) is refused, `a
+      passthrough channel's upstream is public: add "visibility: public" to upstream <name>`. Another
+      name is the server's, checked when the plan reads it;
+    - `hold`, `follows` and `rules` are a signed channel's only; a hold is a duration as every other
+      here is and as the API takes it (`24h`, `90m`, `0` for none; the CLI's `2d` is not one), whole
+      seconds up to `limits.ceilings.max_hold` (90 days by default);
+    - a source is `tenant:<name>` or `upstream:<name>`; `upstream-id:<id>`, a removed upstream,
+      brings nothing and is refused; a mode is `auto` or `manual`; a rule's name is a canonical
+      extension name;
+    - a source is followed once in a channel, and a name has one rule there;
   - a console client at a server issuer's URL is refused, since a tenant's console does not sign in
     there (spec 0015). Such a tenant has no console client: its administrators use the API, or a
     server administrator uses the console.
@@ -1128,8 +1172,10 @@ of its own that lets kista's pods reach the sources on 443, and DNS (the chart's
 covers ingress only). A source that cannot be reached is tried again for four minutes; then `serve`
 exits.
 An upstream added to the section after the bootstrap was applied gets only the warning above: make
-it with `kista admin upstream add` or the API. `-rearm` then `-adopt` would make it too, but it also
-restores grants revoked since, so run `-dry-run -adopt` first.
+it with `kista admin upstream add` or the API, and a follow, a rule or a hold with `kista admin
+channel follow`, `channel source` or `channel hold`. `-rearm` then `-adopt` would make them too, but
+it also restores grants revoked since, and follows, rules and holds removed since, so run `-dry-run
+-adopt` first.
 
 It holds no secret: keys are signer references and issuers are public URLs. It does not record who
 changed the configuration; the platform's control-plane log does (the Activity Log, the Kubernetes

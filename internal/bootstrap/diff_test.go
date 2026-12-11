@@ -10,11 +10,11 @@ import (
 
 // Each field of an upstream that exists is compared with the section's (spec 0024); spec 0053 phase
 // 5b-6 (P27, the coordinator's review): it is reused only when its spec is the section's, so more keys,
-// platforms or allowlist entries than the section lists differ too. The channels following it are the
-// administrators' (spec 0053 phase 4d: the section's channel is its follow, made with it).
+// platforms or allowlist entries than the section lists differ too. The channels following it are their
+// administrators' (spec 0053 phase 4d; phase 5c-5: the section's channels name what they take).
 func TestUpstreamDiff(t *testing.T) {
 	want := config.BootstrapUpstream{Name: "v", Kind: store.UpstreamRepo, Prefix: "https://up.example/x", Keys: []string{"k1"},
-		Channel: "prod", Mode: store.ModeMirror, Visibility: store.Private, Credential: "c", Platforms: []string{"linux_amd64"},
+		Mode: store.ModeMirror, Visibility: store.Private, Credential: "c", Platforms: []string{"linux_amd64"},
 		Extensions: []config.BootstrapUpstreamEntry{{Name: "acl", Versions: []string{"1.0.0"}}}}
 	cur := func() store.Upstream {
 		return store.Upstream{Kind: store.UpstreamRepo, Prefix: "https://up.example/x", Mode: store.ModeMirror, FetchMode: store.FetchEager,

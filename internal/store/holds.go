@@ -16,8 +16,14 @@ var MaxHold = 90 * 24 * time.Hour
 
 // ValidHold says whether d is a hold: whole seconds, 0 (none) up to MaxHold.
 func ValidHold(d time.Duration) error {
-	if d < 0 || d > MaxHold || d%time.Second != 0 {
-		return fmt.Errorf("%w: a hold is a duration of whole seconds from 0 (none) to %s", ErrInvalid, MaxHold)
+	return ValidHoldUnder(d, MaxHold)
+}
+
+// ValidHoldUnder is ValidHold under a ceiling of its own: a configuration's limits.ceilings.max_hold,
+// checked when it loads, before SetCeilings puts it in force.
+func ValidHoldUnder(d, maxHold time.Duration) error {
+	if d < 0 || d > maxHold || d%time.Second != 0 {
+		return fmt.Errorf("%w: a hold is a duration of whole seconds from 0 (none) to %s", ErrInvalid, maxHold)
 	}
 	return nil
 }
