@@ -4772,6 +4772,35 @@ to four times the first estimates *(coordinator, review)*.
        source taken for another, the row header, the dialog's one line, the removal's words), all killed
        but the step back's `page > 0` taken as `>= 0`, equivalent: `usePaged`'s `prev` does nothing on
        the first page.
+     - **Post-PR review** *(coordinator, post-PR review: no blocker)*: **Take back…** can no longer trap
+       the user: while its call runs, **Cancel** (and Escape) abort it through an `AbortController`
+       (`Confirm`'s new `onAbort`; `RequestOptions.signal`, which `lib/http.ts` already passed to
+       `fetch`, so no `AbortSignal.timeout` was needed) *(drafting: the abort, not a timeout)*; the
+       dialog stays open, keeps what was typed and says the request was cancelled and that a take-back
+       the server received before the abort stands, the list read again showing it. `Confirm` without
+       `busy` closes as before (a `cancel` not prevented; a `close` calling `onClose`); busy without
+       `onAbort`, **Cancel** is disabled and Escape ignored; a close the browser forces while busy opens
+       it again, and a close the page makes (its `open` false) closes it, busy or not. The channels'
+       count also stops when its dialog closes, is confirmed or the page unmounts (`asked` counted on
+       each). A page a lift emptied shows `<Loading />` while the page before is read, never the empty
+       text (`emptied` without its `!loading`, which guarded nothing). `liftArrives` says a paused
+       upstream fetches the version once resumed; `seenBy` the source's own tenant "while it lives".
+       `api.md` and `upstreams.md` name the lift answer's `package_type`, omitted for the default.
+       Tests: `confirm.test.tsx` (new: not busy, closing as any dialog by Escape, a forced close and
+       **Cancel**; busy without an abort; busy with one, **Cancel** and Escape aborting; closed by the
+       page while busy), `takebacks.test.tsx` (**Cancel** and Escape aborting the request's signal, the
+       dialog keeping the fields and saying so, the list read again, **Cancel** closing once not busy;
+       the page before held while `Loading…` shows; the paused words), `channels.test.tsx` (a count
+       stopped by its dialog's **Cancel** and by an unmount, its next page unread; a failed count's line
+       in `text-danger`), `report.test.tsx` (the Reports card's list read 200 a page, `every`'s default;
+       `seenBy`'s "while it lives"). **Mutation-checked**: the post-PR review's runner (32 mutants: B2
+       and B7 killed once its files include `confirm.test.tsx`, U2 by the failure's class, E2 by the
+       default page; B1, B5, B6 and L1 rewritten for the new code, P2 gone with the guard removed) and
+       21 of this round (`Confirm`'s guards and its abort, the signal, the abort's words, list and
+       closing, the count's stops on close and unmount, the loading while stepping back, the paused and
+       "while it lives" words, the default page, the failure's class), all killed; equivalent: the
+       count's stop when a change is confirmed (the button waits for the count, so nothing is read
+       after it).
 9. **5c-9, the console: a tenant's area and its final sections** (about 2,400 written, 800 removed;
    after 5c-2 and 5c-3).
    - **Catalogue** (`Catalogue.tsx`' `Catalogue`, `:539`; P46, *(coordinator)*): the home keeps reading the
