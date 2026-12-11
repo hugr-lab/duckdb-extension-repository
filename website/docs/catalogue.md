@@ -184,10 +184,12 @@ one `upstream-id:<id>`, a tenant's source `tenant:<name>`, a deleted tenant's to
 `visibility`: what a follow and a passthrough channel depend on), never its prefix, credential,
 keys, platforms, entries or cells. A source it does not list (another tenant with no build yet) is
 still followed or ruled by typing its name. The console reads it for **Follow a source** (to a
-signed channel's administrators, the live tenants and every live upstream; to a tenant
-administrator, for a passthrough channel, the upstreams that fit), for a new passthrough channel's
-upstream, and on an entry's page; it shows a removed source as "`<name>` (removed)" (an entry of it
-has a page, as any entry has) and offers no **Place…** of its versions.
+signed channel's administrators, the live tenants and every live upstream, searched by **Find a
+source to follow**; to a tenant administrator, for a passthrough channel, the upstreams that fit)
+and a channel's **+ Rule…** (its live sources), for a new passthrough channel's upstream, for the
+**Catalogue**'s source choice (every source listed), and on an entry's page; it shows a removed
+source as "`<name>` (removed)" (an entry of it has a page, as any entry has) and offers no
+**Place…** of its versions.
 
 ### Choose versions by hand
 
@@ -418,14 +420,19 @@ The lengths and the icon's bounds below are the defaults of the
 ## In the console
 
 - **Catalogue** (tenant administrators: their home, spec 0041; a channel's administrator's home is
-  **Channels**) is a matrix: every name of the
+  **Channels**) is the catalogue, as the tenant reads it, in a matrix: every name of the
   sources the tenant has to do with, its own source and those its channels rule or
   follow (spec 0053 phase 5b-5; the [queue](#know-what-waits)'s "In no channel" covers those only),
   with its icon, summary and versions (each taken back one marked), against the tenant's signed channels, each cell the channel's rule, what waits under it, a failed placement, another
-  source's rule, and **+ Rule…**; filtered by a name prefix and a source. **Needs
+  source's rule, and **+ Rule…**; filtered by a name prefix and a source. The source choice offers
+  every source of the [sources list](#the-sources-a-tenant-reads); one the home does not read is read
+  when chosen (`GET …/catalogue?source=`), its rows offering **+ Rule…** too, and once a channel's
+  rule names it the home reads it, its names in the queue from then on. **Needs
   a decision** under it is the [queue](#know-what-waits), with its count. An entry's page is per
   name, every source side by side: each channel's rule for it edited in place, then per source its
-  licence, its links and licence text, **Edit…** (the summary, the links, the licence text, a PNG
+  licence, its links and licence text, whether its [documents](attachments.md#who-sees-a-document)
+  are shown in the tenant (a source not the tenant's own: a server administrator's **Show its
+  documents** and **Hide its documents**), **Edit…** (the summary, the links, the licence text, a PNG
   file, or removing the icon; it starts from the metadata and the bounds the API answers when it
   opens) on the tenant's own source (never another tenant's or an upstream's), and each version's builds: platform, DuckDB version or C API,
   state (taken back, and when), visibility and the channels it is placed in; a taken-back version
@@ -441,10 +448,13 @@ The lengths and the icon's bounds below are the defaults of the
   version the channel holds and what waits (`waiting`, and `waits_until` while the channel's delay
   lasts), and the placement pass's last outcome;
   **Change…** switches the source or the mode, **Place…** places a version by hand, **Clear…**
-  removes the rule. Beside it are the channel's **hold** and its **Follows**, each with its mode,
+  removes the rule; in a signed channel **+ Rule…** gives a name a rule (a live source, one of its
+  names in the catalogue, a mode), so a channel's administrator, whose home is not the matrix, adds
+  one there. Beside it are the channel's **hold** and its **Follows**, each with its mode,
   followed and unfollowed there (an upstream too: a channel follows an upstream from here); **Follow
   a source** suggests the live tenants and the live upstreams of the
-  [sources list](#the-sources-a-tenant-reads) to the channel's administrators (another tenant not
+  [sources list](#the-sources-a-tenant-reads) to the channel's administrators, searched by **Find a
+  source to follow** (another tenant not
   listed yet is followed by typing `tenant:<name>`); a passthrough channel without a follow offers
   the form, with the upstreams that fit, to the tenant's administrators only, whose choice its
   upstream is.

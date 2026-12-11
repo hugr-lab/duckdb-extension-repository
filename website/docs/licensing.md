@@ -324,7 +324,9 @@ the API has `GET` and `POST /api/v1/upstreams/{name}/licenses[/sync]`, a server 
 0044), a relay to an upstream whose host is off `egress.hosts` asks for no token: its result's error
 is `egress: refused: <host> is not on this server's egress host list`.
 
-**In the console**, tenant administrators have **Licences**: the licences the tenant serves with plan,
+**In the console**, tenant administrators have **Licences**, of the **Package type** chosen (the
+default, `duckdb_extension`, when empty; the list, the licence keys, the changes and an import all of
+that type): the licences the tenant serves with plan,
 holder, how each arrived (a server row marked `server`, with its upstream, beside the tenant's own of the entry), visibility, expiry, status (one expiring within 30 days, or in its grace,
 is flagged) and its **Entry**; a licence's claims, limits and the fingerprint of the key that signed
 it; making one of its own public or private, and removing one (a server row's page says a server

@@ -176,10 +176,13 @@ A tenant sees a document when:
 1. the tenant **is the document's source** (a developer sees the server's report about its own build);
 2. a server administrator **made the entry's documents visible to the tenant**: a row per (tenant,
    package type, source, name), written with `PUT /api/v1/tenants/{t}/documents/{source}/extensions/{ext}`
-   (`kista admin documents set <tenant> <source> <extension>`) and removed with `DELETE` on the
-   same path (`documents clear`). By a row the tenant sees the server's documents and the source's
-   own `readers` heads, never a document the source keeps to its administrators (nor an older
-   version behind one); or
+   (`kista admin documents set <tenant> <source> <extension>`, or **Show its documents** on the
+   entry's page in the console) and removed with `DELETE` on the same path (`documents clear`,
+   **Hide its documents**). `GET` on that path reads the row: `200` with it, `404` without one, for
+   the tenant's administrators and auditors and server administrators, as the list of a tenant's
+   rows (`GET /api/v1/tenants/{t}/documents`). By a row the tenant sees the server's documents and
+   the source's own `readers` heads, never a document the source keeps to its administrators (nor
+   an older version behind one); or
 3. the document was **written by an upstream source** (a remote's index filtered what it brings;
    kista brings none yet).
 
@@ -368,7 +371,12 @@ on that source's entry for the whole server: seen by the source's own tenant (a 
 and by every tenant shown that source's documents of the name ([Who sees a
 document](#who-sees-a-document)); the tenant whose view it was attached in sees it only through its
 own visibility row. The block, which lists what the tenant sees, says so when the read after the
-attach does not hold it, naming `kista admin documents set`. See [Console](console.md).
+attach does not hold it, naming **Show its documents** and `kista admin documents set`.
+
+An entry's page says, for each source that is not the tenant's own, whether its documents are shown
+in the tenant (its row, read by the tenant's administrators and auditors and by a server
+administrator); a server administrator in the server's view of the tenant shows them with **Show
+its documents** and hides them with **Hide its documents**. See [Console](console.md).
 
 ## Configuration
 
