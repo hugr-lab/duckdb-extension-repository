@@ -509,6 +509,20 @@ func (h *Handler) tenantDocuments(w http.ResponseWriter, r *http.Request, c call
 	reply(w, r, http.StatusOK, list("documents", items, next), "", noStore)
 }
 
+// getTenantDocuments reads a tenant's row of an entry: GET
+// /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=] (spec 0053 phase 5c-9, P43: server
+// administrators and the tenant's administrators and auditors, as the list); 200 with the row, 404
+// without one.
+func (h *Handler) getTenantDocuments(w http.ResponseWriter, r *http.Request, c caller, p params) {
+	a, _ := c.actor()
+	v, err := h.o.Attachments.TenantDocumentsOf(r.Context(), a, p["t"], p["source"], extOf(r, p))
+	if err != nil {
+		h.serviceErr(w, err, false)
+		return
+	}
+	reply(w, r, http.StatusOK, tenantDocumentsOf(v, c), "", noStore)
+}
+
 // setTenantDocuments makes an entry's documents visible to a tenant: PUT
 // /api/v1/tenants/{t}/documents/{source}/extensions/{ext}[?type=], a server administrator's; 201
 // when the row is new, 200 when it was there.

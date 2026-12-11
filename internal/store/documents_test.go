@@ -166,11 +166,28 @@ func TestTenantDocuments(t *testing.T) {
 				return tx.ClearTenantDocuments(ctx, tn.ID, pkgtype.DuckDBExtension, src, "geo")
 			})
 		}
+		// one entry's row (spec 0053 phase 5c-9): by its tenant, type, source and name, none of another
+		if d, err := s.TenantDocumentsOf(ctx, tn.ID, pkgtype.DuckDBExtension, src, "geo"); err != nil || d.SetBy != "os:1:a" || d.Name != "geo" ||
+			d.Source != src || d.SetAt.IsZero() {
+			t.Fatalf("one row: %+v %v", d, err)
+		}
+		if d, err := s.TenantDocumentsOf(ctx, tn.ID, "adbc_driver", src, "aa"); err != nil || d.PackageType != "adbc_driver" {
+			t.Fatalf("one row of another type: %+v %v", d, err)
+		}
+		for _, k := range [][4]string{{tn.ID, "adbc_driver", src, "geo"}, {tn.ID, pkgtype.DuckDBExtension, store.TenantSource(tn.ID), "geo"},
+			{tn.ID, pkgtype.DuckDBExtension, src, "ge"}, {store.NewID(), pkgtype.DuckDBExtension, src, "geo"}} {
+			if _, err := s.TenantDocumentsOf(ctx, k[0], k[1], k[2], k[3]); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("no row %v: %v", k, err)
+			}
+		}
 		if err := clear(); err != nil {
 			t.Fatal(err)
 		}
 		if err := clear(); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("cleared twice: %v", err)
+		}
+		if _, err := s.TenantDocumentsOf(ctx, tn.ID, pkgtype.DuckDBExtension, src, "geo"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("a cleared row read: %v", err)
 		}
 	})
 }

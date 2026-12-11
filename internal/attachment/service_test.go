@@ -418,6 +418,25 @@ func TestDocumentVisibility(t *testing.T) {
 	if _, err := e.svc.TenantDocuments(ctx, admin, "beta", store.TenantDocumentsAfter{}, 0); !errors.Is(err, authz.ErrDenied) {
 		t.Fatalf("another tenant reads beta's rows: %v", err)
 	}
+	// one entry's row (spec 0053 phase 5c-9, P43): read as the list is, by a server administrator and the
+	// tenant's administrators and auditors, the source by its label; no row, ErrNotFound
+	for name, a := range map[string]authz.Actor{"a server administrator": server, "beta's administrator": betaAdmin} {
+		if v, err := e.svc.TenantDocumentsOf(ctx, a, "beta", "tenant:acme", tresor); err != nil || v.Label != "tenant:acme" || v.Name != "tresor" ||
+			v.SetBy != server.String() {
+			t.Errorf("%s reads beta's row: %+v %v", name, v, err)
+		}
+	}
+	for name, a := range map[string]authz.Actor{"another tenant's administrator": admin, "another tenant's auditor": auditor, "nobody": nobody} {
+		if _, err := e.svc.TenantDocumentsOf(ctx, a, "beta", "tenant:acme", tresor); !errors.Is(err, authz.ErrDenied) {
+			t.Errorf("%s reads beta's row: %v", name, err)
+		}
+	}
+	if _, err := e.svc.TenantDocumentsOf(ctx, admin, "acme", "tenant:acme", tresor); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("acme's row of its own source, none: %v", err)
+	}
+	if _, err := e.svc.TenantDocumentsOf(ctx, server, "beta", "upstream:nope", tresor); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("no such source: %v", err)
+	}
 	// labels: acme's upstream seen by beta through a row is named as acme names it (spec 0053 phase
 	// 5b-5: upstream names are unique server-wide)
 	ur, err := e.svc.Attach(ctx, server, attachment.Scope{Source: e.upName}, tresor, attachment.AttachInput{BodyHash: e.up,
@@ -448,6 +467,12 @@ func TestDocumentVisibility(t *testing.T) {
 	namedRows(betaAdmin, "beta", "upstream:repo")
 	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upName, tresor); err != nil || v.Label != "upstream:repo" {
 		t.Errorf("the PUT's answer names the upstream as the server does: %+v %v", v, err)
+	}
+	// acme's auditor reads its row, named by the upstream's id too (spec 0053 phase 5c-9)
+	for _, src := range []string{e.upName, e.upID} {
+		if v, err := e.svc.TenantDocumentsOf(ctx, auditor, "acme", src, tresor); err != nil || v.Label != "upstream:repo" {
+			t.Errorf("acme's auditor reads its row by %s: %+v %v", src, v, err)
+		}
 	}
 	// named by its id, a live upstream is answered by its name (spec 0053 phase 5b-5)
 	if v, _, err := e.svc.SetTenantDocuments(ctx, server, "acme", e.upID, tresor); err != nil || v.Label != "upstream:repo" {

@@ -236,7 +236,7 @@ function ReportsBlock({ ext, body, source }: { ext: string; body?: string; sourc
       {attached && another && (
         <p role="status" className="m-0 text-[13px] text-ink-muted [&:not(:empty)]:mb-3">{unseen ? <>Attached as the server, about {another}&rsquo;s
           build. {seenBy(another, ext)}. {tenant} sees it only through its own visibility row, which it has not, so it is not listed here
-          (<Mono>kista admin documents set {tenant} {another} {ext}</Mono> writes one).</> : null}</p>
+          (<b>Show its documents</b> on the entry&rsquo;s page, or <Mono>kista admin documents set {tenant} {another} {ext}</Mono>, writes one).</> : null}</p>
       )}
       {attaching && body && route && (
         <AttachForm

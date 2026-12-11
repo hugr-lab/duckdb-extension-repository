@@ -641,7 +641,9 @@ func init() {
 		// spec 0053 phase 5b-2: which entries' documents a tenant sees beyond its own source's, a server
 		// administrator's to write (the tenant's auditors read them)
 		{"tenants/{t}/documents", map[string]rule{http.MethodGet: audited(attachmentRoute((*Handler).tenantDocuments))}},
+		// spec 0053 phase 5c-9 (P43): one entry's row, read by whoever reads the list
 		{"tenants/{t}/documents/{source}/extensions/{ext}", map[string]rule{
+			http.MethodGet:    audited(attachmentRoute((*Handler).getTenantDocuments)),
 			http.MethodPut:    m(serverAdmin, attachmentRoute((*Handler).setTenantDocuments)),
 			http.MethodDelete: m(serverAdmin, attachmentRoute((*Handler).clearTenantDocuments))}},
 		{"tenants/{t}/audiences", map[string]rule{http.MethodGet: audited((*Handler).listAudiences),

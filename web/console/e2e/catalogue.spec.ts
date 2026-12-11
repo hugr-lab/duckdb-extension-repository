@@ -150,3 +150,44 @@ test("an entry's icon and summary: set by a publisher key, shown; another of the
   await expect(page.getByText('Maps for the tenant', { exact: true })).toBeVisible()
   await expect(mapsIcon).toHaveAttribute('src', /^blob:/)
 })
+
+// Spec 0053 phase 5c-9 (P46): the home reads the sources the tenant has to do with; the source choice
+// offers every source the tenant reads, one the home did not read read on demand: e2e/run.sh's tenant
+// orbit holds lens 1.0, which no channel of acme's takes. A channel's Sources tab: the Follow form's
+// choices searched, and + Rule… with a source's names. Nothing is saved: no other test sees it.
+test('a source the home did not read, chosen and read on demand; a rule offered from it and from a channel', async ({ page }) => {
+  await signIn(page, '/ui/t/acme/', 'tom')
+  await nav(page, 'Catalogue').click()
+  await expect(page.getByText(/as the tenant reads it/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'geo_tools', exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('link', { name: 'lens', exact: true })).toHaveCount(0) // not a source the home reads
+  const read = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/tenants/acme/catalogue' && new URL(r.url()).searchParams.getAll('source').join() === 'tenant:orbit')
+  await page.getByLabel('source').selectOption('tenant:orbit')
+  await read
+  const row = page.getByRole('row').filter({ has: page.getByRole('link', { name: 'lens', exact: true }) })
+  await expect(row.getByText('tenant:orbit')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'geo_tools', exact: true })).toHaveCount(0)
+  await row.getByRole('button', { name: 'Add a rule for lens in prod' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('The channel serves lens from tenant:orbit', { exact: false })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  // back to the sources the home reads
+  await page.getByLabel('source').selectOption('')
+  await expect(page.getByRole('link', { name: 'lens', exact: true })).toHaveCount(0)
+
+  // a channel's Sources tab: the follow choices searched; + Rule… names lens among orbit's names
+  await nav(page, 'Channels').click()
+  await page.getByRole('link', { name: 'prod', exact: true }).click()
+  await page.getByRole('button', { name: 'Sources' }).click()
+  const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
+  await follows.getByRole('searchbox', { name: 'Find a source to follow' }).fill('ORB')
+  await follows.getByRole('list', { name: 'sources found' }).getByRole('button', { name: 'Follow tenant:orbit: fill the form' }).click()
+  await expect(follows.getByLabel('Follow a source')).toHaveValue('tenant:orbit')
+  await expect(follows.getByLabel('Follow a source')).toBeFocused()
+  await follows.getByLabel('Follow a source').fill('')
+  await page.getByRole('button', { name: '+ Rule…' }).click()
+  await dialog.getByLabel('Source').selectOption('tenant:orbit')
+  await expect(dialog.getByText('1 in the catalogue from tenant:orbit; another may be typed')).toBeVisible()
+  await expect(dialog.locator('datalist#rule-names option[value="lens"]')).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+})

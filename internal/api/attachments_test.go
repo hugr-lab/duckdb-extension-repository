@@ -248,12 +248,40 @@ func TestDocumentRoutes(t *testing.T) {
 
 	// visibility: a server administrator's, per tenant and entry; told in the tenant
 	V := T + "/documents/tenant:other/extensions/geo"
+	// one entry's row (spec 0053 phase 5c-9, P43): read by whoever reads the list, 404 without one
+	call(201, "POST", T+"/grants", tom, `{"principal":"subject:corp|aud","verbs":["audit"]}`)
+	aud := m.keys.sign(t, idpURL, map[string]any{"sub": "aud", "aud": publicURL + "/acme"})
+	readers := map[string]string{"tenant admin": tom, "auditor": aud, "server admin": sa}
+	none := call(404, "GET", V, tom, "").body
+	for who, tok := range readers {
+		if r := call(404, "GET", V, tok, ""); string(r.body) != string(none) {
+			t.Fatalf("%s reads no row as: %s", who, r.body)
+		}
+	}
 	call(404, "PUT", V, tom, "")
 	call(404, "PUT", T+"/documents/tenant:nope/extensions/geo", sa, "")
 	if v := call(201, "PUT", V, sa, "").json(t); v["source"] != "tenant:other" || v["name"] != "geo" {
 		t.Fatalf("a row: %v", v)
 	}
 	call(200, "PUT", V, sa, "")
+	for who, tok := range readers {
+		v := call(200, "GET", V, tok, "").json(t)
+		if v["source"] != "tenant:other" || v["name"] != "geo" || v["set_at"] == "" || v["set_by"] == nil || v["package_type"] != nil {
+			t.Fatalf("%s reads the row as: %v", who, v)
+		}
+	}
+	// the default type named; a type the server does not know; another name, an unknown source, a
+	// source not in a form, another tenant's rows: none is this row
+	call(200, "GET", V+"?type=duckdb_extension", tom, "")
+	call(400, "GET", V+"?type=adbc_driver", tom, "")
+	call(404, "GET", T+"/documents/tenant:other/extensions/hex", tom, "")
+	call(404, "GET", T+"/documents/tenant:nope/extensions/geo", tom, "")
+	call(400, "GET", T+"/documents/other/extensions/geo", tom, "")
+	call(404, "GET", O+"/documents/tenant:other/extensions/geo", olga, "")
+	// nobody else reads it: an install holder, another tenant's administrator, a server user
+	call(404, "GET", V, ivan, "")
+	call(401, "GET", V, olga, "")
+	call(404, "GET", V, m.toks["server user"], "")
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 1 || got[0] != rid {
 		t.Fatalf("acme with a row: %v", got)
 	}
@@ -314,6 +342,7 @@ func TestDocumentRoutes(t *testing.T) {
 	call(400, "GET", T+"/documents?cursor=bm9wZQ", tom, "")
 	call(204, "DELETE", V, sa, "")
 	call(404, "DELETE", V, sa, "")
+	call(404, "GET", V, tom, "")
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 0 {
 		t.Fatalf("acme after the row: %v", got)
 	}

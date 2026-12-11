@@ -51,6 +51,43 @@ function api(answers: Record<string, unknown>) {
   return calls
 }
 
+describe("a tenant's licences of a package type (spec 0053 phase 5c-9)", () => {
+  it('reads the licences and the licence keys of the type chosen, and changes and imports by it', async () => {
+    const calls = api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'tenant')] }, '/tenants/acme/license-keys': { names: [] } })
+    const typed = { ...licence('tenant:acme', 'tenant'), name: 'pg', package_type: 'adbc_driver' }
+    vi.stubGlobal('fetch', ((f: typeof fetch) => vi.fn(async (input: string, init?: RequestInit) => {
+      const u = new URL(input)
+      if (u.searchParams.get('type') === 'adbc_driver' && (init?.method ?? 'GET') === 'GET') {
+        calls.push({ method: 'GET', path: u.pathname + u.search, ifMatch: null })
+        return json(u.pathname.endsWith('/licenses') ? { licenses: [typed] } : { names: [] })
+      }
+      return f(input, init)
+    }))(fetch))
+    const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+    render(
+      <MemoryRouter>
+        <TenantContext.Provider value={{ client, tenant: 'acme', perms: new Perms(false, [{ principal: 'p', verbs: ['admin'] }]), api: '/tenants/acme', base: '/t/acme' }}>
+          <Licenses />
+        </TenantContext.Provider>
+      </MemoryRouter>)
+    await screen.findByRole('button', { name: 'tresor' })
+    expect(calls.map((c) => c.path)).toEqual(['/api/v1/tenants/acme/licenses', '/api/v1/tenants/acme/license-keys'])
+    fireEvent.change(screen.getByLabelText('Package type'), { target: { value: ' adbc_driver ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    const pg = (await screen.findByRole('button', { name: 'pg' })).closest('tr')!
+    expect(screen.queryByRole('button', { name: 'tresor' })).toBeNull()
+    expect(calls.slice(2).map((c) => c.path)).toEqual(['/api/v1/tenants/acme/licenses?type=adbc_driver', '/api/v1/tenants/acme/license-keys?type=adbc_driver'])
+    expect(screen.getByRole('heading', { name: 'Licences of adbc_driver' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Import a licence of adbc_driver' })).toBeTruthy()
+    // its changes name the type
+    fireEvent.click(within(pg).getByRole('button', { name: 'pg' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Make public' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make public' }))
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({
+      path: '/api/v1/tenants/acme/licenses/pg/public?source=tenant%3Aacme&type=adbc_driver', ifMatch: '"v3"' }))
+  })
+})
+
 describe('server licence rows', () => {
   it("a tenant's view lists its own row and the server's of an entry, and offers no change of the server's", async () => {
     api({ '/tenants/acme/licenses': { licenses: [licence('upstream:enterest', 'tenant'), licence('upstream:enterest', 'server', 'enterest')] },

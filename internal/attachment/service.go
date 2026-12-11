@@ -749,6 +749,30 @@ func (s *Service) visibilityScope(ctx context.Context, a authz.Actor, tenant, so
 	if err := s.Authz.Allow(ctx, a, authz.VerbAdmin, authz.Server); err != nil {
 		return visibility{}, err
 	}
+	return s.resolveVisibility(ctx, tenant, source, pkg)
+}
+
+// TenantDocumentsOf reads a tenant's row of an entry (spec 0053 phase 5c-9, P43: GET
+// /api/v1/tenants/{t}/documents/{source}/extensions/{ext}): a server administrator's read, and the
+// tenant's administrators' and auditors', as the list's; ErrNotFound without one. The source is named
+// in any form, a removed one's too, as a write names it; the row's by the form that reaches it.
+func (s *Service) TenantDocumentsOf(ctx context.Context, a authz.Actor, tenant, source string, pkg pkgtype.Key) (Visibility, error) {
+	if err := s.Authz.Allow(ctx, a, authz.VerbAudit, authz.Resource{Tenant: tenant}); err != nil {
+		return Visibility{}, err
+	}
+	vs, err := s.resolveVisibility(ctx, tenant, source, pkg)
+	if err != nil {
+		return Visibility{}, err
+	}
+	d, err := s.Store.TenantDocumentsOf(ctx, vs.tenant.ID, pkg.Type, vs.source, pkg.Name)
+	if err != nil {
+		return Visibility{}, err
+	}
+	return Visibility{TenantDocuments: d, Label: vs.label}, nil
+}
+
+// resolveVisibility resolves a tenant's row's tenant and source, for a caller already authorised.
+func (s *Service) resolveVisibility(ctx context.Context, tenant, source string, pkg pkgtype.Key) (visibility, error) {
 	if err := release.ValidName(pkg.Name); err != nil {
 		return visibility{}, err
 	}
