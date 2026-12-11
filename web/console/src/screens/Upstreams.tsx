@@ -328,16 +328,22 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
     }
     let creds: Credential[] = []
     if (b.token_url) {
-      // the server's credentials, read first: the block's row covering the prefix, and the names taken
-      try {
-        creds = (await client.get<{ credentials: Credential[] }>('/credentials')).data.credentials
-      } catch (e) {
-        setPasteFailure(e)
-        return
-      }
+      // the server's credentials, read first (the form busy meanwhile): the block's row covering the
+      // prefix, a row of its client elsewhere, and the names taken; a failed read said by the block
+      let read = false
+      await act(async () => {
+        try {
+          creds = (await client.get<{ credentials: Credential[] }>('/credentials')).data.credentials
+          read = true
+        } catch (e) {
+          setPasteFailure(e)
+        }
+      })
+      if (!read) return
     }
     if (made) setLeft(made.name)
-    setF({ ...f, kind: 'repository', prefix: b.prefix, keys: b.keys.join(', ') })
+    const keys = b.keys.join(', ')
+    setF((g) => ({ ...g, kind: 'repository', prefix: b.prefix, keys }))
     setBlock(b.token_url && b.client_id ? { token_url: b.token_url, client_id: b.client_id, creds } : null)
     setTyped(null)
     setAllowPublic(false)
@@ -401,7 +407,7 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
             : <>The credential row <Mono>{done.row}</Mono>, the block&rsquo;s, covers the prefix: named, none made.</>}</p>
           <p className="m-0">Upstream <Link ref={upstreamLink} className="font-mono" to={`${base}/upstreams/${seg(done.upstream)}`}>{done.upstream}</Link> added, naming it.</p>
           <div className="flex flex-col gap-1"><span>The row&rsquo;s check:</span>
-            {done.check ? <CheckOutcome result={done.check} /> : <span role="status" className="text-[13px] text-ink-muted">Checking the row…</span>}</div>
+            <CheckOutcome result={done.check ?? undefined} pending="Checking the row…" /></div>
           {done.check && <Note>{ok ? '' : 'Until a check says a token came, the upstream’s runs get none: register the server’s client key’s public key at '
             + 'the token endpoint (the Credentials page shows it), or correct the row there, then check it again. '}
             Which channels follow the upstream is theirs: a channel&rsquo;s Sources tab.</Note>}
@@ -419,12 +425,16 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
           </Field>
           <div><Button disabled={busy || !paste.trim()} onClick={fill}>Fill</Button></div>
           {pasteFailure != null && <ErrorBox error={pasteFailure} />}
-          {left && <Note>The credential row <Mono>{left}</Mono> this form made stays: no upstream names it yet. Remove it on the Credentials page if it
+          {left && covering?.name !== left && <Note>The credential row <Mono>{left}</Mono> this form made stays: no upstream names it yet. Remove it on the Credentials page if it
             is not wanted.</Note>}
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">Source</span>
-          <Chips label="source" value={f.kind} options={kinds} onChange={(k) => { startOver(); setF({ ...f, kind: k }) }} />
+          <Chips label="source" value={f.kind} options={kinds} onChange={(k) => {
+            if (k === f.kind) return // the chip already pressed changes nothing
+            startOver()
+            setF({ ...f, kind: k })
+          }} />
         </div>
         <div className="grid grid-cols-3 gap-4">
           <Field label="Name"><input className="field font-mono" required pattern="[a-z0-9][a-z0-9-]{0,62}" value={f.name} onChange={set('name')} /></Field>
@@ -457,10 +467,10 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
               public: the server refuses the upstream. Make them private, or allow public releases on the row.</>}</Note>
         )}
         {viaBlock && elsewhere && (
-          <p role="alert" className="m-0 rounded-md bg-danger-soft px-3.5 py-2.5 text-[13px] text-danger">The credential row <Mono>{elsewhere.name}</Mono> has the
-            block&rsquo;s token endpoint and client for another host (<Mono>{elsewhere.prefix}</Mono>): a row made from this block would send that
-            client&rsquo;s tokens to this prefix&rsquo;s host too. No row is made from the paste: if that is meant, make the row with + Credential on the
-            Credentials page, then Fill again.</p>
+          <p role="alert" className="m-0 rounded-md bg-danger-soft px-3.5 py-2.5 text-[13px] text-danger">The credential row <Mono>{elsewhere.name}</Mono> is the
+            block&rsquo;s client at that endpoint&rsquo;s host, for another host (<Mono>{elsewhere.prefix}</Mono>), and none of that client&rsquo;s rows is
+            for this prefix&rsquo;s host: a row made from this block would send that client&rsquo;s tokens here too. No row is made from the paste: if that
+            is meant, make the row with + Credential on the Credentials page, then Fill again.</p>
         )}
         {viaBlock && making && (
           <div className="flex flex-col gap-2">

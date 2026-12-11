@@ -211,6 +211,28 @@ describe('a credential row', () => {
     await waitFor(() => expect((within(actions).getByRole('button', { name: 'Remove…' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
+  it('keeps one status per row, empty until a check, whatever its name', async () => {
+    const constructor: Credential = { ...enterest, name: 'constructor', used_by: [] }
+    serve({ list: () => [constructor, enterest, gh] })
+    render(<Credentials client={server()} />)
+    const row = await rowOf('constructor')
+    const status = within(row).getByRole('status')
+    expect(status.textContent).toBe('')
+    expect(within(await rowOf('gh')).queryByRole('status')).toBeNull()
+    fireEvent.click(within(row).getByRole('button', { name: 'Check now' }))
+    await waitFor(() => expect(status.textContent).toMatch(/A token came/))
+    expect(within(await rowOf('enterest')).getByRole('status').textContent).toBe('')
+  })
+
+  it('says a check whose call failed in the row', async () => {
+    api((c) => (c.method === 'POST' ? problem(500, 'the credential could not be read')
+      : c.path.endsWith('/client-key') ? json({ public_key: pem, fingerprint: 'sha256:' + 'a'.repeat(64) }) : json({ credentials: [enterest] })))
+    render(<Credentials client={server()} />)
+    fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Check now' }))
+    await waitFor(() => expect(within(screen.getByText('enterest').closest('tr')!).getByRole('status').textContent)
+      .toBe('The check could not be made: the credential could not be read'))
+  })
+
   it('of the file offers nothing', async () => {
     serve()
     render(<Credentials client={server()} />)

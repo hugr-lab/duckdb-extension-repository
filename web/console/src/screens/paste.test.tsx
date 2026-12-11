@@ -54,7 +54,7 @@ describe('the paste block', () => {
 
   it('refuses a block of a later version (spec 0046)', () => {
     expect(() => parseBlock(JSON.stringify({ ...block, v: 2 }))).toThrow(/later version \(v 2\): upgrade this kista, or ask the source for a v1 block/)
-    expect(() => parseBlock(JSON.stringify({ ...block, v: '1' }))).toThrow(/later version/)
+    for (const v of ['1', 0, -1, 1.5, '2', true]) expect(() => parseBlock(JSON.stringify({ ...block, v }))).toThrow(/^The block’s v is 1 or left out\.$/)
   })
 
   it('is refused without a member it needs, with one of the pair alone, or with a value of another form', () => {
@@ -98,7 +98,23 @@ describe('the paste block', () => {
     expect(clientElsewhere([row('a', 'https://other.example/acme')], block.prefix, block)?.name).toBe('a')
     expect(clientElsewhere([row('a', 'https://src.example:8443/acme')], block.prefix, block)?.name).toBe('a')
     expect(clientElsewhere([row('a', 'https://src.example/other')], block.prefix, block)).toBeUndefined() // the same host
+    expect(clientElsewhere([row('a', 'https://SRC.example./other')], 'https://src.example:443/acme/prod', block)).toBeUndefined() // the same host, written otherwise
     expect(clientElsewhere([row('a', 'https://other.example/acme', { client_id: 'sa-2' })], block.prefix, block)).toBeUndefined()
+    expect(clientElsewhere([row('a', 'https://other.example/acme', { token_url: 'https://idp2.example/oauth2/token' })], block.prefix, block)).toBeUndefined()
+    // a row of the client on this host already sends its tokens here: no refusal
+    expect(clientElsewhere([row('a', 'https://other.example/acme'), row('b', 'https://src.example/other')], block.prefix, block)).toBeUndefined()
+  })
+
+  it("matches the block's client at its endpoint's host, whatever way the endpoint is written", () => {
+    const creds = [row('enterest', 'https://repo.example/acme')]
+    for (const t of ['https://src.example/oauth2/token/', 'https://SRC.example/oauth2/token', 'https://src.example:443/oauth2/token', 'https://src.example./oauth2/token',
+      'https://src.example/another/path']) {
+      expect(clientElsewhere(creds, block.prefix, { ...block, token_url: t })?.name).toBe('enterest')
+    }
+    expect(clientElsewhere(creds, block.prefix, { ...block, token_url: 'https://src.example:8443/oauth2/token' })).toBeUndefined()
+    expect(clientElsewhere(creds, block.prefix, { ...block, client_id: 'SA-1' })).toBeUndefined()
+    // the block's row stays the exact endpoint's: the server signs aud byte for byte
+    expect(coveringRow([row('acme', 'https://src.example/acme')], block.prefix, { ...block, token_url: 'https://src.example/oauth2/token/' })).toBeUndefined()
   })
 
   it("names a new row by the upstream's name when it fits and is free", () => {
@@ -115,10 +131,11 @@ describe('New upstream with a pasted block', () => {
   const server = () => new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })
 
   /** The upstreams' list, the registered versions, the credentials and the three calls' answers. */
-  function serve(o: { creds?: Credential[]; credential?: () => Response; upstream?: () => Response; check?: () => Response | Promise<Response> } = {}) {
-    return api((c) => {
+  function serve(o: { creds?: Credential[] | (() => Credential[] | Promise<Credential[]>); credential?: () => Response; upstream?: () => Response;
+    check?: () => Response | Promise<Response> } = {}) {
+    return api(async (c) => {
       if (c.method === 'GET') {
-        if (c.path === '/api/v1/credentials') return json({ credentials: o.creds ?? [] })
+        if (c.path === '/api/v1/credentials') return json({ credentials: (typeof o.creds === 'function' ? await o.creds() : o.creds) ?? [] })
         if (c.path === '/api/v1/duckdb-versions') return json({ duckdb_versions: [] })
         return json({ upstreams: [] })
       }
@@ -176,7 +193,8 @@ describe('New upstream with a pasted block', () => {
     expect(screen.getByText(/a letter, then lowercase letters, digits and -, at most 32/)).toBeTruthy()
     fireEvent.click(add())
     // the card at once, the check pending inside it: no Add to press again
-    expect((await screen.findByRole('status')).textContent).toBe('Checking the row…')
+    const status = await screen.findByRole('status')
+    expect(status.textContent).toBe('Checking the row…')
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
     const link = screen.getByRole('link', { name: 'vendor' })
     expect(link.getAttribute('href')).toBe('/server/upstreams/vendor')
@@ -184,7 +202,9 @@ describe('New upstream with a pasted block', () => {
     // the upstreams' list read again
     expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/upstreams')).toHaveLength(2)
     answer(json({ outcome: 'client', status: 401, error: 'invalid_client', checked_at: '2026-12-11T10:00:00Z' }))
-    expect(await screen.findByText(/refuses the client \(it answered 401 invalid_client\)/)).toBeTruthy()
+    // the same status, its content the outcome now
+    await waitFor(() => expect(status.textContent).toMatch(/refuses the client \(it answered 401 invalid_client\)/))
+    expect(screen.getByRole('status')).toBe(status)
     expect(screen.getByText(/made, for/)).toBeTruthy()
     expect(writes(calls).map((c) => c.path)).toEqual(['/api/v1/credentials', '/api/v1/upstreams', '/api/v1/credentials/vendor/check'])
     expect(writes(calls)[0].body).toEqual({ name: 'vendor', prefix: block.prefix, token_url: block.token_url, client_id: 'sa-1', scope: '', audience: '',
@@ -257,10 +277,10 @@ describe('New upstream with a pasted block', () => {
     expect(writes(calls).map((c) => c.path)).toEqual(['/api/v1/credentials', '/api/v1/upstreams', '/api/v1/credentials/vendor/check'])
   })
 
-  it("makes no row from the paste when the block's client has a row for another host", async () => {
+  it("makes no row from the paste when the block's client, at its endpoint's host, has rows for other hosts only", async () => {
     const calls = serve({ creds: [row('enterest', 'https://repo.example/acme')] })
-    await open(block, 'vendor')
-    expect(screen.getByRole('alert').textContent).toMatch(/would send that client’s tokens to this prefix’s host too/)
+    await open({ ...block, token_url: block.token_url + '/' }, 'vendor')
+    expect(screen.getByRole('alert').textContent).toMatch(/is the block’s client at that endpoint’s host, for another host .* would send that client’s tokens here too/)
     expect(screen.queryByLabelText('Credential name')).toBeNull()
     expect(add().disabled).toBe(true)
     fireEvent.submit(add().closest('form')!)
@@ -312,16 +332,48 @@ describe('New upstream with a pasted block', () => {
   })
 
   it('starts over at another Fill, saying once that the made row stays', async () => {
-    const calls = serve({ upstream: () => problem(400, 'no') })
+    // the server's list holds the row once it is made
+    let creds: Credential[] = []
+    const calls = serve({ creds: () => creds, credential: () => { creds = [row('vendor', block.prefix)]; return json({}, 201) }, upstream: () => problem(400, 'no') })
     await open(block, 'vendor')
+    fireEvent.click(screen.getByRole('checkbox', { name: /Allow public releases/ }))
     fireEvent.click(add())
     await screen.findByText(/was made and stays/)
     await paste({ ...block, prefix: 'https://src.example/acme/dev' })
     expect(screen.getByText(/this form made stays: no upstream names it yet/)).toBeTruthy()
     expect((screen.getByLabelText('Repository prefix') as HTMLInputElement).readOnly).toBe(false)
     expect(nameField().readOnly).toBe(false)
-    expect(nameField().value).toBe('vendor')
+    // the made row is the server's now: its name is taken, and another is asked for
+    expect(nameField().value).toBe('')
+    expect(screen.getByText(/A credential row has the name vendor/)).toBeTruthy()
+    // the box is off again
+    expect((screen.getByRole('checkbox', { name: /Allow public releases/ }) as HTMLInputElement).checked).toBe(false)
     expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/credentials')).toHaveLength(2)
+  })
+
+  it('is busy while the credentials are read', async () => {
+    let answer: (c: Credential[]) => void = () => {}
+    serve({ creds: () => new Promise<Credential[]>((r) => { answer = r }) })
+    render(<MemoryRouter><Upstreams client={server()} root="/server" /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'New upstream' }))
+    fireEvent.change(screen.getByLabelText('Paste block'), { target: { value: JSON.stringify(block) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Fill' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Fill' }) as HTMLButtonElement).disabled).toBe(true))
+    expect(add().disabled).toBe(true)
+    answer([])
+    await waitFor(() => expect((screen.getByLabelText('Repository prefix') as HTMLInputElement).value).toBe(block.prefix))
+    expect((screen.getByRole('button', { name: 'Fill' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('says a failed read of the credentials by the block, and fills nothing', async () => {
+    api((c) => (c.path === '/api/v1/credentials' ? problem(503, 'the store is busy') : c.path === '/api/v1/duckdb-versions' ? json({ duckdb_versions: [] })
+      : json({ upstreams: [] })))
+    render(<MemoryRouter><Upstreams client={server()} root="/server" /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: 'New upstream' }))
+    fireEvent.change(screen.getByLabelText('Paste block'), { target: { value: JSON.stringify(block) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Fill' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('the store is busy')
+    expect(screen.queryByLabelText('Repository prefix')).toBeNull()
   })
 
   it('starts over at another mode, the made row then the covering one', async () => {
@@ -331,11 +383,53 @@ describe('New upstream with a pasted block', () => {
     fireEvent.click(add())
     await screen.findByText(/was made and stays/)
     fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'pull-through' } })
-    expect(screen.getByText(/this form made stays/)).toBeTruthy()
+    // the made row is the block's row now: named, and not said to be left
+    expect(screen.queryByText(/this form made stays/)).toBeNull()
     expect(screen.getByText(/has the block’s token endpoint and client and covers the prefix/)).toBeTruthy()
     fireEvent.click(add())
     await screen.findByText(/covers the prefix: named, none made/)
     expect(writes(calls).map((c) => c.path)).toEqual(['/api/v1/credentials', '/api/v1/upstreams', '/api/v1/upstreams', '/api/v1/credentials/vendor/check'])
+  })
+
+  it('starts over at another source kind, and back, the made row then the covering one', async () => {
+    serve({ upstream: () => problem(400, 'no') })
+    await open(block, 'vendor')
+    fireEvent.click(add())
+    await screen.findByText(/was made and stays/)
+    const source = screen.getByRole('group', { name: 'source' })
+    // the chip already pressed changes nothing: the fields stay fixed
+    fireEvent.click(within(source).getByRole('button', { name: 'Another repository' }))
+    expect((screen.getByLabelText('Repository prefix') as HTMLInputElement).readOnly).toBe(true)
+    expect((screen.getByLabelText('New releases are') as HTMLSelectElement).disabled).toBe(true)
+    fireEvent.click(within(source).getByRole('button', { name: 'DuckDB core' }))
+    fireEvent.click(within(source).getByRole('button', { name: 'Another repository' }))
+    expect((screen.getByLabelText('Repository prefix') as HTMLInputElement).readOnly).toBe(false)
+    expect(screen.getByText(/has the block’s token endpoint and client and covers the prefix/)).toBeTruthy()
+  })
+
+  it('keeps a public made row public when it starts over', async () => {
+    serve({ upstream: () => problem(400, 'no') })
+    await open(block, 'vendor')
+    fireEvent.change(screen.getByLabelText('New releases are'), { target: { value: 'public' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: /Allow public releases/ }))
+    fireEvent.click(add())
+    await screen.findByText(/was made and stays/)
+    expect(screen.getByText(/\(public releases allowed\) and stays/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'pull-through' } })
+    expect(screen.getByText(/covers the prefix/)).toBeTruthy()
+    expect(screen.queryByText(/does not allow public releases/)).toBeNull()
+  })
+
+  it('forgets a typed name when it starts over', async () => {
+    serve({ upstream: () => problem(400, 'no') })
+    await open(block, 'vendor')
+    fireEvent.change(nameField(), { target: { value: 'src-acme' } })
+    fireEvent.click(add())
+    await screen.findByText(/was made and stays/)
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'pull-through' } })
+    // a prefix the made row does not cover: a row to make again, named as the upstream
+    fireEvent.change(screen.getByLabelText('Repository prefix'), { target: { value: 'https://src.example/acme/dev' } })
+    expect(nameField().value).toBe('vendor')
   })
 
   it('takes the upstream’s name again after another Fill', async () => {
@@ -351,7 +445,9 @@ describe('New upstream with a pasted block', () => {
     await open(block, 'vendor')
     fireEvent.click(add())
     await screen.findByText(/made, for/)
-    expect((await screen.findByRole('alert')).textContent).toContain('the credential could not be read')
+    expect((await screen.findByText(/^The check could not be made:/)).textContent).toContain('the credential could not be read')
+    // one status, its content the outcome now
+    expect(screen.getAllByRole('status')).toHaveLength(1)
   })
 
   it('leaves a bundle-mode upstream without a credential', async () => {

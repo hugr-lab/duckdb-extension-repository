@@ -27,11 +27,10 @@ const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== 
 /** A key fingerprint as a block lists it: sha256: and 64 lowercase hex digits. */
 const fingerprint = /^sha256:[0-9a-f]{64}$/
 
-/** Whether a URL is https with a host. */
+/** Whether a URL is https (the URL standard gives an https URL a host, or none parses). */
 function https(raw: string): boolean {
   try {
-    const u = new URL(raw)
-    return u.protocol === 'https:' && u.hostname !== ''
+    return new URL(raw).protocol === 'https:'
   } catch {
     return false
   }
@@ -51,7 +50,10 @@ export function parseBlock(raw: string): PasteBlock {
   const o = v as Record<string, unknown>
   const given = (k: string) => o[k] !== undefined && o[k] !== null
   if (given('v') && o.v !== 1) {
-    throw new Error(`The block is of a later version (v ${JSON.stringify(o.v)}): upgrade this kista, or ask the source for a v1 block.`)
+    if (Number.isInteger(o.v) && (o.v as number) > 1) {
+      throw new Error(`The block is of a later version (v ${o.v}): upgrade this kista, or ask the source for a v1 block.`)
+    }
+    throw new Error('The block’s v is 1 or left out.')
   }
   if (!text(o.prefix)) throw new Error('The block names no prefix: "prefix" is the channel’s address, https://…/<tenant>/<channel>.')
   const prefix = o.prefix.trim()
@@ -103,21 +105,34 @@ export function coveringRow(creds: Credential[], prefix: string, b: { token_url:
     .sort((x, y) => y.prefix.length - x.prefix.length || x.name.localeCompare(y.name))[0]
 }
 
-/** The host of an https URL (with its port), lowercase; '' for anything else. */
+/** The host of an https URL as the URL standard reads it (lowercase, :443 dropped), a trailing dot
+ * stripped, with any other port; '' for anything else. */
 function hostOf(raw: string): string {
   try {
     const u = new URL(raw)
-    return u.protocol === 'https:' ? u.host : ''
+    if (u.protocol !== 'https:') return ''
+    const h = u.hostname.replace(/\.$/, '')
+    return u.port ? `${h}:${u.port}` : h
   } catch {
     return ''
   }
 }
 
-/** A row of the block's client whose prefix is on another host than the upstream's: a row made from
- * the block would send that client's tokens there too (a confused deputy), so the form makes none. */
+/** Whether a row is the block's client at the block's token endpoint's host: its client id, and its
+ * token endpoint on that host, whatever the path (the guard's match, wider than sameClient's). */
+const clientAtHost = (c: CredentialRow, b: { token_url: string; client_id: string }) => {
+  const h = hostOf(b.token_url)
+  return c.client_id === b.client_id && h !== '' && hostOf(c.token_url) === h
+}
+
+/** A row of the block's client at that endpoint's host whose prefix is on another host than the
+ * upstream's, when none of that client's rows is on the upstream's host: a row made from the block
+ * would send that client's tokens there too (a confused deputy), so the form makes none. A row of the
+ * client on this host already sends them here: no refusal. */
 export function clientElsewhere(creds: Credential[], prefix: string, b: { token_url: string; client_id: string }): CredentialRow | undefined {
   const host = hostOf(prefix)
-  return rows(creds).find((c) => sameClient(c, b) && hostOf(c.prefix) !== host)
+  const client = rows(creds).filter((c) => clientAtHost(c, b))
+  return client.some((c) => hostOf(c.prefix) === host) ? undefined : client[0]
 }
 
 /** A credential's name's grammar, in words and as an expression. */

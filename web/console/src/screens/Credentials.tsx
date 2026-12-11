@@ -130,13 +130,20 @@ export function checkedText(r: CheckResult): string {
   return r.checked_at ? `Checked ${when(r.checked_at)}.` : ''
 }
 
-/** A check's outcome, shown where it was asked. */
-export function CheckOutcome({ result }: { result: CheckResult | { failed: unknown } }) {
-  if ('failed' in result) return <ErrorBox error={result.failed} />
+/** A check's answer, or the failure of its call. */
+export type Checked = CheckResult | { failed: unknown }
+
+/** A check's outcome where it was asked: one status that stays, its content what is known (empty
+ * before a check, pending while it runs, then the outcome or the call's failure). */
+export function CheckOutcome({ result, pending }: { result?: Checked; pending?: string }) {
   return (
     <span role="status" className="flex flex-col gap-0.5 text-[13px]">
-      <span className={result.outcome === 'ok' ? 'text-success' : 'text-danger'}>{outcomeText(result)}</span>
-      {checkedText(result) && <span className="text-ink-muted">{checkedText(result)}</span>}
+      {!result ? (pending ? <span className="text-ink-muted">{pending}</span> : null)
+        : 'failed' in result ? <span className="text-danger">The check could not be made: {result.failed instanceof Error ? result.failed.message : String(result.failed)}</span>
+          : <>
+            <span className={result.outcome === 'ok' ? 'text-success' : 'text-danger'}>{outcomeText(result)}</span>
+            {checkedText(result) && <span className="text-ink-muted">{checkedText(result)}</span>}
+          </>}
     </span>
   )
 }
@@ -152,15 +159,15 @@ export function Credentials({ client }: { client: Client }) {
   // the row removed, by name: read from the list at the confirmation, as the change's is
   const [removing, setRemoving] = useState('')
   // this session's checks, by name: no check is stored (spec 0053 P53)
-  const [checks, setChecks] = useState<Record<string, CheckResult | { failed: unknown }>>({})
+  const [checks, setChecks] = useState<ReadonlyMap<string, Checked>>(new Map())
   const check = async (name: string) => {
-    let r: CheckResult | { failed: unknown }
+    let r: Checked
     try {
       r = (await client.post<CheckResult>(`${credentialPath(name)}/check`)).data
     } catch (e) {
       r = { failed: e }
     }
-    setChecks((c) => ({ ...c, [name]: r }))
+    setChecks((c) => new Map(c).set(name, r))
   }
   // a saved row is checked at once (spec 0049, "Check now": the console runs it when a credential is saved)
   const save = async (f: RowForm, row: CredentialRow | null) => {
@@ -189,7 +196,11 @@ export function Credentials({ client }: { client: Client }) {
     setRemoving('')
     if (!row) return
     if (await act(() => client.del(credentialPath(row.name), { ifMatch: row.etag }))) {
-      setChecks(({ [row.name]: _, ...rest }) => rest)
+      setChecks((c) => {
+        const next = new Map(c)
+        next.delete(row.name)
+        return next
+      })
     }
     list.reload()
   }
@@ -217,7 +228,7 @@ export function Credentials({ client }: { client: Client }) {
                 ['Public releases', (c) => (c.allow_public ? 'allowed' : 'no')],
                 ['Used by', (c) => (c.origin !== 'row' ? <span className="text-ink-muted">-</span> : c.used_by.length === 0 ? <span className="text-ink-muted">none</span>
                   : <span className="flex flex-col">{c.used_by.map((u) => <Mono key={u.upstream}>{u.upstream}</Mono>)}</span>)],
-                ['Check', (c) => (c.origin === 'row' && checks[c.name] ? <CheckOutcome result={checks[c.name]} /> : '')],
+                ['Check', (c) => (c.origin === 'row' ? <CheckOutcome result={checks.get(c.name)} /> : '')],
                 ['', (c) => (c.origin !== 'row' ? '' : (
                   <span role="group" aria-label={`${c.name} actions`} className="flex flex-wrap gap-2">
                     <Button tone="outline" disabled={busy} onClick={() => act(() => check(c.name))}>Check now</Button>
