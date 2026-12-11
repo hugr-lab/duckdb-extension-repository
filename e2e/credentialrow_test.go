@@ -7,7 +7,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
@@ -19,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,15 +73,11 @@ func (te *tokenEndpoint) url() string {
 	return "https://localhost:" + port + "/oauth2/token"
 }
 
-func (te *tokenEndpoint) register(der []byte) error {
-	pub, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return err
-	}
+// register registers a client's public key, in place of any before it.
+func (te *tokenEndpoint) register(pub *rsa.PublicKey) {
 	te.mu.Lock()
 	defer te.mu.Unlock()
-	te.key = pub.(*rsa.PublicKey)
-	return nil
+	te.key = pub
 }
 
 func (te *tokenEndpoint) serve(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +133,9 @@ func (te *tokenEndpoint) counts() (int, []string) {
 // of another kista's private channel naming it; the upstream's first run asks the bench token
 // endpoint for a token with the client key's private_key_jwt assertion, fetches the private release
 // with it, and DuckDB at the pin installs and loads it from the mirror (the row allows public
-// releases, so the mirror's is public).
+// releases, so the mirror's is public). The endpoint's registered key is read from the client key's
+// file, not from kista; a first run with another key registered there is refused, with no cell
+// (the coordinator's review: the negative control).
 func TestUpstreamCredentialRow(t *testing.T) {
 	b := needBuild(t)
 	ctx := context.Background()
@@ -165,13 +163,17 @@ func TestUpstreamCredentialRow(t *testing.T) {
 	}
 	cks := &keys.Service{Store: dst.st, Signers: purposeFiles{signer.Resolver{FileDir: dst.keyDir, AllowFile: true}}, Authz: authz.ServerAdmin{},
 		Client: keys.NewServerClientKey("file:client.pem")}
-	ck, err := cks.OpenClientKey(ctx) // as a start does (app.StartCredentials)
+	if _, err := cks.OpenClientKey(ctx); err != nil { // as a start does (app.StartCredentials)
+		t.Fatal(err)
+	}
+	// the client key's public key, read from its file as an operator hands it to the provider
+	sg, err := signer.Resolver{FileDir: dst.keyDir, AllowFile: true}.Open(ctx, "file:client.pem")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := te.register(ck.PublicKey); err != nil { // the token endpoint registers its public key for the client
-		t.Fatal(err)
-	}
+	clientPub := sg.Public()
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	te.register(&other.PublicKey) // first another key: the negative control
 	var ports []uint16
 	for _, a := range []string{src.addr, te.srv.Listener.Addr().String()} {
 		_, port, _ := net.SplitHostPort(a)
@@ -184,7 +186,10 @@ func TestUpstreamCredentialRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	discard := slog.New(slog.DiscardHandler)
-	rows := &credential.Rows{Store: dst.st, Post: eg, Hosts: eg, Keys: cks, Log: discard}
+	// the rows' clock, moved past a failure's 30 seconds after the negative control: no real wait
+	var skew atomic.Int64
+	rows := &credential.Rows{Store: dst.st, Post: eg, Hosts: eg, Keys: cks, Log: discard,
+		Now: func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }}
 	resolver := &credential.Resolver{Rows: rows}
 	dst.rel.MayPublish = resolver.MayPublish // as serve wires it: a row's allow_public decides
 	creds := &credential.Service{Store: dst.st, Authz: authz.ServerAdmin{}, ClientKey: cks.ClientKeyConfigured, Hosts: eg, Rows: rows, Log: discard}
@@ -219,15 +224,30 @@ func TestUpstreamCredentialRow(t *testing.T) {
 		t.Fatalf("the row: %+v %v", row, err)
 	}
 
-	// the first run: the token, the private release fetched with it, re-signed and public in prod
+	// the first run, another key registered at the endpoint: the client refused, no token, no cell
 	(&upstream.Runner{Service: up, Holder: "e2e", Log: discard}).Once(ctx)
-	dst.place(ctx)
 	cells, err := up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
-	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellLanded {
-		t.Fatalf("the first run: %+v %v", cells, err)
+	if err != nil || len(cells) != 0 {
+		t.Fatalf("a run of a refused client: %+v %v", cells, err)
 	}
-	if n, refused := te.counts(); n == 0 || len(refused) != 0 {
+	if n, refused := te.counts(); n != 0 || len(refused) == 0 || refused[0] != "the signature" {
 		t.Fatalf("the token endpoint: %d tokens issued, refused %v", n, refused)
+	}
+	if u, err := up.Get(ctx, serveAdmin, "src"); err != nil || !strings.Contains(u.LastRun, "the client is refused") {
+		t.Fatalf("the refused run: %+v %v", u.LastRun, err)
+	}
+
+	// the client key registered: the next run's token, the private release fetched with it, re-signed
+	// and public in prod
+	te.register(clientPub)
+	skew.Store(int64(time.Minute))
+	syncUpstream(ctx, t, dst, up, "src")
+	cells, err = up.Cells(ctx, serveAdmin, "src", "", [3]string{}, 10)
+	if err != nil || len(cells) != 1 || cells[0].Outcome != store.CellLanded {
+		t.Fatalf("the run: %+v %v", cells, err)
+	}
+	if n, _ := te.counts(); n == 0 {
+		t.Fatal("no token issued")
 	}
 	rels, err := dst.rel.List(ctx, serveAdmin, "acme", "prod", "loadable_extension_demo")
 	if err != nil || len(rels) != 1 || rels[0].Origin != store.OriginUpstream || rels[0].Visibility != store.Public {

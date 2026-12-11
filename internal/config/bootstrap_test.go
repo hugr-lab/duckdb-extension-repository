@@ -516,6 +516,12 @@ func TestBootstrapCredentialsConfig(t *testing.T) {
 	if _, err := Load(write(t, strings.Replace(sec(row(""), ""), "bootstrap:\n", "serve: { multi_tenant: true }\nbootstrap:\n", 1)), nil); err != nil {
 		t.Fatalf("credentials alone on a multi-tenant server: %v", err)
 	}
+	// http to loopback in the dev profile with egress.allow_loopback_http, as the API takes it (a prefix
+	// stays https)
+	if _, err := Load(write(t, strings.Replace(sec(strings.Replace(row(""), "https://login.example", "http://127.0.0.1:8080", 1), ""), "bootstrap:\n",
+		"profile: dev\negress: { allow_loopback_http: true }\nbootstrap:\n", 1)), nil); err != nil {
+		t.Fatalf("http to loopback in the dev profile: %v", err)
+	}
 	hosts := "egress: { hosts_enforce: true, hosts: [login.example] }\n"
 	for name, c := range map[string]struct{ file, want string }{
 		"no client key": {strings.Replace(sec(row(""), ""), "client_key: 'file:client.pem', ", "", 1),
@@ -526,11 +532,13 @@ func TestBootstrapCredentialsConfig(t *testing.T) {
 		"a bad name":       {sec(strings.Replace(row(""), "name: vendor", "name: Vendor", 1), ""), "a credential's name must match"},
 		"twice":            {sec(row("")+row(""), ""), `credential "vendor" is listed twice`},
 		"an http endpoint": {sec(strings.Replace(row(""), "https://login", "http://login", 1), ""), "token_url must be https"},
-		"a query":          {sec(strings.Replace(row(""), "/oauth2/token", "/oauth2/token?x=1", 1), ""), "token_url takes no user info, query or fragment"},
-		"an http prefix":   {sec(strings.Replace(row(""), "https://repo", "http://repo", 1), ""), "prefix must be an https URL"},
-		"no client id":     {sec(strings.Replace(row(""), ", client_id: kista-mirror", "", 1), ""), "client_id is 1 to 255 bytes"},
-		"a bad scope":      {sec(row(", scope: 'a  b'"), ""), "scope is scope tokens"},
-		"a kind":           {sec(row(", kind: client_credentials"), ""), "field kind not found"},
+		"http to loopback outside the dev profile": {sec(strings.Replace(row(""), "https://login.example", "http://127.0.0.1:8080", 1), ""),
+			"token_url must be https"},
+		"a query":        {sec(strings.Replace(row(""), "/oauth2/token", "/oauth2/token?x=1", 1), ""), "token_url takes no user info, query or fragment"},
+		"an http prefix": {sec(strings.Replace(row(""), "https://repo", "http://repo", 1), ""), "prefix must be an https URL"},
+		"no client id":   {sec(strings.Replace(row(""), ", client_id: kista-mirror", "", 1), ""), "client_id is 1 to 255 bytes"},
+		"a bad scope":    {sec(row(", scope: 'a  b'"), ""), "scope is scope tokens"},
+		"a kind":         {sec(row(", kind: client_credentials"), ""), "field kind not found"},
 		"an endpoint off the host list": {strings.Replace(sec(row(""), ""), "bootstrap:\n", strings.Replace(hosts, "login.example", "repo.example", 1)+"bootstrap:\n", 1),
 			"bootstrap.credentials[0].token_url: login.example is not on egress.hosts"},
 		"a prefix off the host list": {strings.Replace(sec(row(""), ""), "bootstrap:\n", hosts+"bootstrap:\n", 1),
@@ -557,15 +565,16 @@ func TestBootstrapCredentialsConfig(t *testing.T) {
 }
 
 // Spec 0053 phase 5c-6 (P41): the tenant's publisher keys, checked at load as tenant publisher-key add
-// checks a key; an expiry a Go duration from the apply (not the CLI's 365d), within
-// limits.ceilings.publisher_key_lifetime, written as Go prints it.
+// checks a key; a lifetime a Go duration from the apply (not the CLI's -expires 365d; the
+// coordinator's review: lifetime, not expires), within limits.ceilings.publisher_key_lifetime,
+// written as Go prints it.
 func TestBootstrapPublisherKeysConfig(t *testing.T) {
 	k1, k2 := sshKey(t, "acl-ci"), sshKey(t, "tresor-ci")
 	sec := func(keys ...string) string {
 		return base + "bootstrap:\n  publisher_keys:\n" + strings.Join(keys, "")
 	}
 	entry := func(line, extra string) string { return "    - { public_key: '" + line + "'" + extra + " }\n" }
-	cfg, err := Load(write(t, sec(entry(k1, ", expires: 8760h"), entry(k2, ""))), nil)
+	cfg, err := Load(write(t, sec(entry(k1, ", lifetime: 8760h"), entry(k2, ""))), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,21 +583,21 @@ func TestBootstrapPublisherKeysConfig(t *testing.T) {
 		t.Fatalf("loaded: %+v", b)
 	}
 	d := cfg.Bootstrap.Defaulted().PublisherKeys
-	if d[0].Expires != "8760h0m0s" || d[1].Expires != "" || cfg.Bootstrap.PublisherKeys[0].Expires != "8760h" {
+	if d[0].Lifetime != "8760h0m0s" || d[1].Lifetime != "" || cfg.Bootstrap.PublisherKeys[0].Lifetime != "8760h" {
 		t.Fatalf("defaulted: %+v, the section's %+v", d, cfg.Bootstrap.PublisherKeys)
 	}
-	if l, err := d[0].Lifetime(); err != nil || l != 8760*time.Hour {
+	if l, err := d[0].LifetimeDuration(); err != nil || l != 8760*time.Hour {
 		t.Fatalf("the lifetime: %s %v", l, err)
 	}
-	// the expiry written otherwise is no change of the section
-	cfg2, err := Load(write(t, sec(entry(k1, ", expires: 525600m"), entry(k2, ""))), nil)
+	// the lifetime written otherwise is no change of the section
+	cfg2, err := Load(write(t, sec(entry(k1, ", lifetime: 525600m"), entry(k2, ""))), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	j1, _ := json.Marshal(cfg.Bootstrap.Defaulted())
 	j2, _ := json.Marshal(cfg2.Bootstrap.Defaulted())
 	if string(j1) != string(j2) {
-		t.Fatalf("an expiry written otherwise changed the section:\n%s\n%s", j1, j2)
+		t.Fatalf("a lifetime written otherwise changed the section:\n%s\n%s", j1, j2)
 	}
 	rsaLine := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDFrCnuYTp0VzLkTmxpCfeaSUdlE8NjKKsHgTgm4eTpR+4aybY5rIrs/3dFvDNg5rYK8ap4rpiUsI9N" +
 		"6CCX7JutAzn5TxZWPa79A5L3WqohZvDJkGZ4qCBSYtD2WmZSxyhqrcgw0fFZyFEUWFi6QJSgoPGiVdgXbAZKrVqczoqFXw== rsa"
@@ -596,13 +605,14 @@ func TestBootstrapPublisherKeysConfig(t *testing.T) {
 		"malformed":   {sec(entry("ssh-ed25519 AAAA ci", "")), "bootstrap.publisher_keys[0].public_key: one OpenSSH public key line"},
 		"an RSA key":  {sec(entry(rsaLine, "")), "a publisher key is ssh-ed25519 or ecdsa-sha2-nistp256"},
 		"twice":       {sec(entry(k1, ""), entry(strings.Replace(k1, "acl-ci", "again", 1), "")), "publisher key \"SHA256:"},
-		"days":        {sec(entry(k1, ", expires: 365d")), `bootstrap.publisher_keys[0].expires: "365d" is no duration after the apply`},
-		"a time":      {sec(entry(k1, ", expires: '2027-12-01T00:00:00Z'")), "is no duration after the apply"},
-		"in the past": {sec(entry(k1, ", expires: -1h")), `"-1h" is no duration after the apply`},
-		"zero":        {sec(entry(k1, ", expires: 0")), `"0" is no duration after the apply`},
-		"past the ceiling": {sec(entry(k1, ", expires: 9000h")),
-			"a key expires within 8784h0m0s (limits.ceilings.publisher_key_lifetime), or never"},
-		"a lowered ceiling": {strings.Replace(sec(entry(k1, ", expires: 8760h")), "bootstrap:\n", "limits: { ceilings: { publisher_key_lifetime: 720h } }\nbootstrap:\n", 1),
+		"days":        {sec(entry(k1, ", lifetime: 365d")), `bootstrap.publisher_keys[0].lifetime: "365d" is no duration`},
+		"a time":      {sec(entry(k1, ", lifetime: '2027-12-01T00:00:00Z'")), "is no duration"},
+		"in the past": {sec(entry(k1, ", lifetime: -1h")), `"-1h" is no duration`},
+		"zero":        {sec(entry(k1, ", lifetime: 0")), `"0" is no duration`},
+		"expires":     {sec(entry(k1, ", expires: 8760h")), "field expires not found"}, // the CLI's word, not the file's
+		"past the ceiling": {sec(entry(k1, ", lifetime: 9000h")),
+			"bootstrap.publisher_keys[0].lifetime: a key expires within 8784h0m0s (limits.ceilings.publisher_key_lifetime), or never"},
+		"a lowered ceiling": {strings.Replace(sec(entry(k1, ", lifetime: 8760h")), "bootstrap:\n", "limits: { ceilings: { publisher_key_lifetime: 720h } }\nbootstrap:\n", 1),
 			"a key expires within 720h0m0s"},
 		"too many": {strings.Replace(sec(entry(k1, ""), entry(k2, "")), "bootstrap:\n", "limits: { ceilings: { publisher_keys: 1 } }\nbootstrap:\n", 1),
 			"bootstrap.publisher_keys: at most 1 (limits.ceilings.publisher_keys)"},
@@ -617,7 +627,7 @@ func TestBootstrapPublisherKeysConfig(t *testing.T) {
 		})
 	}
 	// a raised ceiling takes a longer key
-	if _, err := Load(write(t, strings.Replace(sec(entry(k1, ", expires: 17520h")), "bootstrap:\n",
+	if _, err := Load(write(t, strings.Replace(sec(entry(k1, ", lifetime: 17520h")), "bootstrap:\n",
 		"limits: { ceilings: { publisher_key_lifetime: 17520h } }\nbootstrap:\n", 1)), nil); err != nil {
 		t.Fatalf("under a raised ceiling: %v", err)
 	}

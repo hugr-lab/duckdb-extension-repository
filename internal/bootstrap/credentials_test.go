@@ -32,7 +32,7 @@ func (en *env) withCredentials(t *testing.T, files ...config.Credential) {
 	}
 	rows := &credential.Rows{Store: en.st, Log: slog.New(slog.DiscardHandler)}
 	en.d.Credentials = &credential.Service{Store: en.st, Authz: authz.ServerAdmin{}, Configured: reg, ClientKey: func() bool { return true },
-		Rows: rows}
+		Rows: rows, Log: slog.New(slog.DiscardHandler)}
 	if en.d.Upstreams != nil {
 		en.d.Upstreams.Credentials = &credential.Resolver{Configured: reg, Rows: rows}
 	}
@@ -138,8 +138,9 @@ func TestBootstrapCredentialChangedLater(t *testing.T) {
 	if err != nil || !res.Already || !res.Changed || res.Applied {
 		t.Fatalf("serve: %+v %v", res, err)
 	}
-	if !strings.Contains(logs.String(), "the section changed after it was applied: nothing is changed") ||
-		!strings.Contains(logs.String(), "changed=credentials") {
+	// a server's section names no tenant (the coordinator's review)
+	if !strings.Contains(logs.String(), "the section changed after it was applied: it is not applied again; change what it made through the API "+
+		"(or -accept)") || !strings.Contains(logs.String(), "changed=credentials") || strings.Contains(logs.String(), "tenant=") {
 		t.Fatalf("the warning: %s", logs.String())
 	}
 	if row, err := en.st.GetCredential(ctx, "vendor"); err != nil || row.ClientID != "kista-mirror" {
@@ -212,6 +213,12 @@ func TestBootstrapCredentialsRefused(t *testing.T) {
 		row.Name = "orphan"
 		refused(t, en, with(row), "orphan", "the upstreams legacy name it already: clear their credential first")
 	})
+	t.Run("a host off egress.hosts", func(t *testing.T) {
+		en := sqliteEnv(t)
+		en.withCredentials(t)
+		en.d.Credentials.Hosts = hostList(t, "up.example") // the prefix's host listed, the endpoint's not
+		refused(t, en, with(vendorRow()), "vendor", "login.example is not on this server's egress host list")
+	})
 	t.Run("the ceiling", func(t *testing.T) {
 		en := sqliteEnv(t)
 		en.withCredentials(t)
@@ -222,7 +229,91 @@ func TestBootstrapCredentialsRefused(t *testing.T) {
 		other.Name = "other"
 		must(t, func() error { _, err := en.d.Credentials.Add(ctx, authz.OSActor(), other.Spec()); return err })
 		refused(t, en, with(vendorRow()), "*", "the server would hold 2 credential rows (at most 1)")
+		// at the ceiling exactly: made (the coordinator's review)
+		store.MaxCredentials = 2
+		if res, err := bootstrap.Run(ctx, en.d, with(vendorRow()), serveOpts); err != nil || !res.Applied ||
+			planned(res.Plan, "credential", "vendor") != bootstrap.Create {
+			t.Fatalf("at the ceiling: %+v %v", res.Plan.Items, err)
+		}
 	})
+}
+
+// Spec 0053 phase 5c-6 (the coordinator's review): a row the server has with other members is refused,
+// naming the first that differs, for each of the six.
+func TestBootstrapCredentialDiff(t *testing.T) {
+	en := sqliteEnv(t)
+	en.withCredentials(t)
+	must(t, func() error { _, err := en.d.Credentials.Add(ctx, authz.OSActor(), vendorRow().Spec()); return err })
+	for member, change := range map[string]func(*config.BootstrapCredential){
+		"prefix":       func(c *config.BootstrapCredential) { c.Prefix = "https://up.example/other/" },
+		"token_url":    func(c *config.BootstrapCredential) { c.TokenURL = "https://login.example/other/token" },
+		"client_id":    func(c *config.BootstrapCredential) { c.ClientID = "another" },
+		"scope":        func(c *config.BootstrapCredential) { c.Scope = "" },
+		"audience":     func(c *config.BootstrapCredential) { c.Audience = "api://repo" },
+		"allow_public": func(c *config.BootstrapCredential) { c.AllowPublic = true },
+	} {
+		row := vendorRow()
+		change(&row)
+		p, err := bootstrap.Check(ctx, en.d, config.Bootstrap{Credentials: []config.BootstrapCredential{row}}, bootstrap.Options{Actor: authz.OSActor()})
+		if it, ok := refusal(p, "credential", "vendor"); err != nil || !ok ||
+			it.Detail != "its "+member+" differs: a credential row of the name exists on the server" {
+			t.Errorf("%s: %+v %v", member, p.Items, err)
+		}
+	}
+	if p, err := bootstrap.Check(ctx, en.d, config.Bootstrap{Credentials: []config.BootstrapCredential{vendorRow()}}, bootstrap.Options{Actor: authz.OSActor()}); err != nil ||
+		planned(p, "credential", "vendor") != bootstrap.Same {
+		t.Fatalf("the same: %+v %v", p.Items, err)
+	}
+}
+
+// Spec 0053 phase 5c-6 (the coordinator's review): the plan checks an upstream naming a row the server
+// has with that row (only a row the section makes is left out of its check): one at another prefix,
+// or a public upstream naming a row without allow_public, is refused with nothing written.
+func TestBootstrapServerRowChecked(t *testing.T) {
+	for name, c := range map[string]struct {
+		row        config.BootstrapCredential
+		visibility string
+		want       string
+	}{
+		"another prefix": {config.BootstrapCredential{Name: "vendor", Prefix: "https://up.example/elsewhere/", TokenURL: "https://login.example/token",
+			ClientID: "c"}, store.Private, "credential vendor is not one this upstream may use"},
+		"no allow_public": {config.BootstrapCredential{Name: "vendor", Prefix: "https://up.example/", TokenURL: "https://login.example/token",
+			ClientID: "c"}, store.Public, "credential vendor does not allow public releases"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			en := sqliteEnv(t)
+			src, fp := newSource(t)
+			b := en.withUpstreams(t, src, fp)
+			en.withCredentials(t)
+			must(t, func() error { _, err := en.d.Credentials.Add(ctx, authz.OSActor(), c.row.Spec()); return err })
+			b.Upstreams[1].Credential, b.Upstreams[1].Visibility = "vendor", c.visibility
+			res, err := bootstrap.Run(ctx, en.d, b, serveOpts)
+			if it, ok := refusal(res.Plan, "upstream", "vendor"); !errors.Is(err, bootstrap.ErrRefused) || !ok || !strings.Contains(it.Detail, c.want) {
+				t.Fatalf("want %q: %v %+v", c.want, err, res.Plan.Items)
+			}
+			if _, err := en.st.GetTenant(ctx, "acme"); !errors.Is(err, store.ErrNotFound) || len(en.upstreams(t)) != 0 {
+				t.Fatalf("written before the refusal: %v", err)
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 5c-6 (the coordinator's review): the plan lists its items in the order the apply
+// writes them: the rows, then the upstreams, then the channels.
+func TestBootstrapPlanOrder(t *testing.T) {
+	en := sqliteEnv(t)
+	src, fp := newSource(t)
+	b := en.withUpstreams(t, src, fp)
+	en.withCredentials(t)
+	b.Credentials = []config.BootstrapCredential{vendorRow()}
+	b.Upstreams[1].Credential = "vendor"
+	p, err := bootstrap.Check(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, u, ch := itemIndex(p, "credential", "vendor"), itemIndex(p, "upstream", "vendor"), itemIndex(p, "channel", "prod"); r < 0 || r > u || u > ch {
+		t.Fatalf("the order: row %d, upstream %d, channel %d: %v", r, u, ch, p.Items)
+	}
 }
 
 // Spec 0053 phase 5c-6 (spec 0051's rule): a section without a tenant is the server's (versions,

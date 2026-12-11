@@ -268,9 +268,14 @@ func applied(ctx context.Context, d Deps, digest, section string, o Options) (Re
 	}
 	if o.Actor.Kind == authz.ActorSystem {
 		if rec.SeenDigest != digest {
-			// nothing is changed: a credential row, a key or a grant stays as made (spec 0053 phase 5c-6)
-			d.Log.Warn("bootstrap: the section changed after it was applied: nothing is changed; change what it made through the API",
-				"tenant", rec.Tenant, "changed", changedFields(rec.Section, section))
+			// it is not applied again: a credential row, a key or a grant stays as made (spec 0053 phase
+			// 5c-6); a server's section names no tenant
+			args := []any{"changed", changedFields(rec.Section, section)}
+			if rec.Tenant != "" {
+				args = append([]any{"tenant", rec.Tenant}, args...)
+			}
+			d.Log.Warn("bootstrap: the section changed after it was applied: it is not applied again; change what it made through the API "+
+				"(or -accept)", args...)
 			if err := d.Store.SeeBootstrap(ctx, digest); err != nil {
 				return res, true, err
 			}
@@ -516,6 +521,18 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 			item("audience", aud, Refused, "it is another tenant's")
 		}
 	}
+	// the server's credential rows, then its upstreams, in the order the apply makes them (the
+	// coordinator's review of 5c-6): before the channels. A tenant the bootstrap did not make, without
+	// -adopt, is refused below whatever its upstreams are: the sources are not read then, so the
+	// refusal is the answer, not a wait on the network
+	rows, err := checkCredentials(ctx, d, b, o, item)
+	if err != nil {
+		return p, err
+	}
+	readSources := !p.TenantExists || p.Resumed || o.Adopt
+	if err := checkUpstreams(ctx, d, b, o, p.TenantExists, readSources, rows, item); err != nil {
+		return p, err
+	}
 	// channels, their versions and keys; a fingerprint once in the whole section
 	fingerprints := map[string]string{}
 	for _, cb := range b.Channels {
@@ -681,16 +698,6 @@ func Check(ctx context.Context, d Deps, b config.Bootstrap, o Options) (Plan, er
 		tn = &t
 	}
 	if err := checkKeys(ctx, d, b, tn, item); err != nil {
-		return p, err
-	}
-	rows, err := checkCredentials(ctx, d, b, o, item)
-	if err != nil {
-		return p, err
-	}
-	// a tenant the bootstrap did not make, without -adopt, is refused below whatever its upstreams
-	// are: the sources are not read then, so the refusal is the answer, not a wait on the network
-	readSources := !p.TenantExists || p.Resumed || o.Adopt
-	if err := checkUpstreams(ctx, d, b, o, p.TenantExists, readSources, rows, item); err != nil {
 		return p, err
 	}
 	if err := checkTakes(ctx, d, b, p.TenantExists, item); err != nil {
@@ -980,7 +987,7 @@ func apply(ctx context.Context, d Deps, b config.Bootstrap, digest, section stri
 		if err != nil || p.action("publisher-key", pk.Fingerprint) != Create {
 			continue // the plan refused what does not parse
 		}
-		life, err := kb.Lifetime()
+		life, err := kb.LifetimeDuration()
 		if err != nil {
 			return res, err
 		}
@@ -1379,10 +1386,13 @@ func credentialDiff(cur store.Credential, want credspec.Spec) string {
 }
 
 // checkKeys plans the tenant's publisher keys (spec 0053 phase 5c-6), by fingerprint: one the tenant
-// holds unexpired is Same, one it holds expired is Refused (an expired key is not renewed in place:
-// publishing.md), an absent one Create, with an expiry within limits.ceilings.publisher_key_lifetime
-// in force; every key the section would make counts against limits.ceilings.publisher_keys with the
-// tenant's, as AddPublisherKey counts them. tenant is nil when it is made by the apply.
+// holds is Same, expired too (not renewed: the section rotates it with a new key; an expired key
+// never blocks an apply); an absent one Create, with a lifetime within
+// limits.ceilings.publisher_key_lifetime in force, unless the tenant removed it as stolen
+// (take_back_since), which is Refused: a stolen key is never added again, as long as the removal's
+// event is kept (events.retention). Every key the section would make counts against
+// limits.ceilings.publisher_keys with the tenant's, as AddPublisherKey counts them (the
+// coordinator's review of 5c-6). tenant is nil when it is made by the apply.
 func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Tenant, item itemFunc) error {
 	if len(b.PublisherKeys) == 0 {
 		return nil
@@ -1399,6 +1409,7 @@ func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Te
 	}
 	now := d.Store.Now()
 	expired := func(k store.PublisherKey) bool { return !k.ExpiresAt.IsZero() && !k.ExpiresAt.After(now) }
+	var removed map[string]keyRemoval // read once, when a key is absent from a tenant that exists
 	making := 0
 	for i, kb := range b.PublisherKeys {
 		pk, err := auth.ParsePublicKey(kb.PublicKey)
@@ -1406,23 +1417,35 @@ func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Te
 			item("publisher-key", fmt.Sprintf("publisher_keys[%d]", i), Refused, "%v", err)
 			continue
 		}
-		life, err := kb.Lifetime()
+		life, err := kb.LifetimeDuration()
 		j := slices.IndexFunc(have, func(k store.PublisherKey) bool { return k.Fingerprint == pk.Fingerprint })
+		if err == nil && j < 0 && tenant != nil && removed == nil {
+			if removed, err = keyRemovals(ctx, d, tenant.ID); err != nil {
+				return err
+			}
+		}
+		r := removed[pk.Fingerprint]
 		switch {
 		case err != nil:
 			item("publisher-key", pk.Fingerprint, Refused, "%v", err)
 		case j >= 0 && expired(have[j]):
-			item("publisher-key", pk.Fingerprint, Refused, "the tenant holds it expired (%s): an expired key is not renewed in place; "+
-				"remove it to add it again", have[j].ExpiresAt.UTC().Format(time.RFC3339))
+			item("publisher-key", pk.Fingerprint, Same, "expired %s: not renewed; rotate it (a new key in the section)",
+				have[j].ExpiresAt.UTC().Format(time.RFC3339))
 		case j >= 0:
 			item("publisher-key", pk.Fingerprint, Same, "%s", pk.Title)
+		case !r.stolen.IsZero():
+			item("publisher-key", pk.Fingerprint, Refused, "removed as stolen at %s: take it out of the section",
+				r.stolen.UTC().Format(time.RFC3339))
 		case life > store.MaxKeyLifetime:
 			item("publisher-key", pk.Fingerprint, Refused, "a key expires within %s (limits.ceilings.publisher_key_lifetime), or never",
 				store.MaxKeyLifetime)
+		case !r.at.IsZero():
+			making++
+			item("publisher-key", pk.Fingerprint, Create, "removed %s by %s; added again", r.at.UTC().Format(time.RFC3339), r.actor)
 		default:
 			making++
 			if life > 0 {
-				item("publisher-key", pk.Fingerprint, Create, "%s, expires %s after the apply", pk.Title, life)
+				item("publisher-key", pk.Fingerprint, Create, "%s, a lifetime of %s from the apply", pk.Title, life)
 			} else {
 				item("publisher-key", pk.Fingerprint, Create, "%s, never expires", pk.Title)
 			}
@@ -1444,6 +1467,48 @@ func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Te
 			2*store.MaxPublisherKeys)
 	}
 	return nil
+}
+
+// keyRemoval is what the tenant's events say of a publisher key's removals: the latest one (its time
+// and actor), and the latest removed as stolen (take_back_since), zero for none.
+type keyRemoval struct {
+	at, stolen time.Time
+	actor      string
+}
+
+// keyRemovals reads a tenant's publisher.key.remove events, by fingerprint, newest first, page by
+// page: as far back as events.retention keeps them.
+func keyRemovals(ctx context.Context, d Deps, tenantID string) (map[string]keyRemoval, error) {
+	const page = 500
+	out := map[string]keyRemoval{}
+	f := store.EventFilter{Kind: "publisher.key.remove", Limit: page}
+	for {
+		evs, err := d.Store.ListEvents(ctx, tenantID, f)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range evs {
+			var data struct {
+				Fingerprint   string `json:"fingerprint"`
+				TakeBackSince string `json:"take_back_since"`
+			}
+			if json.Unmarshal([]byte(e.Data), &data) != nil || data.Fingerprint == "" {
+				continue
+			}
+			r := out[data.Fingerprint]
+			if r.at.IsZero() {
+				r.at, r.actor = e.At, e.Actor
+			}
+			if data.TakeBackSince != "" && r.stolen.IsZero() {
+				r.stolen = e.At
+			}
+			out[data.Fingerprint] = r
+		}
+		if len(evs) < page {
+			return out, nil
+		}
+		f.AfterAt, f.AfterID = evs[len(evs)-1].At, evs[len(evs)-1].ID
+	}
 }
 
 // serverUpstream reads the server's live upstream of a name; nil when there is none.

@@ -64,22 +64,23 @@ func (c BootstrapCredential) Spec() credspec.Spec {
 // public key line, and how long it lasts from the apply.
 type BootstrapPublisherKey struct {
 	PublicKey string `yaml:"public_key" json:"public_key,omitempty"`
-	// Expires is a Go duration counted from the apply (8760h, a year), as every duration of the
-	// configuration is: not the CLI's 365d, nor a time, which the section, kept in the file, would
-	// pass; none: the key never expires.
-	Expires string `yaml:"expires" json:"expires,omitempty"`
+	// Lifetime is a Go duration counted from the apply (8760h, a year), as every duration of the
+	// configuration is and as limits.ceilings.publisher_key_lifetime bounds it (the coordinator's
+	// review of 5c-6: not the CLI's -expires 365d, nor a time, which the section, kept in the file,
+	// would pass); none: the key never expires.
+	Lifetime string `yaml:"lifetime" json:"lifetime,omitempty"`
 }
 
-// Lifetime is how long the key lasts from the apply; 0 when the section names none (it never
+// LifetimeDuration is how long the key lasts from the apply; 0 when the section names none (it never
 // expires).
-func (k BootstrapPublisherKey) Lifetime() (time.Duration, error) {
-	if k.Expires == "" {
+func (k BootstrapPublisherKey) LifetimeDuration() (time.Duration, error) {
+	if k.Lifetime == "" {
 		return 0, nil
 	}
-	d, err := time.ParseDuration(k.Expires)
+	d, err := time.ParseDuration(k.Lifetime)
 	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%w: expires %q is no duration after the apply: 8760h for a year; none for a key that never expires",
-			store.ErrInvalid, k.Expires)
+		return 0, fmt.Errorf("%w: lifetime %q is no duration: 8760h for a year; none for a key that never expires", store.ErrInvalid,
+			k.Lifetime)
 	}
 	return d, nil
 }
@@ -261,8 +262,8 @@ func (g BootstrapGrant) shownType() string {
 // Defaulted is the section with its defaults filled in: the console's scopes; a channel's hold
 // written as Go prints the duration (24h0m0s), a follow's mode (auto) and a rule's (manual), as the
 // API defaults them; an upstream's mode (mirror) and visibility (private, whatever takes it: spec
-// 0053 phase 5c-5); a publisher key's expiry written as Go prints the duration (8760h0m0s, spec 0053
-// phase 5c-6). Its digest is taken from it, so writing a default out, or a duration otherwise, is no
+// 0053 phase 5c-5); a publisher key's lifetime written as Go prints the duration (8760h0m0s, spec
+// 0053 phase 5c-6). Its digest is taken from it, so writing a default out, or a duration otherwise, is no
 // change.
 func (b Bootstrap) Defaulted() Bootstrap {
 	if b.Issuer != nil && b.Issuer.Console != nil {
@@ -295,8 +296,8 @@ func (b Bootstrap) Defaulted() Bootstrap {
 	if len(b.PublisherKeys) > 0 {
 		ks := slices.Clone(b.PublisherKeys)
 		for i, k := range ks {
-			if d, err := k.Lifetime(); err == nil && k.Expires != "" {
-				ks[i].Expires = d.String()
+			if d, err := k.LifetimeDuration(); err == nil && k.Lifetime != "" {
+				ks[i].Lifetime = d.String()
 			}
 		}
 		b.PublisherKeys = ks
@@ -558,7 +559,7 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 
 // validateBootstrapKeys checks the tenant's publisher keys (spec 0053 phase 5c-6) as tenant
 // publisher-key add checks a key: an ssh-ed25519 or ecdsa-sha2-nistp256 line, a fingerprint once,
-// an expiry a duration after the apply within limits.ceilings.publisher_key_lifetime, at most
+// a lifetime a duration from the apply within limits.ceilings.publisher_key_lifetime, at most
 // limits.ceilings.publisher_keys of them. What the tenant holds is the plan's.
 func validateBootstrapKeys(bad func(string, ...any), b Bootstrap, ceil store.Ceilings, once func(what, v string)) {
 	if len(b.PublisherKeys) > ceil.PublisherKeys {
@@ -571,12 +572,12 @@ func validateBootstrapKeys(bad func(string, ...any), b Bootstrap, ceil store.Cei
 		} else {
 			once("publisher key", pk.Fingerprint)
 		}
-		switch d, err := k.Lifetime(); {
+		switch d, err := k.LifetimeDuration(); {
 		case err != nil:
-			bad("%s.expires: %q is no duration after the apply: 8760h for a year, as every duration here (not the CLI's 365d); "+
-				"none for a key that never expires", where, k.Expires)
+			bad("%s.lifetime: %q is no duration: 8760h for a year, as every duration here (not the CLI's 365d); "+
+				"none for a key that never expires", where, k.Lifetime)
 		case d > ceil.PublisherKeyLifetime:
-			bad("%s.expires: a key expires within %s (limits.ceilings.publisher_key_lifetime), or never", where, ceil.PublisherKeyLifetime)
+			bad("%s.lifetime: a key expires within %s (limits.ceilings.publisher_key_lifetime), or never", where, ceil.PublisherKeyLifetime)
 		}
 	}
 }
