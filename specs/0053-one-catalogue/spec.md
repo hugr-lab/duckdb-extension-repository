@@ -4118,7 +4118,7 @@ to four times the first estimates *(coordinator, review)*.
      upstreams:
        - { name: vendor, kind: repository, prefix: https://repo.example/acme/prod, keys: ["sha256:…"], credential: vendor, platforms: [linux_amd64], extensions: [ { name: acl } ] }
      publisher_keys:                  # the tenant's
-       - { public_key: "ssh-ed25519 AAAA… ci", expires: 365d }
+       - { public_key: "ssh-ed25519 AAAA… ci", expires: 365d }   # superseded in 5c-6: lifetime, a Go duration (8760h)
    ```
 
    - **A section without a tenant** *(owner, 2026-12-10; replaces P38 and P51)*. On a single-tenant
@@ -4167,137 +4167,192 @@ to four times the first estimates *(coordinator, review)*.
    - **Enterest**: "Connect your own kista" may print a bootstrap section (`credentials`,
      `upstreams`, a channel's `follows`) for an own kista's first start beside the paste block (5c-7).
    - *As built* (*implemented, 2026-12-11*; choices the plan left open are marked *(drafting)*, the
-     coordinator's brief *(coordinator, brief)*; about 560 lines of Go written and 170 removed (150 of
-     them the grammar moved to `credspec`), 920 in tests, 150 and 35 in the docs: under the plan's
-     estimate, the services being reused):
+     coordinator's brief *(coordinator, brief)*, the two reviews' decisions *(coordinator, review)*:
+     no blocker; about 630 lines of Go written and 180 removed (150 of them the grammar moved to
+     `credspec`), 1,170 in tests, 180 and 40 in the docs: under the plan's estimate, the services
+     being reused):
      - **Configuration** (`internal/config/bootstrap.go`): `Bootstrap` gains `Credentials
        []BootstrapCredential` (`name`, `prefix`, `token_url`, `client_id`, `scope`, `audience`,
-       `allow_public`) and `PublisherKeys []BootstrapPublisherKey{PublicKey, Expires}`, both
-       `omitempty`, so a section that names neither keeps its digest. **One grammar for a row**: the
-       member checks of `credential.Service` moved to a package of their own,
-       `internal/credential/credspec` (`Check`, `Name`, `Reserved`), as `upspec` holds an upstream's,
-       so the configuration checks a section's row with the service's own code; `credential.Spec` is
-       `credspec.Spec` and `config.ReservedCredentialName` is `credspec.Reserved`.
+       `allow_public`) and `PublisherKeys []BootstrapPublisherKey{PublicKey, Lifetime}`, both
+       `omitempty`, so a section that names neither keeps its digest. **A row is the API's row**, one
+       `prefix` and no `kind`, not a file entry of `upstreams.credentials` (`prefixes`, `kind`), and
+       `configuration.md` says so *(coordinator, review)*. **One grammar for a row**: the member
+       checks of `credential.Service` moved to a package of their own, `internal/credential/credspec`
+       (`Check`, `Name`, `Reserved`), as `upspec` holds an upstream's, so the configuration checks a
+       section's row with the service's own code; `credential.Spec` is `credspec.Spec`, and
+       `config.ReservedCredentialName` went: `credspec.Reserved` is used *(coordinator, review)*.
        `validateBootstrapCredentials` refuses a section with `credentials` without
        `upstreams.client_key`, a row of an entry's name of `upstreams.credentials` (one name space),
-       `client-key`, a member `credspec.Check` refuses (`http` to loopback only with the dev profile's
-       `egress.allow_loopback_http`, as the service's `AllowHTTP`), a name twice, a token endpoint or a
-       prefix off `egress.hosts` when enforced, and more rows than `limits.ceilings.credentials`; a
-       section's upstream naming one of its rows is checked as one naming a file entry (the prefix
-       covered, `allow_public` for a public upstream). `validateBootstrapKeys` refuses a line
-       `auth.ParsePublicKey` refuses (`ssh-ed25519` or `ecdsa-sha2-nistp256` only), a fingerprint
-       twice, an `expires` that is no positive Go duration, one past
-       `limits.ceilings.publisher_key_lifetime`, and more keys than `limits.ceilings.publisher_keys`.
-     - **`expires` is a Go duration counted from the apply** *(drafting; the coordinator's brief:
-       consistent with 5c-5's hold)*: `8760h`, a year, as every duration of the configuration; the
-       CLI's `365d` is its own dialect and an RFC 3339 time is the API's (`expires_at`), both refused
-       here. A time is refused because the section stays in the file: once it passed, every later
-       start would refuse the configuration (the plan's "one in the past refused at load" would turn
-       into a server that does not start a year later); a duration counted from the apply cannot pass.
-       "In the past" is a duration of `0` or less, refused; no `expires` is a key that never expires.
-       `Defaulted` writes it as Go prints it (`8760h0m0s`), so `525600m` is no change of the digest.
+       `client-key`, a member `credspec.Check` refuses (`token_url` `http` to loopback only with the
+       dev profile's `egress.allow_loopback_http`, as the service's `AllowHTTP`; `prefix` https), a
+       name twice, a token endpoint or a prefix off `egress.hosts` when enforced, and more rows than
+       `limits.ceilings.credentials`; a section's upstream naming one of its rows is checked as one
+       naming a file entry (the prefix covered, `allow_public` for a public upstream).
+       `validateBootstrapKeys` refuses a line `auth.ParsePublicKey` refuses (`ssh-ed25519` or
+       `ecdsa-sha2-nistp256` only), a fingerprint twice, a `lifetime` that is no positive Go
+       duration, one past `limits.ceilings.publisher_key_lifetime`, and more keys than
+       `limits.ceilings.publisher_keys`. The checks at load run against the configuration's own
+       settings, so a lowered ceiling, a narrowed `egress.hosts` or a removed `upstreams.client_key`
+       can refuse a later start of a section applied long ago; `configuration.md` says so, and that
+       the section is edited to recover *(coordinator, review)*.
+     - **`lifetime`, a Go duration counted from the apply** *(coordinator, review: the format
+       freezes at the release; the first build's `expires`, *(drafting)*, read as an absolute time)*:
+       `8760h`, a year, as every duration of the configuration and as
+       `limits.ceilings.publisher_key_lifetime` bounds it; the CLI's `-expires 365d|RFC 3339` and the
+       API's `expires_at` stay theirs; a member `expires` is an unknown key. A time is refused because
+       the section stays in the file: once it passed, every later start would refuse the
+       configuration (the plan's "one in the past refused at load" would turn into a server that does
+       not start a year later). A lifetime of `0` or less is refused; none is a key that never
+       expires. `Defaulted` writes it as Go prints it (`8760h0m0s`), so `525600m` is no change of the
+       digest. P41 and the plan's example above are amended so.
      - **The tenant's parts** (`tenantParts`) count `publisher_keys`; `Set` counts `credentials`. So on
        a single-tenant server a section naming keys without a tenant is `T`'s, on a multi-tenant one
        it needs `tenant.name` (the refusal names "publisher keys" and the server's section "(versions,
        upstreams and credentials)"), and a section of `credentials` alone is the server's on either.
-     - **The plan** (`internal/bootstrap/bootstrap.go`): `checkCredentials` plans `credential <name>`
-       before the upstreams, in a server's section and a tenant's: a row of the name with the
-       section's members is `same`; one that differs is refused, naming the member (`its scope differs:
-       a credential row of the name exists on the server`; `credentialDiff`: prefix, token_url,
-       client_id, scope, audience, allow_public); an absent one is checked by
-       `credential.Service.CheckAdd` (new: `Add`'s own checks of the row, writing nothing: the
-       grammar, a file entry's name, the client key, `egress.hosts`), refused while an upstream names
-       its name already (`the upstreams <names> name it already: clear their credential first`, as
-       `Add`'s no adoption), else `create`; every row it would make counts with the server's against
-       `limits.ceilings.credentials` (`credential *`: `the server would hold N credential rows (at
-       most M)`). It answers the rows it makes: **`checkUpstreams` checks a section's upstream naming
-       one of them without its credential** (`CheckSource` and `CheckAddAll` read a row that does not
-       exist yet), the configuration having checked it as a file entry's, and `Upstreams.Add` checks
-       it again once the row is made. `checkKeys` plans `publisher-key <fingerprint>` after the
-       grants: a key the tenant holds unexpired is `same`, one it holds expired is refused (`the
-       tenant holds it expired (<time>): an expired key is not renewed in place; remove it to add it
-       again`, as `publishing.md` has it), an absent one `create` (`<title>, expires 8760h0m0s after
-       the apply`, or `never expires`), one past the lifetime ceiling in force refused, and the keys it
-       would add counted with the tenant's against `limits.ceilings.publisher_keys` and twice it, as
+     - **The plan in the apply's order** *(coordinator, review)*: versions, the tenant, its limits and
+       audiences, then the server's rows and upstreams, then the channels, the issuer, the grants, the
+       keys and what the channels take, so `-dry-run` reads as the writes go.
+     - **Rows** (`checkCredentials`): `credential <name>`, in a server's section and a tenant's: a row
+       of the name with the section's members is `same`; one that differs is refused, naming the
+       member (`its scope differs: a credential row of the name exists on the server`;
+       `credentialDiff`: prefix, token_url, client_id, scope, audience, allow_public); an absent one is
+       checked by `credential.Service.CheckAdd` (new: `Add`'s own checks of the row, writing nothing:
+       the grammar, a file entry's name, the client key, `egress.hosts`, a host off it refused, not
+       an error), refused while an upstream names its name already (`the upstreams <names> name it
+       already: clear their credential first`, as `Add`'s no adoption), else `create`; every row it
+       would make counts with the server's against `limits.ceilings.credentials` (`credential *`: `the
+       server would hold N credential rows (at most M)`; at the ceiling exactly, made). It answers the
+       rows it makes: **`checkUpstreams` checks a section's upstream naming one of them without its
+       credential** (`CheckSource` and `CheckAddAll` read a row that does not exist yet), the
+       configuration having checked it as a file entry's, and `Upstreams.Add` checks it again once
+       the row is made; an upstream naming a row the server has is checked with it (another prefix,
+       or no `allow_public` for a public upstream, refused).
+     - **Keys** (`checkKeys`): `publisher-key <fingerprint>`, after the grants. A key the tenant holds
+       is `same`; **an expired one too** (`expired <time>: not renewed; rotate it (a new key in the
+       section)`), so an expired key never blocks a re-apply or a `serve` after `-rearm`
+       *(coordinator, review: the first build refused it)*. An absent one is `create` (`<title>, a
+       lifetime of 8760h0m0s from the apply`, or `never expires`), one past the lifetime ceiling in
+       force refused, and the keys it would add counted with the tenant's against
+       `limits.ceilings.publisher_keys` (its unexpired keys) and twice it (all of them), as
        `InsertPublisherKey` counts them (`publisher-key *`), so the apply never meets a refusal.
-       `Deps.Credentials` is the server's `credential.Service`, which `app.BootstrapDeps` passes.
+       **A key removed as stolen is never added again** *(coordinator, review)*: for a key absent
+       from a tenant that exists, `keyRemovals` reads the tenant's `publisher.key.remove` events,
+       newest first, page by page (500); one removed with `take_back_since` is refused (`removed as
+       stolen at <time>: take it out of the section`), and `-rearm` then `-adopt` (or `serve` after
+       `-rearm`) refuses the section until it is; one removed without it is `create` (`removed <time>
+       by <actor>; added again`), as a revoked grant is. The guard holds within
+       `events.retention`: past it the removal's event is gone and the key would be added again, so
+       `security.md` says to take a stolen key out of the section.
      - **The apply**: the rows after the audiences and before the upstreams, through
-       `credential.Service.Add` (`credential.add`, a server event, as `system:bootstrap`); the keys
-       after the grants, through `tenants.AuthAdmin.AddPublisherKey`, the expiry the store's clock
-       plus the duration, whatever `publishers.tenant_keys` says (its refusal is a tenant principal's
-       only: the bootstrap's actor is the system's or the OS's). The record's `created` names
-       `credential` and `publisher-key`. Rows and keys, like upstreams, are creates a tenant's section
-       needs `-adopt` for in a tenant the bootstrap did not make.
-     - **A server's section and `-adopt`**: it plans its versions, rows and upstreams and has no
-       tenant, so `-adopt` changes nothing for it (the plan with and without it the same), and after
-       `-rearm` its next apply, `serve`'s too, makes what is absent without it. Its `bootstrap.apply`,
-       `bootstrap.accept` and `bootstrap.rearm` are server events with the subject `server`.
+       `credential.Service.Add` (`credential.add`, a server event); the keys after the grants,
+       through `tenants.AuthAdmin.AddPublisherKey`, the expiry the store's clock plus the lifetime,
+       whatever `publishers.tenant_keys` says (its refusal is a tenant principal's only), each as the
+       bootstrap's actor: `system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`, as
+       the docs and spec 0023's line say *(coordinator, review)*. The record's `created` names
+       `credential` and `publisher-key`. `Deps.Credentials` is the server's `credential.Service`,
+       which `app.BootstrapDeps` passes.
+     - **`-adopt`**: rows and keys, like upstreams (5b-6), are creates a tenant's section needs
+       `-adopt` for in a tenant the bootstrap did not make *(coordinator, review: accepted)*. A
+       server's section plans its versions, rows and upstreams and has no tenant, so `-adopt` changes
+       nothing for it (the plan with and without it the same), and after `-rearm` its next apply,
+       `serve`'s too, makes what is absent without it. Its `bootstrap.apply`, `bootstrap.accept` and
+       `bootstrap.rearm` are server events with the subject `server`.
      - **The trap** (P39): a section is applied once, so a credential changed in it later changes no
-       row. `serve`'s warning names it: `bootstrap: the section changed after it was applied: nothing
-       is changed; change what it made through the API`, now with `changed=<fields>`
-       (`changedFields`, as the CLI's error names them) *(drafting)*; the CLI's error says "change
-       what it made through the API, or kista admin bootstrap -accept" (it said "the tenant", wrong for
-       a server's section).
+       row. `serve`'s warning: `bootstrap: the section changed after it was applied: it is not
+       applied again; change what it made through the API (or -accept)`, with `changed=<fields>`
+       (`changedFields`, as the CLI's error names them), and `tenant=` only for a tenant's section
+       *(coordinator, review)*; the CLI's error says "change what it made through the API, or kista
+       admin bootstrap -accept" (it said "the tenant", wrong for a server's section). A row's prefix
+       never changes: the docs say to remove the row and add another.
      - **Routes, CLI, console, deploy**: none; `kista admin bootstrap -dry-run` prints the new items.
        The Bicep template, the Marketplace form and `managed-app-live.sh` write no member that changed.
+     - **Enterest** *(coordinator, review)*: none in this pull request. 5c-7's "Connect your own
+       kista" may print a section's `credentials` (`name`, `prefix`, `token_url`, `client_id`) and
+       name the setting `upstreams.client_key` the operator sets.
      - **Docs**: `configuration.md#bootstrap` (whose section it is, with `publisher_keys` and
-       `credentials`; the example's rows and keys, its upstream naming the row; the refusals; "Credential
-       rows" with the trap; "Publisher keys" with `expires` and `-rearm` re-adding a removed key; a
-       server's section and `-adopt`; the digest's `expires`; the validation; no secret), the
-       `upstreams.credentials` and `upstreams.client_key` rows; `upstreams.md` ("From the bootstrap"
-       and "Credential rows": a row from the section, made once, an example); `publishing.md` (a key
-       from the bootstrap, `-rearm`; the expiry's three forms); `signing-keys.md#the-client-key` (the
-       section's rows; refused without the key); `security.md` (the bootstrap adding keys whatever
-       `tenant_keys` says, a stolen key taken out of the section; rows from the configuration);
-       `administration/commands.md` (`-adopt` and a server's section); `upgrading.md` (the section of
-       5c-6, first of the release's). Specs 0020, 0023, 0024, 0049 and 0051 have their "Changed by 0053
-       (phase 5c-6)" lines, and the changes table its 0013/0020/0024, 0023, 0049 and 0051 rows.
+       `credentials`; the example's rows and keys, its upstream naming the row; the refusals, a key
+       removed as stolen among them; "Credential rows": the API's shape, not a file entry's, the
+       trap, a prefix never changed; "Publisher keys": `lifetime`, an expired key `same`, `-rearm`
+       re-adding a removed key but not a stolen one, within `events.retention`; the bootstrap's
+       actor; a server's section and `-adopt`; the digest's `lifetime`; the validation against the
+       current settings, `token_url` and `prefix` apart; no secret), the `upstreams.credentials`
+       (no "a bootstrap's upstream") and `upstreams.client_key` rows; `upstreams.md` ("The file's
+       credentials" without "a bootstrap's upstream"; "From the bootstrap" and "Credential rows": a
+       row from the section, made once, the prefix, an example whose tenant-less `channels` load on a
+       single-tenant server); `publishing.md` (a key from the bootstrap: `lifetime`, an expired key,
+       a stolen key; the expiry's three forms); `signing-keys.md#the-client-key` (the section's rows;
+       refused without the key); `security.md` (a stolen key not added again while its event is
+       kept; rows from the configuration); `administration/commands.md` (`-adopt` and `-rearm` for a
+       server's section); `upgrading.md` (the section of 5c-6, first of the release's). Specs 0020,
+       0023, 0024, 0049 and 0051 have their "Changed by 0053 (phase 5c-6)" lines, and the changes
+       table its 0013/0020/0024, 0023, 0049 and 0051 rows.
      - **Tests**: `internal/config`: `TestBootstrapCredentialsConfig` (rows loaded with every member, a
        section of them alone the server's on both flavours, an upstream naming one and public with
-       `allow_public`; sixteen refusals: no client key, a file entry's name, `client-key`, the name's
-       grammar, twice, an `http` endpoint, a query, an `http` prefix, no client id, a scope, an unknown
-       `kind`, the endpoint's and the prefix's host off `egress.hosts`, the ceiling, an upstream at
-       another prefix, a public upstream without `allow_public`; the JSON of a section without them),
-       `TestBootstrapPublisherKeysConfig` (two keys, `T`'s on a single-tenant server; `8760h` written
-       `8760h0m0s`, `525600m` the same digest; eleven refusals: malformed, RSA, a fingerprint twice,
-       `365d`, a time, `-1h`, `0`, past the default ceiling, past a lowered one, too many, no tenant on
-       a multi-tenant server; a raised ceiling taking `17520h`); `TestTemplateBootstraps` loads
-       `configuration.md`'s example with a client key and a generated key in place of its placeholder.
+       `allow_public`; an `http` token endpoint on loopback in the dev profile; seventeen refusals:
+       no client key, a file entry's name, `client-key`, the name's grammar, twice, an `http`
+       endpoint, an `http://127.0.0.1` endpoint outside the dev profile, a query, an `http` prefix,
+       no client id, a scope, an unknown `kind`, the endpoint's and the prefix's host off
+       `egress.hosts`, the ceiling, an upstream at another prefix, a public upstream without
+       `allow_public`; the JSON of a section without them), `TestBootstrapPublisherKeysConfig` (two
+       keys, `T`'s on a single-tenant server; `8760h` written `8760h0m0s`, `525600m` the same digest;
+       twelve refusals: malformed, RSA, a fingerprint twice, `365d`, a time, `-1h`, `0`, a member
+       `expires`, past the default ceiling, past a lowered one, too many, no tenant on a multi-tenant
+       server; a raised ceiling taking `17520h`); `TestTemplateBootstraps` loads `configuration.md`'s
+       example with a client key and a generated key in place of its placeholder.
        `internal/bootstrap`: `credentials_test.go`: `TestBootstrapCredentials` (every engine: the row
        planned before the upstream naming it, made first with its server event before
        `upstream.add`, the upstream naming it, `created`; re-armed and adopted, `same`; a row changed
        over the API since refused, nothing written), `TestBootstrapCredentialChangedLater` (the trap:
-       the warning naming `credentials`, the row unchanged, the CLI's `ErrChanged`),
-       `TestBootstrapCredentialsRefused` (a file entry's name, no client key, a member, an upstream
-       naming the name already, the ceiling: each refused with no tenant and no record),
-       `TestBootstrapServerOnly` (every engine: the plan the same with `-adopt`; applied, recorded
-       without a tenant, `bootstrap.apply` and `credential.add` at the server; accepted and re-armed
-       there; a second row made by the re-armed apply without `-adopt`; and on SQLite a single-tenant
-       server's section of a channel and a key without a tenant, loaded by `config.Load`, applied as
-       `main`'s); `keys_test.go`: `TestBootstrapPublisherKeys` (every engine, `tenant_keys` off: two
-       keys made, one expiring a year after the apply, the other never, `publisher.key.add` as
-       `system:bootstrap`; re-armed, `same`; one removed by an administrator refused without `-adopt`
-       and added again with it; a year later, the expired one refused with nothing written) and
-       `TestBootstrapPublisherKeyCeilings` (a lowered lifetime and count refused at plan time, nothing
-       written). `internal/app`: `TestBootstrapDepsCredentials` (the server's credential service; a
-       section's row made through it). e2e **`TestUpstreamCredentialRow`** (P52, hermetic: a bench
-       token endpoint on loopback TLS taking `private_key_jwt` for `client_credentials`, the client
-       key's public key registered there, verifying the RS256 assertion, its `iss`, `sub`, `aud` and
-       `exp`; the section's row, allowing public releases, and its upstream at another kista's
-       private channel, whose tenant grants `install` to the principal the endpoint's token names;
-       the bootstrap asks no token; the first run asks one and lands the cell; the mirrored release
-       public, re-signed; DuckDB at the pin installs and loads it from the mirror; no wait on a real
-       timeout).
+       the warning naming `credentials` and no tenant, the row unchanged, the CLI's `ErrChanged`),
+       `TestBootstrapCredentialsRefused` (a file entry's name, no client key, a member, a host off
+       `egress.hosts`, an upstream naming the name already, the ceiling: each refused with no tenant
+       and no record; at the ceiling exactly, made), `TestBootstrapCredentialDiff` (each of the six
+       members refused by its name; the same row `same`), `TestBootstrapServerRowChecked` (an
+       upstream naming a row the server has at another prefix, and a public one naming a row
+       without `allow_public`: refused, nothing written), `TestBootstrapPlanOrder` (the row, then
+       the upstream, then the channel), `TestBootstrapServerOnly` (every engine: the plan the same
+       with `-adopt`; applied, recorded without a tenant, `bootstrap.apply` and `credential.add` at
+       the server; accepted and re-armed there; a second row made by the re-armed apply without
+       `-adopt`; and on SQLite a single-tenant server's section of a channel and a key without a
+       tenant, loaded by `config.Load`, applied as `main`'s); `keys_test.go`:
+       `TestBootstrapPublisherKeys` (every engine, `tenant_keys` off: two keys made, one expiring a
+       year after the apply, the other never, `publisher.key.add` as `system:bootstrap`, both in
+       `created`; re-armed, `same`; one removed by an administrator refused without `-adopt` and added
+       again with it, the plan naming the removal's time and actor; a year later the expired one
+       `same`, not renewed, the apply going on), `TestBootstrapStolenKey` (every engine: a key removed
+       with `take_back_since`, its event behind 500 later removals, refused by `-adopt` and by
+       `serve` with nothing written; taken out of the section, applied) and
+       `TestBootstrapPublisherKeyCeilings` (a lowered lifetime and count refused at plan time,
+       nothing written; a tenant holding two expired keys and one that never expires: one key added
+       at the ceiling, two past it, refused; with a third expired one, one added past twice the
+       ceiling, refused). `internal/app`: `TestBootstrapDepsCredentials` (the server's credential
+       service; a section's row made through it). e2e **`TestUpstreamCredentialRow`** (P52,
+       hermetic: a bench token endpoint on loopback TLS taking `private_key_jwt` for
+       `client_credentials`, verifying the RS256 assertion, its `iss`, `sub`, `aud` and `exp`; the
+       section's row, allowing public releases, and its upstream at another kista's private channel,
+       whose tenant grants `install` to the principal the endpoint's token names; the bootstrap asks
+       no token; **a negative control** *(coordinator, review)*: another key registered at the
+       endpoint, the first run's client refused, no cell, the run's reason saying so; then the client
+       key's public key, read from its file (`signer.Resolver.Open(…).Public()`), not from kista,
+       registered, the rows' clock moved past a failure's 30 seconds (no real wait), the next run's
+       token landing the cell; the mirrored release public, re-signed; DuckDB at the pin installs and
+       loads it from the mirror).
      - **Mutation-checked** (SQLite; the configuration, bootstrap and app suites, and the e2e case):
-       each fails a test: the plan's upstream check with the row's credential (not stripped); the
-       rows made after the upstreams; `credentialDiff` without `scope`; `UpstreamsNaming` not read;
-       the rows' ceiling; `CheckAdd` not called; an expired key `same`; the lifetime or the count not
-       checked at plan time; the keys made with no expiry, or not made, or not planned; a server's
-       section planning no rows; the warning without `changed`; `BootstrapDeps` without `Credentials`;
-       `tenantParts` without keys; `Set` without rows; `expires` not normalised; the load without the
-       client key's check, the file entry's, the section's rows for its upstreams, `egress.hosts`,
-       `credspec.Check`, the key's parse, its lifetime ceiling, or taking `0`; the bench endpoint
-       giving no token (the e2e case).
+       each fails a test: the plan's upstream check with the row's credential (not stripped), or
+       without it always (the reviews' `if true`); the rows made after the upstreams; each of the six
+       members of `credentialDiff` dropped; `UpstreamsNaming` not read; the rows' ceiling dropped or
+       at `>=`; `CheckAdd` not called; a host off `egress.hosts` not classified as a refusal; an
+       expired key refused again; a stolen key not refused, or every removal taken as stolen; the
+       removals read one page only; a removal without its detail; the lifetime or either count not
+       checked at plan time, or the unexpired count taken over every key; the keys made with no
+       expiry, or not made, or not planned, or not in `created`; a server's section planning no
+       rows; the warning without `changed`, or naming an empty tenant; `BootstrapDeps` without
+       `Credentials`; `tenantParts` without keys; `Set` without rows; `lifetime` not normalised; the
+       load without the client key's check, the file entry's, the section's rows for its upstreams,
+       `egress.hosts`, `credspec.Check`, its loopback rule (`http` always taken), the key's parse,
+       its lifetime ceiling, or taking `0`; the bench endpoint giving no token (the e2e case).
+       Equivalent, as expected: `checkKeys` without its own refusal of a deleting tenant (the tenant
+       is refused already).
 7. **5c-7, the console: credentials and the paste (spec 0049's PR 3)** (about 2,600 written, 400
    removed).
    - **Credentials** (`ServerLists.tsx`' `Credentials`, `:49`, moved to `Credentials.tsx`; its
@@ -4563,7 +4618,10 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 40. **P40** *(coordinator, review)* A channel's `hold` in the bootstrap, applied before its follows and
     rules.
 41. **P41** *(coordinator, review)* As proposed; `-rearm` adding a removed key again documented; an
-    `expires` in the past refused; `365d` the CLI's `<days>d` form.
+    `expires` in the past refused; `365d` the CLI's `<days>d` form. Superseded in 5c-6
+    *(coordinator, review of 5c-6)*: `lifetime`, a Go duration counted from the apply (`8760h`), as
+    `limits.ceilings.publisher_key_lifetime` is; an expired key the tenant holds is `same`; a key
+    removed as stolen (`take_back_since`) is never added again.
 42. **P42** *(coordinator, review)* As proposed, and the Reports card lets a server administrator
     attach on any source's release (5c-8).
 43. **P43** *(coordinator, review)* As proposed, with a `GET` of one entry's visibility row.
@@ -4689,13 +4747,13 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0010 | Source events are server events; the read by source; an upstream's, a bundle's and the relay's events are the server's, `follow.unfit` and `follow.fit` a tenant's (phase 5b-6); an event's `source` is the source resolved, by the form that reaches it, written when the event is (phase 5c-1); the daily pass keys installers by the release's stored source, and every event of a source names it as resolved, `follow.*` and `source.set` included, an upstream's removal with `upstream-id:<id>` (phase 5c-1); the read by source, a server administrator's `GET /api/v1/stats/downloads` across tenants, aggregated before the row bound (phase 5c-2) |
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1); `kista admin attachment` names a source and acts on the server's scope, `documents list/set/clear` the visibility rows (phase 5c-4) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
-| 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6); a section's upstreams are the server's and name no channel, a channel naming what it takes: a signed channel's `hold`, `follows` and `rules`, a passthrough channel's `upstream` (phase 5c-5); the server's credential rows (`credentials`, signed by `upstreams.client_key`, made once) and the tenant's `publisher_keys` (`expires` a Go duration from the apply), a section of `credentials` alone the server's, `publisher_keys` a tenant's part (phase 5c-6) |
+| 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6); a section's upstreams are the server's and name no channel, a channel naming what it takes: a signed channel's `hold`, `follows` and `rules`, a passthrough channel's `upstream` (phase 5c-5); the server's credential rows (`credentials`, signed by `upstreams.client_key`, made once) and the tenant's `publisher_keys` (`lifetime` a Go duration from the apply), a section of `credentials` alone the server's, `publisher_keys` a tenant's part (phase 5c-6) |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant, and an export carries an upstream source's server rows, a channel's the licences its tenant serves (phase 5b-6) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6); a deleted tenant's entries read on a tenant's routes while listed, its builds purged and its documents read by a server administrator (phase 5c-1) |
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3); a server row verifies against its upstream's keys server-wide, and an export carries an upstream source's server rows only, never a tenant's import (phase 5b-6) |
 | 0022 | The kit publishes into the catalogue |
-| 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1); the bootstrap's `publisher_keys` add the tenant's keys whatever `publishers.tenant_keys` says, `expires` a Go duration from the apply (phase 5c-6) |
+| 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1); the bootstrap's `publisher_keys` add the tenant's keys whatever `publishers.tenant_keys` says, `lifetime` a Go duration from the apply, an expired one `same`, one removed as stolen never added again (phase 5c-6) |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
 | 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1); the catalogue's reads a channel's administrators' too, their channels' rules and placements only (phase 5c-3) |
