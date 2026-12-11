@@ -4141,7 +4141,9 @@ to four times the first estimates *(coordinator, review)*.
      documented in `configuration.md#bootstrap`: a section is applied once, so changing its
      credential later changes no row; `serve` only logs that the section changed, and the row stays
      as made until the API or the console changes it.
-   - **Keys** (P41) *(coordinator, review)*: `BootstrapPublisherKey{PublicKey, Expires}`, checked as
+   - **Keys** (P41) *(coordinator, review; superseded in 5c-6: `lifetime`, a Go duration, an expired
+     key `same`, a key removed as stolen never added again: the As built below)*:
+     `BootstrapPublisherKey{PublicKey, Expires}`, checked as
      `tenant publisher-key add` checks a key (`ssh-ed25519` or `ecdsa-sha2-nistp256`; `expires` the
      CLI's `<days>d` form, `365d`, counted from the apply, not a duration, or an RFC 3339 time, one in
      the past refused at load), a fingerprint once. Planned `publisher-key <fingerprint>` (create;
@@ -4209,9 +4211,11 @@ to four times the first estimates *(coordinator, review)*.
        a single-tenant server a section naming keys without a tenant is `T`'s, on a multi-tenant one
        it needs `tenant.name` (the refusal names "publisher keys" and the server's section "(versions,
        upstreams and credentials)"), and a section of `credentials` alone is the server's on either.
-     - **The plan in the apply's order** *(coordinator, review)*: versions, the tenant, its limits and
-       audiences, then the server's rows and upstreams, then the channels, the issuer, the grants, the
-       keys and what the channels take, so `-dry-run` reads as the writes go.
+     - **The plan's order** *(coordinator, review)*: the server's rows and upstreams are planned before
+       the channels, as the apply makes them, which is what `upgrading.md` says. The rest is not the
+       writes' order item for item *(coordinator, post-PR review: the claim narrowed)*: the plan
+       lists what each channel takes channel by channel, while the apply sets every hold, then every
+       rule, then every follow; and a passthrough channel's upstream is made with its channel.
      - **Rows** (`checkCredentials`): `credential <name>`, in a server's section and a tenant's: a row
        of the name with the section's members is `same`; one that differs is refused, naming the
        member (`its scope differs: a credential row of the name exists on the server`;
@@ -4235,14 +4239,25 @@ to four times the first estimates *(coordinator, review)*.
        force refused, and the keys it would add counted with the tenant's against
        `limits.ceilings.publisher_keys` (its unexpired keys) and twice it (all of them), as
        `InsertPublisherKey` counts them (`publisher-key *`), so the apply never meets a refusal.
+       **A lifetime under a minute** (`config.MinKeyLifetime`) is refused at load and in the plan
+       (`LifetimeDuration`): a key that expires before it is added is no key, and the apply never
+       meets `AddPublisherKey`'s refusal of an expiry already past *(coordinator, post-PR review)*.
        **A key removed as stolen is never added again** *(coordinator, review)*: for a key absent
-       from a tenant that exists, `keyRemovals` reads the tenant's `publisher.key.remove` events,
-       newest first, page by page (500); one removed with `take_back_since` is refused (`removed as
-       stolen at <time>: take it out of the section`), and `-rearm` then `-adopt` (or `serve` after
-       `-rearm`) refuses the section until it is; one removed without it is `create` (`removed <time>
-       by <actor>; added again`), as a revoked grant is. The guard holds within
-       `events.retention`: past it the removal's event is gone and the key would be added again, so
-       `security.md` says to take a stolen key out of the section.
+       from a tenant that exists, `keyRemovals` reads the tenant's `publisher.key.add` and
+       `publisher.key.remove` events in one pass, newest first, page by page (500); one removed with
+       `take_back_since` is refused (`removed as stolen at <time>: take it out of the section`), and
+       `-rearm` then `-adopt` (or `serve` after `-rearm`) refuses the section until it is. **A
+       deliberate re-add clears the mark** *(coordinator, post-PR review)*: a key an administrator
+       added after its removal as stolen is no longer marked, so its later plain removal is `create`
+       too. One removed without `take_back_since` is `create`, naming the newest removal and how
+       long the key lasts (`removed <time> by <actor>; added again, a lifetime of 8760h0m0s from the
+       apply` or `…, never expires`) *(coordinator, post-PR review)*, as a revoked grant is made
+       again. **The guard's window is `events.retention` only** *(coordinator, post-PR review: the
+       first build's events could go with `events.max_rows_per_tenant`)*: `PruneTenantOverflow`
+       never deletes a tenant's `publisher.key.remove` events (`deleteOldestOf`, as it keeps the
+       server's own events), which are few and count against the cap all the same; past retention
+       the removal's event is gone and the key would be added again, so `security.md` says to take a
+       stolen key out of the section, and `observability.md` that those events outlive the cap.
      - **The apply**: the rows after the audiences and before the upstreams, through
        `credential.Service.Add` (`credential.add`, a server event); the keys after the grants,
        through `tenants.AuthAdmin.AddPublisherKey`, the expiry the store's clock plus the lifetime,
@@ -4259,7 +4274,8 @@ to four times the first estimates *(coordinator, review)*.
        `bootstrap.rearm` are server events with the subject `server`.
      - **The trap** (P39): a section is applied once, so a credential changed in it later changes no
        row. `serve`'s warning: `bootstrap: the section changed after it was applied: it is not
-       applied again; change what it made through the API (or -accept)`, with `changed=<fields>`
+       applied again; change what it made through the API (or kista admin bootstrap -accept)` (the
+       command named in full, *(coordinator, post-PR review)*), with `changed=<fields>`
        (`changedFields`, as the CLI's error names them), and `tenant=` only for a tenant's section
        *(coordinator, review)*; the CLI's error says "change what it made through the API, or kista
        admin bootstrap -accept" (it said "the tenant", wrong for a server's section). A row's prefix
@@ -4353,6 +4369,27 @@ to four times the first estimates *(coordinator, review)*.
        its lifetime ceiling, or taking `0`; the bench endpoint giving no token (the e2e case).
        Equivalent, as expected: `checkKeys` without its own refusal of a deleting tenant (the tenant
        is refused already).
+     - **Post-PR review** *(coordinator, post-PR review: no blocker)*: the overflow prune keeps a
+       tenant's `publisher.key.remove` events; a re-add clears the stolen mark; a lifetime under a
+       minute refused; the plan's order narrowed in this As built; the plan's Keys bullet, P41 and
+       the 0023 row amended; the warning names the command in full and the tenant of a tenant's
+       section; `serve`'s "bootstrap applied" line and `kista admin bootstrap`'s name no tenant for a
+       server's section (`serve: bootstrap applied: the server's section`, `admin bootstrap by
+       <actor>`); a re-added key's plan line says how long it lasts; the guard's window
+       (`events.retention` only) in `configuration.md`, `publishing.md`, `security.md`,
+       `observability.md` and `upgrading.md`; the paragraphs with the bootstrap's actor rewrapped.
+       Tests: the store's `TestOverflowKeepsKeyRemovals` (every engine: the cap's prune keeps the
+       removal, retention deletes it); `TestBootstrapStolenKey` with an overflow prune after the
+       removal, the key still refused; `TestBootstrapKeyReadded` (every engine: removed as stolen by
+       one actor, added again, removed by another: `create`, naming the newest removal, `never
+       expires`); `TestBootstrapPublisherKeyCeilings` and `TestBootstrapPublisherKeysConfig` (`30s`
+       refused, `1m` taken); `TestBootstrapCredentialChangedLater` (`tenant=acme changed=grants` for a
+       tenant's section); the CLI's `TestAdminBootstrapServerSection` (`admin bootstrap by os:`).
+       Mutation-checked (SQLite), each failing a test: the overflow prune deleting removals (the
+       store's test and the bootstrap's), a re-add not clearing the mark, the add events not read,
+       the oldest removal named, no floor (at load, in the plan), the warning without the tenant, the
+       CLI's line with an empty name, the re-added line without its lifetime. Not tested: `serve`'s
+       "bootstrap applied" line, a log line.
 7. **5c-7, the console: credentials and the paste (spec 0049's PR 3)** (about 2,600 written, 400
    removed).
    - **Credentials** (`ServerLists.tsx`' `Credentials`, `:49`, moved to `Credentials.tsx`; its
@@ -4621,7 +4658,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
     `expires` in the past refused; `365d` the CLI's `<days>d` form. Superseded in 5c-6
     *(coordinator, review of 5c-6)*: `lifetime`, a Go duration counted from the apply (`8760h`), as
     `limits.ceilings.publisher_key_lifetime` is; an expired key the tenant holds is `same`; a key
-    removed as stolen (`take_back_since`) is never added again.
+    removed as stolen (`take_back_since`) is never added again while its event is kept.
 42. **P42** *(coordinator, review)* As proposed, and the Reports card lets a server administrator
     attach on any source's release (5c-8).
 43. **P43** *(coordinator, review)* As proposed, with a `GET` of one entry's visibility row.
@@ -4753,7 +4790,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6); a deleted tenant's entries read on a tenant's routes while listed, its builds purged and its documents read by a server administrator (phase 5c-1) |
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3); a server row verifies against its upstream's keys server-wide, and an export carries an upstream source's server rows only, never a tenant's import (phase 5b-6) |
 | 0022 | The kit publishes into the catalogue |
-| 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1); the bootstrap's `publisher_keys` add the tenant's keys whatever `publishers.tenant_keys` says, `lifetime` a Go duration from the apply, an expired one `same`, one removed as stolen never added again (phase 5c-6) |
+| 0023 | One publisher per tenant: the tenant; `publish.providers` an unknown key, a `publisher:` principal an unknown kind (phase 5c-1); the bootstrap's `publisher_keys` add the tenant's keys whatever `publishers.tenant_keys` says, `lifetime` a Go duration from the apply, an expired one `same`, one removed as stolen never added again while its event is kept (phase 5c-6) |
 | 0026 | `kubesecret` holds channel keys and the server's one client key (phase 5b-4) |
 | 0028, 0029, 0030, 0037 | Superseded |
 | 0031, 0033 | The catalogue is the server's; the rule without a mode, the source `tenant`, source holds, phase B go; succession goes (phase 4d, the owner's: a removed source's rule counts as none); `catalogue.max_entries` goes and `KeepLanded` becomes `catalogue.keep_landed` (phase 5a); every tenant reads every source, and a rule or a follow takes another tenant's own source (phase 5b-5); any upstream, a tenant writing its own source only (phase 5b-6); a removed upstream named `upstream-id:<id>` and a deleted tenant `tenant:<name>` in every answer, no `upstream:(removed)` (phase 5c-1); the catalogue's reads a channel's administrators' too, their channels' rules and placements only (phase 5c-3) |
