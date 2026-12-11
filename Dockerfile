@@ -15,7 +15,7 @@ COPY web/console ./
 # then only what the binary embeds stays, so the SBOM lists the shipped packages, not the tooling
 RUN npm run licenses && npm audit --omit=dev --audit-level=high && npm run build && npm prune --omit=dev
 
-FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS build
 ARG TARGETOS TARGETARCH VERSION=dev
 ENV GOWORK=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 WORKDIR /src
