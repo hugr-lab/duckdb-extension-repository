@@ -6,6 +6,7 @@
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-07, phase 3): the feed, the relay of documents, issuers' statements and attestation keys are removed: "Issuers, and whose word a key is" and "Documents pushed by an issuer" are superseded (no document issuer, key or push route is built), and so is this spec's phase 3, whose removal of feeds spec 0053's phase 3 made (migration 0063 drops the feed tables with `statements`, `statement_counters` and `attestation_keys`). The formats lose what carried statements, which no writer wrote: the root's `issuers` and the info's `artifacts` (`info.Root.Issuers`, `info.Artifact` with `Bind`, `Skipped.Issuers`, `Skipped.Artifacts`); a reader ignores them as unknown members, and the documents an info lists come with spec 0053's phase 6. `internal/statement` goes: its `Timestamp`, `MemberNames` and `Canonicalize` (the index's canonical form) are `internal/info`'s.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-09, phase 5b-4): "Connecting an own kista" is a server administrator's: the public key from `GET /api/v1/credentials/client-key` (the server's one client key), a credential row at `POST /api/v1/credentials`, and an upstream naming it by its bare name.
 - **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-10, the plan of phase 5c): the block to paste is spec 0053's (Plan (phase 5c), 5c-7): a JSON object, `{"prefix": "https://…/<tenant>/<channel>", "keys": ["sha256:…"], "token_url": "https://…", "client_id": "…"}`, `prefix` and `keys` (the channel's active and trusted keys' fingerprints) required, `token_url` and `client_id` both or neither, any other member ignored; kista prints it on a signed channel's card and with `kista admin channel show`, which spec 0051's PR 5 adds.
+- **Changed by** [0053](../0053-one-catalogue/spec.md) (2026-12-11, phase 5c-7): the console's New upstream parses the block (`web/console/src/lib/paste.ts`): `prefix` and `keys` fill the form, `token_url` and `client_id` name or make the credential row; an optional `v`, 1 when left out, any other refused (spec 0046), which a printer writes none of; any other member is ignored, a `null` one counts as left out, and values are trimmed. Its printers stay spec 0051's PR 5's.
 - **Date**: 2026-12-03
 - **Author**: vgsml, Claude
 
@@ -322,7 +323,8 @@ Revocations are applied and usage is forwarded (`internal/store/upstreams.go:215
 another step. A source's console and `kista admin channel show` print one block to paste:
 prefix, key fingerprint, the name a credential must cover. *(Spec 0053, the plan of phase 5c,
 2026-12-10: the block is a JSON object, `prefix`, `keys`, and a source's `token_url` and
-`client_id`; the command and the card are spec 0051's PR 5's.)*
+`client_id`; the command and the card are spec 0051's PR 5's. Phase 5c-7, 2026-12-11: an optional
+`v`, 1 when left out and any other refused; a `null` member counts as left out.)*
 
 **A key rotation at the source** that its mirrors have not followed stops new revocations and
 metadata, not only new binaries, because the root is signed by the serving key. It is never

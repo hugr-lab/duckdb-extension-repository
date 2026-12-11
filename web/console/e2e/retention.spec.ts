@@ -32,7 +32,7 @@ test("the Retention tab: a pin, the rule changed, a restore, the line retired; t
   await expect(card(page, 'Retire').getByRole('row').filter({ hasText: '1.1' })).toBeVisible()
   // the C API build serves v2.0.0 by the version's C API maxima: the line's current
   const lines = card(page, 'Versions by line').getByRole('row').filter({ hasText: 'v2.0.0' })
-  await expect(lines.getByRole('cell').nth(2)).toHaveText('2.0')
+  await expect(lines.getByRole('cell').nth(1)).toHaveText('2.0')
 
   // a pin keeps 1.1 whatever the rule
   const pin = page.getByRole('group', { name: 'pin a version' })

@@ -1487,13 +1487,14 @@ kista admin -config /etc/kista/kista.yaml channel follow acme/prod upstream:hugr
 ### Credential rows {#credential-rows}
 
 A server administrator connects a private upstream without the server's file and without a restart:
-a **credential row**, written over the API or with `kista admin credential`. It is an OAuth 2.0
+a **credential row**. It is an OAuth 2.0
 `client_credentials` login with one client authentication, `private_key_jwt`, and it holds **no
 secret**: its assertion is signed by the server's one [client key](signing-keys.md#the-client-key),
 the setting `upstreams.client_key`, whose public key the token endpoint registers for the client.
-Without a client key no row is written (`400`), nor changed but for its `allow_public`. The console's
-server **Credentials** page lists the rows and shows the client key's public key; its forms for rows
-are to come: write them over the API, with the CLI, or in the bootstrap section.
+Without a client key no row is written (`400`), nor changed but for its `allow_public`. Write a row
+on the console's server **Credentials** page (**+ Credential**, and a row's **Change…**, **Remove…**
+and **Check now**; the page shows the client key's public key too), over the API, with the CLI, or in
+the bootstrap section; **New upstream** makes one from a source's [paste block](#the-paste-block).
 
 ```bash
 # the public key the token endpoint registers for the client
@@ -1660,6 +1661,9 @@ say:
 | `key`, `no-token`, `unreachable` | cells fail with `upstream.auth: no token (<outcome>)` | `upstream.auth: no token (<outcome>)` |
 | `egress-host` | cells fail with `egress-host: <host>` | `egress-host: <host>` |
 
+The console's upstream page says each outcome in words, with what to do, under the last run's reason
+and beside a cell's detail.
+
 A row whose client is refused (`client`, `clock`, `denied`) is the configuration's, logged as an
 error once a run, as a file entry's is; any other outcome may pass, and is a warning once a run. A
 failed read of the database behind a credential is none of these: the cell, or the relay's result, says `credential: the
@@ -1670,7 +1674,67 @@ entries (their name, kind, prefixes and `allow_public`, never their settings; `o
 the rows (every member, none a secret, and `used_by`, the upstreams that name each, `[{"upstream":
 "<name>"}]`; `origin: row`), by name. `kista admin credential list` prints the same in two
 tables, each row with its prefix, its token endpoint's host, `allow_public` and the upstreams that
-name it; `credential show <name>` prints one.
+name it; `credential show <name>` prints one. The console's **Check now** shows a check's outcome in
+words; the checks it shows are the page's own, as no check is stored.
+
+### The paste block {#the-paste-block}
+
+A source prints, for one of its channels, a block to paste into the console's **New upstream**: one
+JSON object.
+
+```json
+{"prefix": "https://repo.example/acme/prod", "keys": ["sha256:3f9a…"], "token_url": "https://repo.example/oauth2/token", "client_id": "sa-0b6f…"}
+```
+
+| Member | |
+| --- | --- |
+| `prefix` | required: the channel's `https` address, `https://…/<tenant>/<channel>` (a single-tenant source's short form, `https://…/<channel>`, too), the upstream's prefix |
+| `keys` | required: one or more key fingerprints, `sha256:` and 64 lowercase hex digits each, the channel's active and trusted keys, which the upstream pins |
+| `token_url`, `client_id` | both or neither: the source's `https` token endpoint and the client it registered for this kista's client key, when the source is its readers' identity provider too |
+| `v` | optional: the block's version. Left out, it is 1; a later one (an integer above 1) is refused ("upgrade this kista, or ask the source for a v1 block"), and any other value too ("`v` is 1 or left out"). A source prints none |
+
+Any other member is ignored, so a source may print more; a member that is `null` counts as left out.
+Each value is trimmed of spaces around it. The form takes at most 64 KiB. The block never names a
+credential: the name is this kista's own.
+
+**Through the console**, for a source's private channel:
+
+1. On the server's **Credentials** page, copy the client key's public key; the source registers it
+   for a client, and prints the block with that client.
+2. In the server's **Upstreams**, **New upstream**: paste the block under **Paste block** and
+   **Fill**: the source becomes another repository, its prefix and pinned keys the block's. Name the
+   upstream and choose the rest. With `token_url` and `client_id` in the block, the form reads the
+   server's credentials and:
+   - names **the block's row**: a credential row with the block's `token_url` and `client_id` whose
+     prefix covers the upstream's (the same host and port, the upstream's path the row's or under it;
+     of several, the longest). No row is made. When the upstream's new releases are public and the row
+     does not allow public releases, the form says the server will refuse it;
+   - makes **no row** when the rows of the block's client at that endpoint's host (the block's
+     `client_id`, and a `token_url` on the same host, whatever its path or the way the host is
+     written) all have their prefix on another host: a row made from the block would send that
+     client's tokens to this prefix's host too. The form says so and adds nothing; if that is meant,
+     make the row with **+ Credential** on the **Credentials** page, then **Fill** again. A row of
+     that client already on this prefix's host sends its tokens here: then a row is made. The block's
+     row above is matched exactly, since the token endpoint signs its `aud` byte for byte;
+   - otherwise **makes a row** (`POST /api/v1/credentials`: the block's `token_url` and `client_id`,
+     the upstream's prefix). It is named as the upstream when that name is a credential's
+     (`[a-z][a-z0-9-]{0,31}`), not `client-key`, and no row or file entry has it; otherwise the form
+     asks for a name. **Allow public releases** is the row's, off unless checked: a public upstream
+     needs it checked, or its releases made private.
+3. **Add** shows each step: the row made (or named), the upstream naming it, and the row's check (the
+   card is shown at once, the check pending in it). A `409` for the row (a file entry's name, a row's,
+   or upstreams naming the name already, listed) is shown, nothing else is made, and the form asks for
+   another name. An upstream that fails leaves the row, and the form says so: the prefix and the
+   visibility it was made for are then fixed, and the next Add names it and makes no other. **Fill**
+   again, or another source kind or mode, starts over and says once that the row stays (unless it is
+   then the block's row, named). A row no upstream names does nothing; remove it on the
+   **Credentials** page if it is not wanted.
+4. Until the check says a token came, the upstream's runs get none (the outcomes above). Which
+   channels follow the upstream is theirs: a channel's Sources tab.
+
+A block without `token_url` and `client_id` fills the prefix and the keys alone: name a credential in
+the form's **Credential** field when the channel is private. A bundle-mode upstream takes no
+credential.
 
 ## Egress
 

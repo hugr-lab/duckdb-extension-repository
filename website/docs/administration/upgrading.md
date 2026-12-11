@@ -194,6 +194,29 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 76)
 
+### The console: credential rows and the paste block (spec 0053, phase 5c-7)
+
+No migration, route or command changes: the console only.
+
+- **The console's list tables' first column heads each row** (`th scope="row"`): a script that looks
+  for a first-column value of a list by the role `cell` looks for the role `rowheader`. The
+  catalogue's matrix and the pipeline keep `td`.
+- The server's **Credentials** page writes [credential rows](../upstreams.md#credential-rows):
+  **+ Credential** (not offered without `upstreams.client_key`), a row's **Change…**, **Remove…** and
+  **Check now**; a saved row is checked at once, and each check's outcome is said in words. The
+  checks shown are the page's own: no check is stored. A file entry offers none.
+- **New upstream** takes a source's [paste block](../upstreams.md#the-paste-block), one JSON object
+  (`prefix`, `keys`, and `token_url` with `client_id` or neither; an optional `v`, 1, any other
+  refused; any other member ignored): its prefix and keys fill the form, and with a token endpoint and
+  client one **Add** makes the credential row (public releases allowed only when checked), the
+  upstream naming it and the row's check, unless the block's row (its endpoint and client) covers the
+  prefix, which is named and checked. The block's client at that endpoint's host with rows for other
+  hosts only makes the form make none. A source that prints a block for its readers prints this
+  object, without `v`.
+- An upstream's last run and its cells say a credential row's outcome in words beside the text that
+  carries it (`upstream.auth: the client is refused (<outcome>)`, `upstream.auth: no token
+  (<outcome>)`, `egress-host: <host>`), which is unchanged.
+
 ### The bootstrap: credential rows, the tenant's keys, the server's section (spec 0053, phase 5c-6)
 
 No migration: the schema stays at 76. No route or command changes. A section that uses none of

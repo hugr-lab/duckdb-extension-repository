@@ -3,8 +3,9 @@ import { expect, test, type Page } from '@playwright/test'
 // Console gaps (K4): the tenant's publisher keys and an upstream with no hold (spec 0053 phase 4d: a
 // channel's is the one delay; phase 5b-6: an upstream is the server's, in the server area only); a
 // build added to the catalogue, its footer read in the browser; the server's
-// credentials (run.sh configures one); a new channel's first key, active at once; a tenant's
-// navigation in sections and the scope switch. The promotion dialog is distribution.spec.ts's (it
+// credentials (run.sh configures one), and a credential row added, checked, changed and removed (spec
+// 0053 phase 5c-7); a new channel's first key, active at once; a tenant's navigation in sections and
+// the scope switch. The promotion dialog is distribution.spec.ts's (it
 // needs a channel's active key).
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
@@ -51,7 +52,7 @@ test("a server administrator: an upstream with no hold, credentials, a build add
   await expect(nav(page, 'Reserved names')).toHaveCount(0) // spec 0052
   await nav(page, 'Credentials').click()
   await expect(page.getByRole('heading', { name: 'Upstream credentials' })).toBeVisible()
-  const cred = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'k4-cred', exact: true }) })
+  const cred = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'k4-cred', exact: true }) })
   await expect(cred.getByText('token_file')).toBeVisible()
   await expect(cred.getByText('https://ext.example/acme/')).toBeVisible()
   await expect(cred.getByText('the file')).toBeVisible()
@@ -59,6 +60,31 @@ test("a server administrator: an upstream with no hold, credentials, a build add
   // spec 0053 phase 5b-4: the server's client key (upstreams.client_key), its public key to copy
   await expect(page.getByRole('group', { name: 'public key' })).toContainText('-----BEGIN PUBLIC KEY-----')
   await expect(page.getByText(/^sha256:[0-9a-f]{64}$/)).toBeVisible()
+  // spec 0053 phase 5c-7: a credential row, signed by run.sh's client key; its token endpoint is
+  // Keycloak's (http on loopback, the dev profile), where no client of the name is registered
+  await page.getByRole('button', { name: '+ Credential' }).click()
+  const add = page.getByRole('form', { name: 'New credential row' })
+  await add.getByLabel('Name', { exact: true }).fill('k4-row')
+  await add.getByLabel('Prefix', { exact: true }).fill('https://rows.example/acme')
+  await add.getByLabel('Token URL').fill(`${process.env.E2E_KC_URL}/realms/ops/protocol/openid-connect/token`)
+  await add.getByLabel('Client id').fill('k4-mirror')
+  await add.getByRole('button', { name: 'Add', exact: true }).click()
+  const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'k4-row', exact: true }) })
+  await expect(row.getByText('a row')).toBeVisible()
+  // checked once added: the endpoint refuses the client
+  await expect(row.getByText(/^The token endpoint refuses the client \(it answered 4\d\d (invalid|unauthorized)_client\)/)).toBeVisible()
+  await expect(row.getByText(/^Checked /)).toBeVisible()
+  // checked again within the endpoint's 30 seconds: the same answer, not asked again, and said so
+  await row.getByRole('button', { name: 'Check now' }).click()
+  await expect(row.getByText(/^Not asked now: the answer of the request of /)).toBeVisible()
+  await row.getByRole('button', { name: 'Change…' }).click()
+  const change = page.getByRole('form', { name: 'Change k4-row' })
+  await change.getByLabel('Scope').fill('openid')
+  await change.getByRole('button', { name: 'Save' }).click()
+  await expect(change).toHaveCount(0)
+  await row.getByRole('button', { name: 'Remove…' }).click()
+  await confirm(page, 'Remove')
+  await expect(row).toHaveCount(0)
 
   // a new channel's first key, active at once by default
   await nav(page, 'Tenants').click()

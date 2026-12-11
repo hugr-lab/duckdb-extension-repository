@@ -136,7 +136,8 @@ export function Mono({ children }: { children: ReactNode }) {
   return <span className="break-all font-mono text-[13px]">{children}</span>
 }
 
-/** A table of rows; columns are [header, cell renderer]. */
+/** A table of rows; columns are [header, cell renderer]. The first column heads its row (a th with
+ * scope row): a control in a row is read with the row's name. */
 export function Table<T>({ rows, columns, rowKey }: { rows: T[]; columns: [string, (r: T) => ReactNode][]; rowKey: (r: T) => string }) {
   return (
     <div className="overflow-x-auto rounded-md border border-line">
@@ -153,11 +154,9 @@ export function Table<T>({ rows, columns, rowKey }: { rows: T[]; columns: [strin
         <tbody>
           {rows.map((r) => (
             <tr key={rowKey(r)} className="border-t border-line hover:bg-row">
-              {columns.map(([h, cell], i) => (
-                <td key={h} className={`td ${i === 0 ? 'pl-4' : ''}`}>
-                  {cell(r)}
-                </td>
-              ))}
+              {columns.map(([h, cell], i) => (i === 0
+                ? <th key={h} scope="row" className="td pl-4 text-left font-normal">{cell(r)}</th>
+                : <td key={h} className="td">{cell(r)}</td>))}
             </tr>
           ))}
         </tbody>

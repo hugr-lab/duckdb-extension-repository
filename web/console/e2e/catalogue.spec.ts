@@ -80,8 +80,8 @@ test("a version of the tenant's own source taken back; a channel's rules: a mode
   await nav(page, 'Channels').click()
   await page.getByRole('link', { name: 'nightly', exact: true }).click()
   await page.getByRole('button', { name: 'Sources' }).click()
-  const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'geo_tools', exact: true }) })
-  await expect(row.getByRole('cell').nth(1)).toHaveText('tenant:acme')
+  const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'geo_tools', exact: true }) })
+  await expect(row.getByRole('cell').nth(0)).toHaveText('tenant:acme')
   await expect(row.getByText('follow', { exact: true })).toBeVisible() // the follow's rule
   await page.getByRole('group', { name: 'geo_tools source actions' }).getByRole('button', { name: 'Change…' }).click()
   await page.getByRole('dialog').getByLabel('Mode').selectOption('manual')

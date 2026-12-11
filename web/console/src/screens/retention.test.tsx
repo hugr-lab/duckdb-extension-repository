@@ -194,7 +194,9 @@ describe('the Retention tab', () => {
     expect(within(within(purge).getByText('geo 0.7').closest('tr')!).getByRole('button', { name: 'Restore' })).toBeTruthy()
     // the versions by line: geo's current 1.2, 1.0 retired next, 0.8 retired
     const line = (await screen.findAllByRole('row')).find((r) => r.textContent?.startsWith('geov2.0.0'))!
-    expect(within(line).getAllByRole('cell').map((c) => c.textContent)).toEqual(['geo', 'v2.0.0', '1.2', '1.2 1.1', '1.0', '0.8'])
+    // the first column heads the row (spec 0053 phase 5c-7)
+    expect([...within(line).getAllByRole('rowheader'), ...within(line).getAllByRole('cell')].map((c) => c.textContent))
+      .toEqual(['geo', 'v2.0.0', '1.2', '1.2 1.1', '1.0', '0.8'])
     // the passthrough channel is not listed among the channels' rules
     expect(screen.queryByText('core')).toBeNull()
     // every table's rows and columns have keys of their own
