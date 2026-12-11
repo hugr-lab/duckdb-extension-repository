@@ -295,13 +295,14 @@ describe('the row of a waiting version', () => {
   })
 })
 
-type Call = { path: string; search: string; method: string; body?: unknown }
+type Call = { path: string; search: string; method: string; body?: unknown; headers?: Record<string, string> }
 
 function api(answer: (c: Call) => Response) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
-    const c = { path: u.pathname, search: u.search, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
+    const c = { path: u.pathname, search: u.search, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      headers: (init?.headers ?? {}) as Record<string, string> }
     calls.push(c)
     return answer(c)
   }))
@@ -310,8 +311,9 @@ function api(answer: (c: Call) => Response) {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-function tenant(ui: React.ReactNode, perms = new Perms(true)) {
-  const client = new Client({ base: 'https://k.example/api/v1', prefix: '/tenants/', getToken: async () => 'tok' })
+/** ui in acme's context; the server's view of a tenant reads with the server scope's client (prefix /). */
+function tenant(ui: React.ReactNode, perms = new Perms(true), prefix = '/tenants/') {
+  const client = new Client({ base: 'https://k.example/api/v1', prefix, getToken: async () => 'tok' })
   return render(
     <MemoryRouter>
       <TenantContext.Provider value={{ client, tenant: 'acme', perms, api: '/tenants/acme', base: '/t/acme' }}>{ui}</TenantContext.Provider>
@@ -358,6 +360,45 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
     const kinds = [...(screen.getByLabelText('Kind') as HTMLSelectElement).options].map((o) => o.value)
     expect(kinds).toContain('report')
+  })
+  // spec 0053 phase 5c-8 (P42): on another source's release, in the server's view of a tenant, on the
+  // server's route; the tenant sees another source's documents through a visibility row only
+  const attachReport = async (listed: boolean) => {
+    let reads = 0
+    const calls = api((c) => {
+      if (c.method === 'POST') return json({ ...held({ id: 'new', source: 'upstream:core' }), title: 'Our review' }, 201)
+      return json({ attachments: reads++ > 0 && listed ? [...docs, held({ id: 'new', source: 'upstream:core', title: 'Our review' })] : docs })
+    })
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="upstream:core" />, new Perms(true), '/')
+    await waitFor(() => expect(screen.getByText("A mirror's report")).toBeTruthy())
+    // whatever the status says from the attach on: the read after it decides, never the list before it
+    const said: string[] = []
+    const status = screen.getByRole('status')
+    new MutationObserver(() => said.push(status.textContent ?? '')).observe(status, { childList: true, subtree: true, characterData: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'report' } })
+    expect(screen.getByText(/A document about/).textContent).toContain("upstream:core’s build, written by the server")
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Our review' } })
+    fireEvent.change(screen.getByLabelText('Document'), { target: { files: [new File(['{}'], 'r.json')] } })
+    // jsdom's own file list stays empty, so its validation of the required file would stop a click: the form is submitted
+    fireEvent.submit(screen.getAllByRole('button', { name: 'Attach' }).at(-1)!.closest('form')!)
+    await waitFor(() => expect(calls.filter((c) => c.method === 'GET')).toHaveLength(2))
+    const post = calls.find((c) => c.method === 'POST')!
+    expect([post.path, Object.fromEntries(new URLSearchParams(post.search)), post.headers?.['Content-Type']]).toEqual([
+      '/api/v1/catalogue/upstream:core/extensions/geo/attachments', { body_hash: 'a'.repeat(64), kind: 'report' }, 'application/vnd.kista.report+json'])
+    return said
+  }
+  it("lets a server administrator attach a report on another source's release, on the server's route, and says the tenant does not see it", async () => {
+    await attachReport(false)
+    const status = await screen.findByRole('status')
+    await waitFor(() => expect(status.textContent).toContain('Attached as the server, about upstream:core’s build. acme does not see'))
+    expect(status.textContent).toContain('kista admin documents set acme upstream:core geo')
+  })
+  it('says nothing more once the read after it lists it', async () => {
+    const said = await attachReport(true)
+    expect(await screen.findByText('Our review')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('')
+    expect(said.filter(Boolean)).toEqual([]) // not even while the read after it ran
   })
 })
 

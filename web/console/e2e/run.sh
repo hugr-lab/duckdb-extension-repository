@@ -114,6 +114,9 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/st
 "$work/fixture" "$work/dial12.duckdb_extension" 1.2 s dial
 "$work/fixture" -capi v1.2.0 "$work/dial20.duckdb_extension" 2.0 t dial  # a C API build, added after the pass
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$work/keys/vi.pem" 2>/dev/null  # vintage's
+# spec 0053 phase 5c-8: compass 1.0, the tenant's, which takebacks.spec.ts takes back and lifts (no
+# other spec reads it)
+"$work/fixture" "$work/compass10.duckdb_extension" 1.0 u compass
 # K4: a build a server administrator adds to the catalogue from the console, its footer read there
 "$work/fixture" "$work/k4_tool.duckdb_extension" 0.4 j k4_tool
 # spec 0036: geo_tools' icon (the key sets it), and one tom gives maps in the console
@@ -207,6 +210,7 @@ k channel source acme/nightly hello_acme -set tenant:acme -mode manual
 k channel follow acme/nightly tenant:acme
 k catalogue add acme "$work/maps10.duckdb_extension" -name maps
 k catalogue add acme "$work/maps11.duckdb_extension" -name maps
+k catalogue add acme "$work/compass10.duckdb_extension" -name compass
 k catalogue add acme "$work/atlas10.duckdb_extension" -name atlas
 k catalogue add acme "$work/atlas11.duckdb_extension" -name atlas
 k channel source acme/prod atlas -set tenant:acme -mode manual

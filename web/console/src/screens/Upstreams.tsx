@@ -9,15 +9,17 @@ import { type PasteBlock, clientElsewhere, coveringRow, credentialGrammar, crede
 import { platforms } from './Channel'
 import { type CheckResult, CheckOutcome, type Credential, credentialPath, rowBody } from './Credentials'
 import { type SyncResult, syncLine } from './Licenses'
+import { every } from './Reports'
 
 // Upstreams (spec 0009; console phase 2b): where the catalogue's mirrored extensions come from, what
 // is allowed in, and what each run did. An upstream is in no channel (spec 0053 phase 4d): a channel
 // of any tenant follows it, or takes its builds by its rules. Spec 0053 phase 5b-6 (P28): upstreams
-// are the server's, a server administrator's, in the server area (/api/v1/upstreams…); which
-// channels follow one is not read here until 5c. A remote's revocations are never read or applied
-// (spec 0053 phase 5b-1): a version removed there is no longer synced; what landed stays. Spec 0053
-// phase 5c-7 (spec 0049's PR 3): New upstream takes a source's paste block, and a run's credential
-// outcome is said in words.
+// are the server's, a server administrator's, in the server area (/api/v1/upstreams…). A remote's
+// revocations are never read or applied (spec 0053 phase 5b-1): a version removed there is no longer
+// synced; what landed stays. Spec 0053 phase 5c-7 (spec 0049's PR 3): New upstream takes a source's
+// paste block, and a run's credential outcome is said in words. Spec 0053 phase 5c-8: an upstream's
+// page lists the channels taking it, and the confirmations of its removal and of making it private or
+// lazy count them.
 
 /** The server area the upstreams' screens live in: its client (the server's token) and where its
  * pages are ("/server" standalone, "" embedded). */
@@ -517,6 +519,44 @@ export function UpstreamPage({ client, root }: { client: Client; root: string })
 
 type Action = 'sync' | 'dry' | 'pause' | 'resume' | 'public' | 'private' | 'remove' | 'lazy' | 'eager'
 
+/** A channel taking an upstream (spec 0053 phase 5c-2, GET /api/v1/upstreams/{name}/channels): of any
+ * tenant, it follows the upstream, has rules of its own naming it, or holds its releases. */
+export interface TakingChannel {
+  tenant: string
+  channel: string
+  /** its follow's mode; omitted without a follow */
+  follow?: 'auto' | 'manual'
+  /** its own rules naming the upstream (a follow's too once the channel no longer follows it) */
+  rules: number
+  /** its releases of the upstream's builds, in any state */
+  releases: number
+}
+
+const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+/** The channels taking an upstream, counted in a line (spec 0053 phase 5c-8): how many, of how many
+ * tenants, and how many of them follow it, rule its names and hold its releases. */
+export function takingText(chs: TakingChannel[]): string {
+  if (chs.length === 0) return 'No channel takes it: none follows it, has a rule naming it or holds its releases.'
+  const parts = ([
+    [chs.filter((c) => c.follow).length, 'follows it', 'follow it'],
+    [chs.filter((c) => c.rules > 0).length, 'has rules naming it', 'have rules naming it'],
+    [chs.filter((c) => c.releases > 0).length, 'holds its releases', 'hold its releases'],
+  ] as const).filter(([n]) => n > 0).map(([n, one, many]) => counted(n, one, many))
+  const taken = `Taken by ${counted(chs.length, 'channel', 'channels')} of ${counted(new Set(chs.map((c) => c.tenant)).size, 'tenant', 'tenants')}`
+  return parts.length > 0 ? `${taken}: ${parts.join(', ')}.` : `${taken}.`
+}
+
+/** The changes whose confirmation counts the channels taking the upstream (spec 0053 phase 5c-8). */
+export const countsChannels = (a: Action) => a === 'remove' || a === 'private' || a === 'lazy'
+
+/** The channels taking the upstream, for a confirmation: being counted (undefined), counted, or not. */
+type Taking = TakingChannel[] | { failed: unknown } | undefined
+
+/** A channel's Sources tab, in the server's view of its tenant. */
+export const channelSourcesPath = (base: string, c: Pick<TakingChannel, 'tenant' | 'channel'>) =>
+  `${base}/tenants/${seg(c.tenant)}/channels/${seg(c.channel)}?tab=sources`
+
 function UpstreamView({ name }: { name: string }) {
   const { client, base } = useArea()
   const nav = useNavigate()
@@ -524,10 +564,23 @@ function UpstreamView({ name }: { name: string }) {
   const up = useLoad(() => client.get<Upstream>(path), [path])
   const [pending, setPending] = useState<Action | null>(null)
   const { busy, failure, act } = useAction('The upstream', up.reload)
+  // the channels taking it, counted when a confirmation that names them opens; a count answered after
+  // another confirmation opened is dropped
+  const [taking, setTaking] = useState<Taking>(undefined)
+  const asked = useRef(0)
   if (up.loading && !up.data) return <Loading />
   if (up.error) return up.error instanceof ApiError && up.error.status === 404 ? <Empty>No such upstream.</Empty> : <ErrorBox error={up.error} />
   const u = up.data!.data
   const etag = up.data!.etag || u.etag
+  const ask = (a: Action) => {
+    const n = ++asked.current
+    setPending(a)
+    setTaking(undefined)
+    if (!countsChannels(a)) return
+    every<TakingChannel>(client, `${path}/channels`, 'channels').then(
+      (chs) => { if (asked.current === n) setTaking(chs) },
+      (e: unknown) => { if (asked.current === n) setTaking({ failed: e }) })
+  }
   const run = async (a: Action) => {
     setPending(null)
     if (a === 'remove') {
@@ -551,7 +604,7 @@ function UpstreamView({ name }: { name: string }) {
     resume: { title: `Resume ${u.name}?`, confirm: 'Resume', explain: 'The upstream runs again when asked.' },
     public: { title: `Make ${u.name}'s releases public?`, confirm: 'Make public', danger: true, explain: 'Its new releases are public: anyone may install them.' },
     private: { title: `Make ${u.name}'s releases private?`, confirm: 'Make private', explain: 'Its new releases are private: only callers granted install may install them. A passthrough channel following it serves and takes nothing until it is public again, then what arrived meanwhile is placed (its tenant is told).' },
-    remove: { title: `Remove ${u.name}?`, confirm: 'Remove', danger: true, explain: 'The upstream, its allowlist and its cells go, and every channel of every tenant stops following it (a passthrough channel then serves nothing). Releases of its builds stay in their channels.' },
+    remove: { title: `Remove ${u.name}?`, confirm: 'Remove', danger: true, explain: 'The upstream, its allowlist and its cells go, and every channel of every tenant stops following it (a passthrough channel then serves nothing). Releases of its builds, and the rules naming it, stay in their channels.' },
   }
   const facts: [string, React.ReactNode][] = [
     ['Source', source(u)],
@@ -570,12 +623,12 @@ function UpstreamView({ name }: { name: string }) {
       <PageTitle eyebrow={<Link to={`${base}/upstreams`} className="no-underline">Upstreams</Link>} title={<span className="font-mono">{u.name}</span>}>
         <span className="flex gap-1 pb-1"><Badge>{u.state}</Badge><Badge>{u.visibility}</Badge>{u.run !== 'idle' && <span className="chip bg-warning-soft text-warning">{runWords[u.run]}</span>}</span>
         <div role="group" aria-label="upstream actions" className="ml-auto flex flex-wrap gap-2">
-          {u.mode !== 'bundle' && <Button tone="brand" disabled={busy || u.state !== 'active'} onClick={() => setPending('sync')}>{lazy ? 'Fetch now' : 'Sync now'}</Button>}
-          {u.mode !== 'bundle' && <Button tone="outline" disabled={busy || u.state !== 'active'} onClick={() => setPending('dry')}>Dry run</Button>}
-          {u.mode === 'mirror' && <Button tone="outline" disabled={busy} onClick={() => setPending(lazy ? 'eager' : 'lazy')}>Make {lazy ? 'eager' : 'lazy'}</Button>}
-          <Button tone="outline" disabled={busy} onClick={() => setPending(u.state === 'active' ? 'pause' : 'resume')}>{u.state === 'active' ? 'Pause' : 'Resume'}</Button>
-          <Button tone="outline" disabled={busy} onClick={() => setPending(u.visibility === 'public' ? 'private' : 'public')}>Make {u.visibility === 'public' ? 'private' : 'public'}</Button>
-          <Button tone="danger-outline" disabled={busy} onClick={() => setPending('remove')}>Remove…</Button>
+          {u.mode !== 'bundle' && <Button tone="brand" disabled={busy || u.state !== 'active'} onClick={() => ask('sync')}>{lazy ? 'Fetch now' : 'Sync now'}</Button>}
+          {u.mode !== 'bundle' && <Button tone="outline" disabled={busy || u.state !== 'active'} onClick={() => ask('dry')}>Dry run</Button>}
+          {u.mode === 'mirror' && <Button tone="outline" disabled={busy} onClick={() => ask(lazy ? 'eager' : 'lazy')}>Make {lazy ? 'eager' : 'lazy'}</Button>}
+          <Button tone="outline" disabled={busy} onClick={() => ask(u.state === 'active' ? 'pause' : 'resume')}>{u.state === 'active' ? 'Pause' : 'Resume'}</Button>
+          <Button tone="outline" disabled={busy} onClick={() => ask(u.visibility === 'public' ? 'private' : 'public')}>Make {u.visibility === 'public' ? 'private' : 'public'}</Button>
+          <Button tone="danger-outline" disabled={busy} onClick={() => ask('remove')}>Remove…</Button>
         </div>
       </PageTitle>
       {failure != null && <ErrorBox error={failure} />}
@@ -586,6 +639,7 @@ function UpstreamView({ name }: { name: string }) {
           ))}
         </dl>
       </Card>
+      <Channels path={path} />
       <LastRun u={u} onRefresh={up.reload} />
       <MatrixVersions u={u} path={path} etag={etag} onChanged={up.reload} />
       <Allowlist path={path} mirror={u.mode === 'mirror'} lazy={lazy} onChanged={up.reload} />
@@ -593,10 +647,47 @@ function UpstreamView({ name }: { name: string }) {
       <Items key={u.etag} u={u} path={path} etag={etag} onChanged={up.reload} />
       {relays(u) && <Relay u={u} path={path} />}
       <Cells key={String(lazy)} path={path} lazy={lazy} />
-      <Confirm open={w !== null} title={w?.title ?? ''} confirm={w?.confirm ?? ''} danger={w?.danger} onConfirm={() => run(pending!)} onClose={() => setPending(null)}>
+      <Confirm open={w !== null} title={w?.title ?? ''} confirm={w?.confirm ?? ''} danger={w?.danger} disabled={!!pending && countsChannels(pending) && taking === undefined}
+        onConfirm={() => run(pending!)} onClose={() => setPending(null)}>
         <p>{w?.explain}</p>
+        {pending && countsChannels(pending) && (taking === undefined ? <p className="text-ink-muted">Counting the channels that take it…</p>
+          : Array.isArray(taking) ? <p>{takingText(taking)}</p>
+            : <p role="alert" className="text-danger">The channels that take it could not be counted ({taking.failed instanceof Error ? taking.failed.message
+              : String(taking.failed)}): the Channels card lists them.</p>)}
       </Confirm>
     </>
+  )
+}
+
+/** The channels taking the upstream (spec 0053 phase 5c-8, 5c-2's read), page by page: of any tenant,
+ * following it (the follow's mode), with rules of their own naming it, or holding its releases; each
+ * opens the channel's Sources tab in the server's view of its tenant. */
+function Channels({ path }: { path: string }) {
+  const { client, base } = useArea()
+  const list = usePaged<TakingChannel>(async (cursor, limit) => {
+    const q = new URLSearchParams({ limit: String(limit) })
+    if (cursor) q.set('cursor', cursor)
+    const r = await client.get<{ channels: TakingChannel[]; next?: string }>(`${path}/channels?${q}`)
+    return { items: r.data.channels ?? [], next: r.data.next }
+  }, [path])
+  return (
+    <Card title="Channels" actions={<Button onClick={list.reload}>Refresh</Button>}>
+      <div className="flex flex-col gap-4">
+        {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : list.items.length === 0
+          ? <Empty>No channel takes it: a channel of any tenant follows it on its Sources tab, or takes a name of it by a rule.</Empty> : (
+            <Table rows={list.items} rowKey={(c) => `${c.tenant}\n${c.channel}`} columns={[
+              ['Tenant', (c) => <Mono>{c.tenant}</Mono>],
+              ['Channel', (c) => <Link className="font-mono" to={channelSourcesPath(base, c)}>{c.channel}</Link>],
+              ['Follow', (c) => (c.follow ? <Badge>{c.follow}</Badge> : <span className="text-ink-muted">none</span>)],
+              ['Rules', (c) => String(c.rules)],
+              ['Releases', (c) => String(c.releases)],
+            ]} />
+          )}
+        <Pager page={list.page} size={list.size} count={list.items.length} hasNext={list.hasNext} onPrev={list.prev} onNext={list.next} onSize={list.setSize} />
+        <Note>A channel of any tenant is listed while it follows the upstream, has rules of its own naming it (a follow&rsquo;s count once the channel
+          no longer follows it) or holds its releases, in any state. A channel opens on its Sources tab, in its tenant.</Note>
+      </div>
+    </Card>
   )
 }
 
