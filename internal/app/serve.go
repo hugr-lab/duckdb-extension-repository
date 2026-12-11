@@ -228,7 +228,11 @@ func Serve(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			return fmt.Errorf("serve: bootstrap: %w", err)
 		}
 		if res.Applied {
-			log.Info("serve: bootstrap applied", "tenant", cfg.Bootstrap.Tenant.Name)
+			if t := cfg.Bootstrap.Tenant.Name; t != "" {
+				log.Info("serve: bootstrap applied", "tenant", t)
+			} else {
+				log.Info("serve: bootstrap applied: the server's section")
+			}
 		}
 	}
 	// spec 0051: the paths' layout, after the bootstrap (it may make the tenant): a single-tenant

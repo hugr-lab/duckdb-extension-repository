@@ -71,16 +71,24 @@ type BootstrapPublisherKey struct {
 	Lifetime string `yaml:"lifetime" json:"lifetime,omitempty"`
 }
 
+// MinKeyLifetime is the shortest lifetime a section's key takes: a key that expires before it is
+// added is no key, and the apply never meets AddPublisherKey's refusal of an expiry already past.
+const MinKeyLifetime = time.Minute
+
 // LifetimeDuration is how long the key lasts from the apply; 0 when the section names none (it never
-// expires).
+// expires). One under MinKeyLifetime is refused, at load and in the plan.
 func (k BootstrapPublisherKey) LifetimeDuration() (time.Duration, error) {
 	if k.Lifetime == "" {
 		return 0, nil
 	}
 	d, err := time.ParseDuration(k.Lifetime)
-	if err != nil || d <= 0 {
+	switch {
+	case err != nil || d <= 0:
 		return 0, fmt.Errorf("%w: lifetime %q is no duration: 8760h for a year; none for a key that never expires", store.ErrInvalid,
 			k.Lifetime)
+	case d < MinKeyLifetime:
+		return 0, fmt.Errorf("%w: lifetime %q is under %s: the key would expire before it is added", store.ErrInvalid, k.Lifetime,
+			MinKeyLifetime)
 	}
 	return d, nil
 }
@@ -574,7 +582,7 @@ func validateBootstrapKeys(bad func(string, ...any), b Bootstrap, ceil store.Cei
 		}
 		switch d, err := k.LifetimeDuration(); {
 		case err != nil:
-			bad("%s.lifetime: %q is no duration: 8760h for a year, as every duration here (not the CLI's 365d); "+
+			bad("%s.lifetime: %q is no duration of a minute or more: 8760h for a year, as every duration here (not the CLI's 365d); "+
 				"none for a key that never expires", where, k.Lifetime)
 		case d > ceil.PublisherKeyLifetime:
 			bad("%s.lifetime: a key expires within %s (limits.ceilings.publisher_key_lifetime), or never", where, ceil.PublisherKeyLifetime)

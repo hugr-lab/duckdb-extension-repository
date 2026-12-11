@@ -2552,8 +2552,10 @@ func (a *adminCmd) bootstrap(ctx context.Context, args []string) error {
 		return fmt.Errorf("%w: %d objects", bootstrap.ErrRefused, len(res.Plan.Refusals()))
 	case res.Already:
 		fmt.Fprintln(a.out, "bootstrap: applied already")
-	case res.Applied:
+	case res.Applied && a.cfg.Bootstrap.Tenant.Name != "":
 		a.logf("bootstrap %s", a.cfg.Bootstrap.Tenant.Name)
+	case res.Applied: // the server's section names no tenant
+		a.logf("bootstrap")
 	}
 	return nil
 }

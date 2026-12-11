@@ -275,7 +275,7 @@ func applied(ctx context.Context, d Deps, digest, section string, o Options) (Re
 				args = append([]any{"tenant", rec.Tenant}, args...)
 			}
 			d.Log.Warn("bootstrap: the section changed after it was applied: it is not applied again; change what it made through the API "+
-				"(or -accept)", args...)
+				"(or kista admin bootstrap -accept)", args...)
 			if err := d.Store.SeeBootstrap(ctx, digest); err != nil {
 				return res, true, err
 			}
@@ -1389,8 +1389,9 @@ func credentialDiff(cur store.Credential, want credspec.Spec) string {
 // holds is Same, expired too (not renewed: the section rotates it with a new key; an expired key
 // never blocks an apply); an absent one Create, with a lifetime within
 // limits.ceilings.publisher_key_lifetime in force, unless the tenant removed it as stolen
-// (take_back_since), which is Refused: a stolen key is never added again, as long as the removal's
-// event is kept (events.retention). Every key the section would make counts against
+// (take_back_since) and has not added it again since, which is Refused: a stolen key is never added
+// again, as long as the removal's event is kept (events.retention: the per-tenant row cap keeps it).
+// Every key the section would make counts against
 // limits.ceilings.publisher_keys with the tenant's, as AddPublisherKey counts them (the
 // coordinator's review of 5c-6). tenant is nil when it is made by the apply.
 func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Tenant, item itemFunc) error {
@@ -1439,15 +1440,16 @@ func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Te
 		case life > store.MaxKeyLifetime:
 			item("publisher-key", pk.Fingerprint, Refused, "a key expires within %s (limits.ceilings.publisher_key_lifetime), or never",
 				store.MaxKeyLifetime)
-		case !r.at.IsZero():
-			making++
-			item("publisher-key", pk.Fingerprint, Create, "removed %s by %s; added again", r.at.UTC().Format(time.RFC3339), r.actor)
 		default:
 			making++
+			lasts := "never expires"
 			if life > 0 {
-				item("publisher-key", pk.Fingerprint, Create, "%s, a lifetime of %s from the apply", pk.Title, life)
+				lasts = "a lifetime of " + life.String() + " from the apply"
+			}
+			if !r.at.IsZero() {
+				item("publisher-key", pk.Fingerprint, Create, "removed %s by %s; added again, %s", r.at.UTC().Format(time.RFC3339), r.actor, lasts)
 			} else {
-				item("publisher-key", pk.Fingerprint, Create, "%s, never expires", pk.Title)
+				item("publisher-key", pk.Fingerprint, Create, "%s, %s", pk.Title, lasts)
 			}
 		}
 	}
@@ -1470,18 +1472,22 @@ func checkKeys(ctx context.Context, d Deps, b config.Bootstrap, tenant *store.Te
 }
 
 // keyRemoval is what the tenant's events say of a publisher key's removals: the latest one (its time
-// and actor), and the latest removed as stolen (take_back_since), zero for none.
+// and actor), and the latest removed as stolen (take_back_since) with no addition since, zero for
+// none.
 type keyRemoval struct {
 	at, stolen time.Time
 	actor      string
+	added      bool // an addition newer than the events read so far: an older stolen mark is cleared
 }
 
-// keyRemovals reads a tenant's publisher.key.remove events, by fingerprint, newest first, page by
-// page: as far back as events.retention keeps them.
+// keyRemovals reads a tenant's publisher.key.add and publisher.key.remove events, by fingerprint,
+// newest first, page by page: as far back as events.retention keeps them. A key added again after
+// its removal as stolen (an administrator's deliberate act) is no longer marked stolen (the
+// coordinator's post-PR review of 5c-6).
 func keyRemovals(ctx context.Context, d Deps, tenantID string) (map[string]keyRemoval, error) {
 	const page = 500
 	out := map[string]keyRemoval{}
-	f := store.EventFilter{Kind: "publisher.key.remove", Limit: page}
+	f := store.EventFilter{Kinds: []string{"publisher.key.add", "publisher.key.remove"}, Limit: page}
 	for {
 		evs, err := d.Store.ListEvents(ctx, tenantID, f)
 		if err != nil {
@@ -1496,11 +1502,16 @@ func keyRemovals(ctx context.Context, d Deps, tenantID string) (map[string]keyRe
 				continue
 			}
 			r := out[data.Fingerprint]
-			if r.at.IsZero() {
+			switch {
+			case e.Kind == "publisher.key.add":
+				r.added = true
+			case r.at.IsZero():
 				r.at, r.actor = e.At, e.Actor
-			}
-			if data.TakeBackSince != "" && r.stolen.IsZero() {
-				r.stolen = e.At
+				fallthrough
+			default:
+				if data.TakeBackSince != "" && !r.added && r.stolen.IsZero() {
+					r.stolen = e.At
+				}
 			}
 			out[data.Fingerprint] = r
 		}

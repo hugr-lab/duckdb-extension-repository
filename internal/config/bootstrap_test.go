@@ -602,14 +602,15 @@ func TestBootstrapPublisherKeysConfig(t *testing.T) {
 	rsaLine := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQDFrCnuYTp0VzLkTmxpCfeaSUdlE8NjKKsHgTgm4eTpR+4aybY5rIrs/3dFvDNg5rYK8ap4rpiUsI9N" +
 		"6CCX7JutAzn5TxZWPa79A5L3WqohZvDJkGZ4qCBSYtD2WmZSxyhqrcgw0fFZyFEUWFi6QJSgoPGiVdgXbAZKrVqczoqFXw== rsa"
 	for name, c := range map[string]struct{ file, want string }{
-		"malformed":   {sec(entry("ssh-ed25519 AAAA ci", "")), "bootstrap.publisher_keys[0].public_key: one OpenSSH public key line"},
-		"an RSA key":  {sec(entry(rsaLine, "")), "a publisher key is ssh-ed25519 or ecdsa-sha2-nistp256"},
-		"twice":       {sec(entry(k1, ""), entry(strings.Replace(k1, "acl-ci", "again", 1), "")), "publisher key \"SHA256:"},
-		"days":        {sec(entry(k1, ", lifetime: 365d")), `bootstrap.publisher_keys[0].lifetime: "365d" is no duration`},
-		"a time":      {sec(entry(k1, ", lifetime: '2027-12-01T00:00:00Z'")), "is no duration"},
-		"in the past": {sec(entry(k1, ", lifetime: -1h")), `"-1h" is no duration`},
-		"zero":        {sec(entry(k1, ", lifetime: 0")), `"0" is no duration`},
-		"expires":     {sec(entry(k1, ", expires: 8760h")), "field expires not found"}, // the CLI's word, not the file's
+		"malformed":      {sec(entry("ssh-ed25519 AAAA ci", "")), "bootstrap.publisher_keys[0].public_key: one OpenSSH public key line"},
+		"an RSA key":     {sec(entry(rsaLine, "")), "a publisher key is ssh-ed25519 or ecdsa-sha2-nistp256"},
+		"twice":          {sec(entry(k1, ""), entry(strings.Replace(k1, "acl-ci", "again", 1), "")), "publisher key \"SHA256:"},
+		"days":           {sec(entry(k1, ", lifetime: 365d")), `bootstrap.publisher_keys[0].lifetime: "365d" is no duration`},
+		"a time":         {sec(entry(k1, ", lifetime: '2027-12-01T00:00:00Z'")), "is no duration"},
+		"in the past":    {sec(entry(k1, ", lifetime: -1h")), `"-1h" is no duration`},
+		"zero":           {sec(entry(k1, ", lifetime: 0")), `"0" is no duration`},
+		"under a minute": {sec(entry(k1, ", lifetime: 30s")), `bootstrap.publisher_keys[0].lifetime: "30s" is no duration of a minute or more`},
+		"expires":        {sec(entry(k1, ", expires: 8760h")), "field expires not found"}, // the CLI's word, not the file's
 		"past the ceiling": {sec(entry(k1, ", lifetime: 9000h")),
 			"bootstrap.publisher_keys[0].lifetime: a key expires within 8784h0m0s (limits.ceilings.publisher_key_lifetime), or never"},
 		"a lowered ceiling": {strings.Replace(sec(entry(k1, ", lifetime: 8760h")), "bootstrap:\n", "limits: { ceilings: { publisher_key_lifetime: 720h } }\nbootstrap:\n", 1),
@@ -625,6 +626,10 @@ func TestBootstrapPublisherKeysConfig(t *testing.T) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
 		})
+	}
+	// a minute is the shortest lifetime (the coordinator's post-PR review)
+	if _, err := Load(write(t, sec(entry(k1, ", lifetime: 1m"))), nil); err != nil {
+		t.Fatalf("a minute: %v", err)
 	}
 	// a raised ceiling takes a longer key
 	if _, err := Load(write(t, strings.Replace(sec(entry(k1, ", lifetime: 17520h")), "bootstrap:\n",

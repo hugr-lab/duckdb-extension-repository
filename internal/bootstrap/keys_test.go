@@ -129,7 +129,7 @@ func TestBootstrapPublisherKeys(t *testing.T) {
 			res, err = bootstrap.Run(ctx, en.d, b, cli)
 			if err != nil || !res.Applied || planned(res.Plan, "publisher-key", fp2) != bootstrap.Create || planned(res.Plan, "publisher-key", fp1) != bootstrap.Same ||
 				!strings.HasPrefix(itemDetail(res.Plan, "publisher-key", fp2), "removed ") ||
-				!strings.HasSuffix(itemDetail(res.Plan, "publisher-key", fp2), " by "+authz.OSActor().String()+"; added again") {
+				!strings.HasSuffix(itemDetail(res.Plan, "publisher-key", fp2), " by "+authz.OSActor().String()+"; added again, never expires") {
 				t.Fatalf("-rearm then -adopt: %+v %v", res.Plan.Items, err)
 			}
 			if ks := en.keysOf(t, "acme"); len(ks) != 2 || ks[fp2].Title != "tresor-ci" {
@@ -153,7 +153,8 @@ func TestBootstrapPublisherKeys(t *testing.T) {
 
 // Spec 0053 phase 5c-6 (the coordinator's review): a key the tenant removed as stolen (with
 // take_back_since) is never added again: -rearm then -adopt refuses the section, nothing written,
-// until the key is taken out of it; serve after -rearm too.
+// until the key is taken out of it; serve after -rearm too; the tenant's overflow prune keeps the
+// removal's event (the coordinator's post-PR review).
 func TestBootstrapStolenKey(t *testing.T) {
 	for _, e := range storetest.Engines(t) {
 		t.Run(e.Name, func(t *testing.T) {
@@ -185,6 +186,23 @@ func TestBootstrapStolenKey(t *testing.T) {
 					return nil
 				})
 			})
+			// later events of the tenant, and its overflow pruned: the removals stay
+			must(t, func() error {
+				return en.st.InTx(ctx, "", func(tx *store.Tx) error {
+					for range 20 {
+						if err := tx.Event(ctx, tn.ID, "os:1:test", "tenant.resume", "tenant:acme", map[string]any{}); err != nil {
+							return err
+						}
+					}
+					return nil
+				})
+			})
+			if _, _, err := en.st.PruneTenantOverflow(ctx, 505, 100); err != nil {
+				t.Fatal(err)
+			}
+			if evs, err := en.st.ListEvents(ctx, tn.ID, store.EventFilter{Kind: "tenant.resume", Limit: 100}); err != nil || len(evs) == 20 {
+				t.Fatalf("the overflow pruned nothing: %d %v", len(evs), err)
+			}
 			must(t, func() error { return bootstrap.Rearm(ctx, en.d, authz.OSActor()) })
 			n := len(en.events(t, ""))
 			for _, o := range []bootstrap.Options{{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1}, serveOpts} {
@@ -201,6 +219,44 @@ func TestBootstrapStolenKey(t *testing.T) {
 			b.PublisherKeys = b.PublisherKeys[1:]
 			if res, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Adopt: true, Retry: 1}); err != nil || !res.Applied {
 				t.Fatalf("without it: %+v %v", res.Plan.Items, err)
+			}
+		})
+	}
+}
+
+// Spec 0053 phase 5c-6 (the coordinator's post-PR review): a key added again by an administrator
+// after its removal as stolen is no longer marked stolen; its later plain removal plans the key made
+// again, naming the newest removal's time and actor, not the stolen one's.
+func TestBootstrapKeyReadded(t *testing.T) {
+	for _, e := range storetest.Engines(t) {
+		t.Run(e.Name, func(t *testing.T) {
+			en := newEnv(t, e)
+			k1 := sshKeyLine(t, "acl-ci")
+			fp1 := fingerprint(t, k1)
+			b := section()
+			b.PublisherKeys = []config.BootstrapPublisherKey{{PublicKey: k1}}
+			if res, err := bootstrap.Run(ctx, en.d, b, serveOpts); err != nil || !res.Applied {
+				t.Fatalf("apply: %+v %v", res, err)
+			}
+			at := func(h int) time.Time { return time.Date(2027, 1, 1, h, 0, 0, 0, time.UTC) }
+			alice, bob := authz.Actor{Kind: authz.ActorOS, ID: "1:alice"}, authz.Actor{Kind: authz.ActorOS, ID: "2:bob"}
+			en.st.Now = func() time.Time { return at(1) }
+			must(t, func() error {
+				_, err := en.d.Auth.RemovePublisherKey(ctx, alice, "acme", en.keysOf(t, "acme")[fp1].ID, at(1).Add(-time.Hour))
+				return err
+			})
+			en.st.Now = func() time.Time { return at(2) }
+			must(t, func() error { _, err := en.d.Auth.AddPublisherKey(ctx, alice, "acme", k1, time.Time{}); return err })
+			en.st.Now = func() time.Time { return at(3) }
+			must(t, func() error {
+				_, err := en.d.Auth.RemovePublisherKey(ctx, bob, "acme", en.keysOf(t, "acme")[fp1].ID, time.Time{})
+				return err
+			})
+			must(t, func() error { return bootstrap.Rearm(ctx, en.d, authz.OSActor()) })
+			p, err := bootstrap.Check(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Adopt: true})
+			if err != nil || planned(p, "publisher-key", fp1) != bootstrap.Create ||
+				itemDetail(p, "publisher-key", fp1) != "removed 2027-01-01T03:00:00Z by os:2:bob; added again, never expires" {
+				t.Fatalf("a re-added key removed again: %+v %v", p.Items, err)
 			}
 		})
 	}
@@ -224,6 +280,13 @@ func TestBootstrapPublisherKeyCeilings(t *testing.T) {
 	if it, ok := refusal(res.Plan, "publisher-key", fingerprint(t, k1)); !errors.Is(err, bootstrap.ErrRefused) || !ok ||
 		!strings.Contains(it.Detail, "a key expires within 720h0m0s") {
 		t.Fatalf("past the lifetime: %v %+v", err, res.Plan.Items)
+	}
+	// under a minute (the configuration refuses it too): the key would expire before it is added
+	b.PublisherKeys = []config.BootstrapPublisherKey{{PublicKey: k1, Lifetime: "30s"}}
+	res, err = bootstrap.Run(ctx, en.d, b, serveOpts)
+	if it, ok := refusal(res.Plan, "publisher-key", fingerprint(t, k1)); !errors.Is(err, bootstrap.ErrRefused) || !ok ||
+		!strings.Contains(it.Detail, `lifetime "30s" is under 1m0s`) {
+		t.Fatalf("under a minute: %v %+v", err, res.Plan.Items)
 	}
 	b.PublisherKeys = []config.BootstrapPublisherKey{{PublicKey: k1, Lifetime: "720h"}, {PublicKey: k2}}
 	res, err = bootstrap.Run(ctx, en.d, b, serveOpts)

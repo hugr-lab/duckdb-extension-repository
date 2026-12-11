@@ -140,11 +140,26 @@ func TestBootstrapCredentialChangedLater(t *testing.T) {
 	}
 	// a server's section names no tenant (the coordinator's review)
 	if !strings.Contains(logs.String(), "the section changed after it was applied: it is not applied again; change what it made through the API "+
-		"(or -accept)") || !strings.Contains(logs.String(), "changed=credentials") || strings.Contains(logs.String(), "tenant=") {
+		"(or kista admin bootstrap -accept)") || !strings.Contains(logs.String(), "changed=credentials") || strings.Contains(logs.String(), "tenant=") {
 		t.Fatalf("the warning: %s", logs.String())
 	}
 	if row, err := en.st.GetCredential(ctx, "vendor"); err != nil || row.ClientID != "kista-mirror" {
 		t.Fatalf("the row changed: %+v %v", row, err)
+	}
+	// a tenant's section changed: the warning names the tenant (the coordinator's post-PR review)
+	en2 := sqliteEnv(t)
+	t2 := section()
+	if res, err := bootstrap.Run(ctx, en2.d, t2, serveOpts); err != nil || !res.Applied {
+		t.Fatalf("apply: %+v %v", res, err)
+	}
+	var logs2 bytes.Buffer
+	en2.d.Log = slog.New(slog.NewTextHandler(&logs2, nil))
+	t2.Grants = append(t2.Grants, config.BootstrapGrant{Principal: "role:entra|kista-audit", Verbs: []string{"audit"}})
+	if res, err := bootstrap.Run(ctx, en2.d, t2, serveOpts); err != nil || !res.Changed {
+		t.Fatalf("a tenant's section changed: %+v %v", res, err)
+	}
+	if !strings.Contains(logs2.String(), "tenant=acme changed=grants") {
+		t.Fatalf("the tenant's warning: %s", logs2.String())
 	}
 	// the CLI names it, and changes nothing either
 	if _, err := bootstrap.Run(ctx, en.d, b, bootstrap.Options{Actor: authz.OSActor(), Holder: "cli", Retry: 1}); !errors.Is(err, bootstrap.ErrChanged) ||

@@ -95,3 +95,22 @@ func TestAdminBootstrap(t *testing.T) {
 		t.Fatalf("re-armed: %s", got)
 	}
 }
+
+// Spec 0053 phase 5c-6 (the coordinator's post-PR review): a server's section names no tenant, and
+// the command's line names none.
+func TestAdminBootstrapServerSection(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "kista.yaml")
+	body := "profile: dev\nstore: { kind: sqlite, sqlite: { path: " + filepath.Join(dir, "k.db") + " } }\n" +
+		"bootstrap: { versions: [ { version: v2.0.1, kind: release, c_apis: [v1.2.0] } ] }\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errw bytes.Buffer
+	if code := admin([]string{"-config", cfg, "bootstrap"}, nil, &out, &errw); code != 0 {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errw.String())
+	}
+	if got := errw.String(); !strings.Contains(got, "admin bootstrap by os:") {
+		t.Fatalf("the line: %q", got)
+	}
+}
