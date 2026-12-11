@@ -1539,14 +1539,14 @@ start warns when it holds more (a ceiling lowered under them).
 **From the bootstrap.** A first start can write rows: the [bootstrap](configuration.md#bootstrap)
 section's `credentials` take the members above, are checked when the configuration loads as the
 `POST` checks them (a file entry's name, and a section without `upstreams.client_key`, are refused
-there), and are made as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) before
-the section's upstreams, which may name them; a row of the name with the same members is left alone,
-one with others is refused. **A row is made once**: a credential changed in the section afterwards
-changes no row (`serve` logs that the section changed, `changed=credentials`); change the row with
-`credential set` or the `PUT` (a prefix does not change: remove the row and add another), then
-`kista admin bootstrap -accept`. The section below names no tenant: on a single-tenant server (the
-default) its `channels` are the server's tenant's; a multi-tenant server's section names
-`tenant.name`.
+there), and are made as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista
+admin bootstrap`) before the section's upstreams, which may name them; a row of the name with the
+same members is left alone, one with others is refused. **A row is made once**: a credential changed
+in the section afterwards changes no row (`serve` logs that the section changed,
+`changed=credentials`); change the row with `credential set` or the `PUT` (a prefix does not change:
+remove the row and add another), then `kista admin bootstrap -accept`. The section below names no
+tenant: on a single-tenant server (the default) its `channels` are the server's tenant's; a
+multi-tenant server's section names `tenant.name`.
 
 ```yaml
 upstreams: { client_key: "azure:kista-client/<version>" }

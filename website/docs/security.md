@@ -316,12 +316,14 @@ user) with mode `0400` or `0600`, or owned by root with kista's group and mode `
   same follows and `auto` rules, without `promote`; with `publishers.tenant_keys` off no tenant
   principal uploads, and only a server administrator (or the server's bootstrap section) adds the
   keys. A key the bootstrap section names and an administrator removed is added again by `kista
-  admin bootstrap -rearm` then `-adopt`, but not one removed with `take_back_since`: the plan
-  refuses it as stolen, as long as the tenant's `publisher.key.remove` event is kept
-  (`events.retention`); past that it would be added again, so take a stolen key out of the section. Keys are not narrowed to names or channels; the channels
-  are: a production channel follows `tenant:<tenant>` in `manual` mode (or with a
-  [delay](catalogue.md#hold)), `auto` is for development and staging, and a separate trust boundary
-  is a separate tenant ([Publisher keys](publishing.md#publisher-keys)).
+  admin bootstrap -rearm` then `-adopt`, but not one removed with `take_back_since` and not added
+  again by an administrator since: the plan refuses it as stolen, as long as the tenant's
+  `publisher.key.remove` event is kept (`events.retention` only: `events.max_rows_per_tenant` never
+  removes it); past `events.retention` it would be added again, so take a stolen key out of the
+  section. Keys are not narrowed to names or channels; the channels are: a production channel
+  follows `tenant:<tenant>` in `manual` mode (or with a [delay](catalogue.md#hold)), `auto` is for
+  development and staging, and a separate trust boundary is a separate tenant ([Publisher
+  keys](publishing.md#publisher-keys)).
 - **DuckDB clients** send the token from an http secret. Its `SCOPE` must end with a slash
   (`https://host/acme/prod/`): DuckDB matches scopes by string prefix, so without the slash the
   token would also be sent to `https://host/acme/prod2/`.

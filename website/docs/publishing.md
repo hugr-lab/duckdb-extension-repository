@@ -622,12 +622,14 @@ still write its metadata and documents and take back its versions.
 
 **From the bootstrap.** A template's first start can register the tenant's keys: the
 [bootstrap](configuration.md#bootstrap) section's `publisher_keys`, each the `.pub` line and an
-optional `lifetime`, a duration from the apply (`8760h` for a year), added as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`)
-whatever `publishers.tenant_keys` says. A key the tenant holds is left alone, an expired one too: it
-is not renewed, so rotate it with a new key in the section. `kista admin bootstrap -rearm` then
-`-adopt` adds again a key removed since, as it restores a revoked grant, but never one removed as
-stolen (with `take_back_since`): the plan refuses it while the removal's event is kept
-(`events.retention`); take a stolen key out of the section.
+optional `lifetime`, a duration from the apply (`8760h` for a year; at least a minute), added as the
+bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) whatever
+`publishers.tenant_keys` says. A key the tenant holds is left alone, an expired one too: it is not
+renewed, so rotate it with a new key in the section. `kista admin bootstrap -rearm` then `-adopt`
+adds again a key removed since, as it restores a revoked grant, but never one removed as stolen
+(with `take_back_since`) and not added again by an administrator since: the plan refuses it while
+the removal's event is kept (`events.retention` only: `events.max_rows_per_tenant` never removes
+it); take a stolen key out of the section.
 
 ```yaml
 bootstrap:

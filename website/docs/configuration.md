@@ -1039,8 +1039,9 @@ bootstrap:
     of the name exists on the server`);
   - a credential row of the name whose members differ (`its <member> differs: a credential row of
     the name exists on the server`);
-  - a publisher key the tenant removed as stolen (with `take_back_since`), while the removal's event
-    is kept;
+  - a publisher key the tenant removed as stolen (with `take_back_since`) and did not add again
+    since, while the removal's event is kept (`events.retention` only: `events.max_rows_per_tenant`
+    never removes it);
   - a follow of another mode, a rule of another source or mode, another hold, and a passthrough
     channel that follows another upstream (what a channel takes, below);
   - a tenant or a channel to make whose name a later route at the server's root may take
@@ -1065,37 +1066,41 @@ bootstrap:
   registers too. A `credential` naming a file entry or one of the section's `credentials` is checked
   when the configuration loads (its prefixes and `allow_public`); another name, a row the server
   has, when the plan reads it.
-- **Credential rows.** The section's `credentials` are the server's
-  [credential rows](upstreams.md#credential-rows) (`credential <name>`), in the row's shape (one
-  `prefix`, no `kind`), not file entries of `upstreams.credentials` (`prefixes`, `kind`). They are made
-  through `credential add` as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) before the upstreams, so an upstream of the section may
-  name one: its plan checks it without the row, which does not exist yet, and its add checks it
-  again once the row is made; an upstream naming a row the server has is checked with that row. A row is
-  checked as `credential add` checks it (its members, a name no file entry has, the client key,
+- **Credential rows.** The section's `credentials` are the server's [credential
+  rows](upstreams.md#credential-rows) (`credential <name>`), in the row's shape (one `prefix`, no
+  `kind`), not file entries of `upstreams.credentials` (`prefixes`, `kind`). They are made through
+  `credential add` as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista
+  admin bootstrap`) before the upstreams, so an upstream of the section may name one: its plan
+  checks it without the row, which does not exist yet, and its add checks it again once the row is
+  made; an upstream naming a row the server has is checked with that row. A row is checked as
+  `credential add` checks it (its members, a name no file entry has, the client key,
   `egress.hosts`); one the server has with the section's members is `same`, one with other members
-  is refused; a name an upstream names already is refused too, as the API refuses it (a row adopts no
-  upstream); every row the section would make counts against `limits.ceilings.credentials` with the
-  server's. A row holds no secret: its assertion is signed by the server's
-  [client key](signing-keys.md#the-client-key), `upstreams.client_key`, and the section is refused at
-  load without one. **A row is made once**: the section is applied once, so a credential changed in
-  it later changes no row: `serve` logs that the section changed (`changed=credentials`) and starts,
+  is refused; a name an upstream names already is refused too, as the API refuses it (a row adopts
+  no upstream); every row the section would make counts against `limits.ceilings.credentials` with
+  the server's. A row holds no secret: its assertion is signed by the server's [client
+  key](signing-keys.md#the-client-key), `upstreams.client_key`, and the section is refused at load
+  without one. **A row is made once**: the section is applied once, so a credential changed in it
+  later changes no row: `serve` logs that the section changed (`changed=credentials`) and starts,
   and the row stays as it was made. Change it with `kista admin credential set` or the API (`PUT
   /api/v1/credentials/{name}`; a prefix does not change: remove the row and add another), then take
   the section with `kista admin bootstrap -accept`.
-- **Publisher keys.** The section's `publisher_keys` are the tenant's
-  [publisher keys](publishing.md#publisher-keys) (`publisher-key <fingerprint>`), added after the
-  grants as the bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) through `tenant publisher-key add`, whatever `publishers.tenant_keys` says:
-  the bootstrap is the server's act. `lifetime` is a duration counted from the apply (`8760h`, a
-  year), as every duration here and as `limits.ceilings.publisher_key_lifetime` bounds it; the CLI's
-  `-expires 365d` and the API's `expires_at` are theirs; without it the key never expires. A key the
-  tenant holds is `same`, an expired one too (`expired <time>: not renewed; rotate it (a new key in
-  the section)`): it never blocks an apply. Every key the section would add counts against
+- **Publisher keys.** The section's `publisher_keys` are the tenant's [publisher
+  keys](publishing.md#publisher-keys) (`publisher-key <fingerprint>`), added after the grants as the
+  bootstrap's actor (`system:bootstrap` in `serve`, the OS user in `kista admin bootstrap`) through
+  `tenant publisher-key add`, whatever `publishers.tenant_keys` says: the bootstrap is the server's
+  act. `lifetime` is a duration counted from the apply (`8760h`, a year; at least a minute), as
+  every duration here and as `limits.ceilings.publisher_key_lifetime` bounds it; the CLI's `-expires
+  365d` and the API's `expires_at` are theirs; without it the key never expires. A key the tenant
+  holds is `same`, an expired one too (`expired <time>: not renewed; rotate it (a new key in the
+  section)`): it never blocks an apply. Every key the section would add counts against
   `limits.ceilings.publisher_keys` with the tenant's, and its lifetime against
   `limits.ceilings.publisher_key_lifetime`, both in force when it is planned. **`-rearm` then
-  `-adopt` adds again a key an administrator removed** (`removed <time> by <actor>; added again`),
-  as it restores a revoked grant, but never one removed as stolen, with `take_back_since`: the plan
-  refuses it (`removed as stolen at <time>: take it out of the section`) as long as the tenant's
-  `publisher.key.remove` event is kept (`events.retention`); take it out of the section.
+  `-adopt` adds again a key an administrator removed** (`removed <time> by <actor>; added again, …`,
+  the newest removal), as it restores a revoked grant, but never one removed as stolen, with
+  `take_back_since`, unless an administrator added it again since: the plan refuses it (`removed as
+  stolen at <time>: take it out of the section`) as long as the tenant's `publisher.key.remove`
+  event is kept (`events.retention` only: `events.max_rows_per_tenant` never removes it); take it
+  out of the section.
 - **What a channel takes.** Each is an item of the plan, checked as the command of the same purpose
   checks it and made through it:
   - a passthrough channel's `upstream` (`passthrough <channel> upstream:<name>`), its one follow: the
@@ -1205,7 +1210,7 @@ bootstrap:
     `egress.hosts_enforce`, its token endpoint's and prefix's hosts are on `egress.hosts`; at most
     `limits.ceilings.credentials` rows (100 by default);
   - a publisher key is an `ssh-ed25519` or `ecdsa-sha2-nistp256` line as `ssh-keygen` writes it, its
-    fingerprint once; `lifetime` a positive duration (`365d` and a time are refused) up to
+    fingerprint once; `lifetime` a duration from a minute (`365d` and a time are refused) up to
     `limits.ceilings.publisher_key_lifetime` (366 days by default); at most
     `limits.ceilings.publisher_keys` keys (100 by default);
   - what a channel takes, as the commands that set it check their arguments:
