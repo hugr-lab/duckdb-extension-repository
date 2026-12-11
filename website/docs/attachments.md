@@ -374,9 +374,11 @@ own visibility row. The block, which lists what the tenant sees, says so when th
 attach does not hold it, naming **Show its documents** and `kista admin documents set`.
 
 An entry's page says, for each source that is not the tenant's own, whether its documents are shown
-in the tenant (its row, read by the tenant's administrators and auditors and by a server
-administrator); a server administrator in the server's view of the tenant shows them with **Show
-its documents** and hides them with **Hide its documents**. See [Console](console.md).
+in the tenant (its row, read there by the tenant's administrators, an auditor who also administers a
+channel, and a server administrator); a server administrator in the server's view of the tenant
+shows them with **Show its documents**, after a confirmation naming the tenant and the source (what
+the tenant's members read meanwhile, a later hide cannot take back), and hides them at once with
+**Hide its documents**; the page's **Reports** are read again. See [Console](console.md).
 
 ## Configuration
 
