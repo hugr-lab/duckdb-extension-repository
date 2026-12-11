@@ -66,8 +66,8 @@ its own.
 | Place a version from the catalogue (and promote it from the previous channel) | `release place` | the `promote` verb (without channel admin, only what the previous channel of the order serves) | yes (**Place…**, **Promote…**) |
 | Read the catalogue | `catalogue list`, `catalogue show` | tenant admin | no |
 | Add to or purge from the catalogue | `catalogue add`, `catalogue purge` | tenant admin (over the API: a publication into the catalogue takes one of the tenant's publisher keys, or a tenant admin's upload by hand while `publishers.tenant_keys` is on; a purge of any source's build is the server's) | yes (**Add a build…**, **Purge…**) |
-| Take back a version | `catalogue take-back`, `catalogue take-backs` (any source: the server's) | tenant admin, its own source's (spec 0053 phase 5b-1); server: any | yes (**Take back…**) |
-| Lift a take-back | `catalogue lift` | server | no |
+| Take back a version | `catalogue take-back`, `catalogue take-backs` (any source: the server's) | tenant admin, its own source's (spec 0053 phase 5b-1); server: any | yes (**Take back…** on an entry's page; any source's on the server's **Take-backs** page) |
+| Lift a take-back | `catalogue lift` | server | the server's **Take-backs** page (**Lift…**) |
 | Blocks | `block` | tenant admin | yes |
 | Issuers, console clients, grants, extension groups | `issuer`, `grant`, `extension-group` | tenant admin | yes |
 | The tenant's publisher keys | `tenant publisher-key` | tenant admin (server while `publishers.tenant_keys` is off) | yes |
@@ -77,7 +77,7 @@ its own.
 | Follow a whole source (an upstream too: it is made in no channel, spec 0053 phase 4d) | `channel follow`, `channel unfollow` | channel admin | yes (a channel's Sources tab) |
 | [Attachments](../attachments.md): documents about a source's builds | `attachment <source> …`, as the server (any source, any kind, a report too) | extension admin, the tenant's publisher keys (SBOM and provenance), of the tenant's own source, never a report; `readers`: tenant admin; a server admin, any source, as the server | yes (a release's Reports card) |
 | Which tenants see an entry's documents | `documents` | server admin (the tenant's administrators and auditors read) | no |
-| The server's credentials and client key | `credential`; `upstream credential` names one | server admin | the server area's **Credentials** (read) |
+| The server's credentials and client key | `credential`; `upstream credential` names one | server admin | the server area's **Credentials** (read; a row added, changed, removed and checked) |
 | Events | `events list` | tenant admins and auditors; server events for server admins | yes |
 
 ## Day-one setup

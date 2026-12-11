@@ -346,10 +346,9 @@ route leaves a take-back the server wrote as it is (answered `"already": true`).
 An `auto` rule does not fall back to an older version by itself: a newer version, or a placement by
 hand, is needed. Only a server administrator lifts a take-back (the server's **Take-backs** page in
 the [console](console.md), `kista admin catalogue lift <source> <name> <version>`, or `DELETE
-/api/v1/catalogue/take-backs?source=&name=&version=`): a tenant that
-took back a version by mistake asks the operator. A take-back binds its source only: to keep the
-same bytes out of the tenant's channels from any source, block the body. See
-[Take-backs](upstreams.md#take-backs).
+/api/v1/catalogue/take-backs?source=&name=&version=`): a tenant that took back a version by mistake
+asks the operator. A take-back binds its source only: to keep the same bytes out of the tenant's
+channels from any source, block the body. See [Take-backs](upstreams.md#take-backs).
 
 ### Give an entry an icon and a summary
 
