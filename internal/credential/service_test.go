@@ -17,6 +17,7 @@ import (
 	"github.com/hugr-lab/duckdb-extension-repository/internal/authz"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/credential"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential/credspec"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
 )
@@ -212,7 +213,7 @@ func TestCredentialNameSpace(t *testing.T) {
 		if _, err := en.svc.Add(ctx, stranger, spec("configured")); !errors.Is(err, authz.ErrDenied) {
 			t.Fatalf("a stranger: %v", err)
 		}
-		if _, err := en.svc.Add(ctx, osAdmin, spec(config.ReservedCredentialName)); !errors.Is(err, store.ErrInvalid) ||
+		if _, err := en.svc.Add(ctx, osAdmin, spec(credspec.Reserved)); !errors.Is(err, store.ErrInvalid) ||
 			!strings.Contains(err.Error(), "route of the server's client key") {
 			t.Fatalf("a row named client-key: %v", err)
 		}

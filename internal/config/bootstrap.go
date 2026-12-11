@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/auth"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential/credspec"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/pkgtype"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/release"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -18,8 +19,9 @@ import (
 )
 
 // Bootstrap names what a first start creates (spec 0020 phase 4a): DuckDB versions, one tenant
-// with its audiences, channels, keys, issuer, console client and grants. Each field is a parameter
-// of the service call the admin command of the same purpose makes. It is applied once.
+// with its audiences, channels, keys, issuer, console client, grants and publisher keys, and the
+// server's upstreams and credential rows. Each field is a parameter of the service call the admin
+// command of the same purpose makes. It is applied once.
 type Bootstrap struct {
 	Versions []BootstrapVersion `yaml:"versions" json:"versions,omitempty"`
 	Tenant   BootstrapTenant    `yaml:"tenant" json:"tenant,omitempty"`
@@ -30,6 +32,65 @@ type Bootstrap struct {
 	// names those it takes, in its follows or as a passthrough channel's upstream); omitempty keeps the
 	// digest of a section without them as it was.
 	Upstreams []BootstrapUpstream `yaml:"upstreams" json:"upstreams,omitempty"`
+	// Credentials are the server's credential rows (credential add, spec 0049; spec 0053 phase 5c-6),
+	// each signed by upstreams.client_key, in one name space with upstreams.credentials; an upstream of
+	// the section may name one. omitempty keeps the digest of a section without them as it was.
+	Credentials []BootstrapCredential `yaml:"credentials" json:"credentials,omitempty"`
+	// PublisherKeys are the tenant's publisher keys (tenant publisher-key add, spec 0023; spec 0053
+	// phase 5c-6), added whatever publishers.tenant_keys says: the bootstrap is the server's act.
+	PublisherKeys []BootstrapPublisherKey `yaml:"publisher_keys" json:"publisher_keys,omitempty"`
+}
+
+// BootstrapCredential is a credential row of the server's (credential add, spec 0053 phase 5b-4):
+// an OAuth 2.0 client_credentials login with private_key_jwt, its assertion signed by the server's
+// client key; no secret.
+type BootstrapCredential struct {
+	Name        string `yaml:"name" json:"name,omitempty"`
+	Prefix      string `yaml:"prefix" json:"prefix,omitempty"`
+	TokenURL    string `yaml:"token_url" json:"token_url,omitempty"`
+	ClientID    string `yaml:"client_id" json:"client_id,omitempty"`
+	Scope       string `yaml:"scope" json:"scope,omitempty"`
+	Audience    string `yaml:"audience" json:"audience,omitempty"`
+	AllowPublic bool   `yaml:"allow_public" json:"allow_public,omitempty"`
+}
+
+// Spec is the row as credential add takes it.
+func (c BootstrapCredential) Spec() credspec.Spec {
+	return credspec.Spec{Name: c.Name, TokenURL: c.TokenURL, ClientID: c.ClientID, Scope: c.Scope, Audience: c.Audience, Prefix: c.Prefix,
+		AllowPublic: c.AllowPublic}
+}
+
+// BootstrapPublisherKey is a publisher key of the tenant's (tenant publisher-key add): an OpenSSH
+// public key line, and how long it lasts from the apply.
+type BootstrapPublisherKey struct {
+	PublicKey string `yaml:"public_key" json:"public_key,omitempty"`
+	// Lifetime is a Go duration counted from the apply (8760h, a year), as every duration of the
+	// configuration is and as limits.ceilings.publisher_key_lifetime bounds it (the coordinator's
+	// review of 5c-6: not the CLI's -expires 365d, nor a time, which the section, kept in the file,
+	// would pass); none: the key never expires.
+	Lifetime string `yaml:"lifetime" json:"lifetime,omitempty"`
+}
+
+// MinKeyLifetime is the shortest lifetime a section's key takes: a key that expires before it is
+// added is no key, and the apply never meets AddPublisherKey's refusal of an expiry already past.
+const MinKeyLifetime = time.Minute
+
+// LifetimeDuration is how long the key lasts from the apply; 0 when the section names none (it never
+// expires). One under MinKeyLifetime is refused, at load and in the plan.
+func (k BootstrapPublisherKey) LifetimeDuration() (time.Duration, error) {
+	if k.Lifetime == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(k.Lifetime)
+	switch {
+	case err != nil || d <= 0:
+		return 0, fmt.Errorf("%w: lifetime %q is no duration: 8760h for a year; none for a key that never expires", store.ErrInvalid,
+			k.Lifetime)
+	case d < MinKeyLifetime:
+		return 0, fmt.Errorf("%w: lifetime %q is under %s: the key would expire before it is added", store.ErrInvalid, k.Lifetime,
+			MinKeyLifetime)
+	}
+	return d, nil
 }
 
 // BootstrapUpstream is an upstream of the server's (upstream add, spec 0009): a mirror or
@@ -209,8 +270,9 @@ func (g BootstrapGrant) shownType() string {
 // Defaulted is the section with its defaults filled in: the console's scopes; a channel's hold
 // written as Go prints the duration (24h0m0s), a follow's mode (auto) and a rule's (manual), as the
 // API defaults them; an upstream's mode (mirror) and visibility (private, whatever takes it: spec
-// 0053 phase 5c-5). Its digest is taken from it, so writing a default out, or a duration otherwise,
-// is no change.
+// 0053 phase 5c-5); a publisher key's lifetime written as Go prints the duration (8760h0m0s, spec
+// 0053 phase 5c-6). Its digest is taken from it, so writing a default out, or a duration otherwise, is no
+// change.
 func (b Bootstrap) Defaulted() Bootstrap {
 	if b.Issuer != nil && b.Issuer.Console != nil {
 		is, cc := *b.Issuer, *b.Issuer.Console
@@ -239,6 +301,15 @@ func (b Bootstrap) Defaulted() Bootstrap {
 		}
 		b.Channels = chs
 	}
+	if len(b.PublisherKeys) > 0 {
+		ks := slices.Clone(b.PublisherKeys)
+		for i, k := range ks {
+			if d, err := k.LifetimeDuration(); err == nil && k.Lifetime != "" {
+				ks[i].Lifetime = d.String()
+			}
+		}
+		b.PublisherKeys = ks
+	}
 	if len(b.Upstreams) > 0 {
 		ups := make([]BootstrapUpstream, len(b.Upstreams))
 		for i, u := range b.Upstreams {
@@ -265,19 +336,19 @@ func (b Bootstrap) Defaulted() Bootstrap {
 	return b
 }
 
-// Set reports whether the section names anything: a tenant, or the server's versions or upstreams
-// (spec 0051: a section without a tenant is the server's).
+// Set reports whether the section names anything: a tenant, or the server's versions, upstreams or
+// credential rows (spec 0051: a section without a tenant is the server's).
 func (b Bootstrap) Set() bool {
-	return b.Tenant.Name != "" || len(b.Versions) > 0 || len(b.Upstreams) > 0
+	return b.Tenant.Name != "" || len(b.Versions) > 0 || len(b.Upstreams) > 0 || len(b.Credentials) > 0
 }
 
 // tenantParts reports whether the section names a tenant's parts: the tenant's own fields, channels,
-// an issuer or grants (spec 0051: a section that does is a tenant's, on a single-tenant server the
-// server's tenant's even when it names none).
+// an issuer, grants or publisher keys (spec 0051: a section that does is a tenant's, on a
+// single-tenant server the server's tenant's even when it names none).
 func (b Bootstrap) tenantParts() bool {
 	t := b.Tenant
 	return t.Name != "" || t.DisplayName != "" || len(t.Audiences) > 0 || t.Limits != nil || len(b.Channels) > 0 || b.Issuer != nil ||
-		len(b.Grants) > 0
+		len(b.Grants) > 0 || len(b.PublisherKeys) > 0
 }
 
 // forTenant is the section as a server whose default tenant is def reads it (spec 0051): on a
@@ -322,8 +393,8 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 	switch t := b.Tenant; {
 	case t.Name == "" && b.tenantParts():
 		// spec 0051: a multi-tenant server's section without a tenant is the server's
-		bad("bootstrap.tenant.name is required: the section names a tenant's parts (channels, an issuer, grants or the tenant's fields), " +
-			"and a multi-tenant server's section without a tenant is the server's (versions and upstreams)")
+		bad("bootstrap.tenant.name is required: the section names a tenant's parts (channels, an issuer, grants, publisher keys or the " +
+			"tenant's fields), and a multi-tenant server's section without a tenant is the server's (versions, upstreams and credentials)")
 		return
 	case def != "" && t.Name != "" && t.Name != def:
 		bad("bootstrap.tenant.name: %s is not this single-tenant server's tenant %s (serve.default_tenant, or main): leave the name out, "+
@@ -488,8 +559,71 @@ func validateBootstrap(bad func(string, ...any), c Config) {
 		}
 		once("grant", same.Key())
 	}
+	validateBootstrapKeys(bad, b, c.Limits.Ceilings.Settings(), once)
+	validateBootstrapCredentials(bad, c, once)
 	validateBootstrapUpstreams(bad, c, once)
 	validateBootstrapTakes(bad, b, c.Limits.Ceilings.Settings().MaxHold)
+}
+
+// validateBootstrapKeys checks the tenant's publisher keys (spec 0053 phase 5c-6) as tenant
+// publisher-key add checks a key: an ssh-ed25519 or ecdsa-sha2-nistp256 line, a fingerprint once,
+// a lifetime a duration from the apply within limits.ceilings.publisher_key_lifetime, at most
+// limits.ceilings.publisher_keys of them. What the tenant holds is the plan's.
+func validateBootstrapKeys(bad func(string, ...any), b Bootstrap, ceil store.Ceilings, once func(what, v string)) {
+	if len(b.PublisherKeys) > ceil.PublisherKeys {
+		bad("bootstrap.publisher_keys: at most %d (limits.ceilings.publisher_keys)", ceil.PublisherKeys)
+	}
+	for i, k := range b.PublisherKeys {
+		where := fmt.Sprintf("bootstrap.publisher_keys[%d]", i)
+		if pk, err := auth.ParsePublicKey(k.PublicKey); err != nil {
+			bad("%s.public_key: %v", where, err)
+		} else {
+			once("publisher key", pk.Fingerprint)
+		}
+		switch d, err := k.LifetimeDuration(); {
+		case err != nil:
+			bad("%s.lifetime: %q is no duration of a minute or more: 8760h for a year, as every duration here (not the CLI's 365d); "+
+				"none for a key that never expires", where, k.Lifetime)
+		case d > ceil.PublisherKeyLifetime:
+			bad("%s.lifetime: a key expires within %s (limits.ceilings.publisher_key_lifetime), or never", where, ceil.PublisherKeyLifetime)
+		}
+	}
+}
+
+// validateBootstrapCredentials checks the server's credential rows (spec 0053 phase 5c-6) as
+// credential add checks a row: its members' grammar (credspec), a name no file entry has (one name
+// space with upstreams.credentials), a client key to sign its assertion (upstreams.client_key), and
+// egress.hosts for its token endpoint and prefix. A row of the name on the server is the plan's.
+func validateBootstrapCredentials(bad func(string, ...any), c Config, once func(what, v string)) {
+	b, ceil := c.Bootstrap, c.Limits.Ceilings.Settings()
+	if len(b.Credentials) == 0 {
+		return
+	}
+	if c.Upstreams.ClientKey == "" {
+		bad("bootstrap.credentials: a credential row's assertion is signed by the server's client key: set upstreams.client_key")
+	}
+	if len(b.Credentials) > ceil.Credentials {
+		bad("bootstrap.credentials: at most %d (limits.ceilings.credentials)", ceil.Credentials)
+	}
+	files := map[string]bool{}
+	for _, cr := range c.Upstreams.Credentials {
+		files[cr.Name] = true
+	}
+	for i, cr := range b.Credentials {
+		where := fmt.Sprintf("bootstrap.credentials[%d]", i)
+		if err := credspec.Check(cr.Spec(), c.loopbackHTTP()); err != nil {
+			bad("%s: %v", where, err)
+		}
+		if files[cr.Name] {
+			bad("%s.name: %s is upstreams.credentials' entry: one name names one credential", where, cr.Name)
+		}
+		once("credential", cr.Name)
+		for _, f := range [][2]string{{"token_url", cr.TokenURL}, {"prefix", cr.Prefix}} {
+			if h := c.egressHostRefused(f[1]); f[1] != "" && h != "" {
+				bad("%s.%s: %s is not on egress.hosts", where, f[0], h)
+			}
+		}
+	}
 }
 
 // validateBootstrapTakes checks what each channel takes (spec 0053 phase 5c-5) as the commands that
@@ -626,9 +760,15 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 		}
 		return false
 	}
+	// the file's entries and the section's rows (spec 0053 phase 5c-6), each checked as a file entry is
 	creds := map[string]Credential{}
 	for _, cr := range c.Upstreams.Credentials {
 		creds[cr.Name] = cr
+	}
+	for _, cr := range b.Credentials {
+		if _, file := creds[cr.Name]; !file { // one name space: the file's entry refused above
+			creds[cr.Name] = Credential{Name: cr.Name, Prefixes: []string{cr.Prefix}, AllowPublic: cr.AllowPublic}
+		}
 	}
 	for i, u := range b.Defaulted().Upstreams {
 		where := fmt.Sprintf("bootstrap.upstreams[%d]", i)
@@ -712,8 +852,8 @@ func validateBootstrapUpstreams(bad func(string, ...any), c Config, once func(wh
 			}
 			names[e.Name] = true
 		}
-		// spec 0053 phase 5b-6 (P27): the server's credential, a file entry checked here, a credential
-		// row when the plan reads the upstream (it names no entry of the file)
+		// spec 0053 phase 5b-6 (P27): the server's credential, a file entry or one of the section's rows
+		// (phase 5c-6) checked here, a row the server has when the plan reads the upstream
 		if cr, ok := creds[u.Credential]; ok && u.Kind == store.UpstreamRepo && u.Prefix != "" {
 			switch prefix := u.Prefix; { // Defaulted normalised it
 			case !upspec.Covers(parsePrefixes(cr.Prefixes), prefix):

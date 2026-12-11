@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/hugr-lab/duckdb-extension-repository/internal/config"
+	"github.com/hugr-lab/duckdb-extension-repository/internal/credential/credspec"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/egress"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/keys"
 	"github.com/hugr-lab/duckdb-extension-repository/internal/store"
@@ -74,7 +75,7 @@ func (r *Resolver) resolve(name, prefix string, read func() (store.Credential, e
 	if r.IsConfigured(name) {
 		return r.Configured.For(name, prefix)
 	}
-	if r.Rows == nil || !credentialName.MatchString(name) {
+	if r.Rows == nil || !credspec.Name.MatchString(name) {
 		return nil, fmt.Errorf("%w: %s", ErrUnknown, name)
 	}
 	row, err := read()
@@ -114,7 +115,7 @@ func (r *Resolver) MayPublish(ctx context.Context, tx *store.Tx, name string, ar
 	if c, ok := r.Configured[name]; ok {
 		return c.AllowPublic
 	}
-	if r.Rows == nil || !credentialName.MatchString(name) {
+	if r.Rows == nil || !credspec.Name.MatchString(name) {
 		return false
 	}
 	var row store.Credential

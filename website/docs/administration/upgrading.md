@@ -194,6 +194,38 @@ so the operator declares it:
 
 ## Upgrading to the next release (schema 76)
 
+### The bootstrap: credential rows, the tenant's keys, the server's section (spec 0053, phase 5c-6)
+
+No migration: the schema stays at 76. No route or command changes. A section that uses none of
+the new members keeps its digest and needs nothing.
+
+- **New in the section** ([bootstrap](../configuration.md#bootstrap)):
+  - `credentials`: the server's [credential rows](../upstreams.md#credential-rows), each with the
+    members `credential add` takes (`name`, `prefix`, `token_url`, `client_id`, `scope`,
+    `audience`, `allow_public`), checked at load as the `POST` checks them and refused without
+    `upstreams.client_key` or under a name of `upstreams.credentials`; planned `credential <name>`,
+    made before the upstreams, which may name them. A row is made once: a credential changed in the
+    section later changes no row.
+  - `publisher_keys`: the tenant's [publisher keys](../publishing.md#publisher-keys), each
+    `{public_key, lifetime}`, `lifetime` a duration from the apply (`8760h`, at least a minute; not
+    the CLI's `-expires 365d`); planned `publisher-key <fingerprint>`, added after the grants
+    whatever `publishers.tenant_keys` says. A key the tenant holds is `same`, expired or not;
+    `-rearm` then `-adopt` adds again a key removed since, but refuses one removed as stolen
+    (`take_back_since`) and not added again since, while its event is kept (`events.retention` only:
+    `events.max_rows_per_tenant` no longer removes a tenant's `publisher.key.remove` events).
+- **Whose section it is**: `publisher_keys` is a tenant's part, so on a single-tenant server a
+  section naming it is the server's tenant's, and on a multi-tenant server it needs `tenant.name`; a
+  section of `versions`, `upstreams` and `credentials` alone is the server's, and `-adopt` changes
+  nothing for it (it has no tenant).
+- **The plan's order** is the apply's: the credential rows and the upstreams are listed before the
+  channels.
+- **What kista says**: when the section changed after it was applied, `serve`'s warning is now `the
+  section changed after it was applied: it is not applied again; change what it made through the API
+  (or kista admin bootstrap -accept)`, with `changed=<fields>` (and `tenant=<name>` for a tenant's
+  section only); `kista admin bootstrap` ends its error with `change what it made through the API,
+  or kista admin bootstrap -accept`. A server's section applied says `serve: bootstrap applied: the
+  server's section`, and `kista admin bootstrap` `admin bootstrap by <actor>`, naming no tenant.
+
 ### The bootstrap: what a channel takes (spec 0053, phase 5c-5)
 
 No migration: the schema stays at 76. No route or command changes.

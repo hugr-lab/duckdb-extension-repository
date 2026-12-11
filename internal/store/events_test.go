@@ -330,3 +330,39 @@ func TestEventsMaskedActor(t *testing.T) {
 		}
 	})
 }
+
+// Spec 0053 phase 5c-6 (the coordinator's post-PR review): a tenant's overflow prune never deletes its
+// publisher.key.remove events, which the bootstrap reads so as never to add a stolen key again;
+// retention deletes them as any other.
+func TestOverflowKeepsKeyRemovals(t *testing.T) {
+	each(t, func(t *testing.T, e storetest.Engine) {
+		s := e.Open(t)
+		tn, _ := fixture(t, s)
+		now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+		s.Now = func() time.Time { return now }
+		for _, k := range []audit.Kind{"publisher.key.remove", "grant.add", "grant.remove", "channel.create"} {
+			now = now.Add(time.Minute)
+			inTx(t, s, func(tx *store.Tx) error {
+				f := map[string]any{}
+				if k == "publisher.key.remove" {
+					f["fingerprint"] = "SHA256:x"
+				}
+				return tx.Event(ctx, tn.ID, "os:1:t", k, "tenant:"+tn.Name, f)
+			})
+		}
+		// two over the cap: the oldest events but the removal go, which counts against the cap
+		if n, _, err := s.PruneTenantOverflow(ctx, 2, 100); err != nil || n != 2 {
+			t.Fatalf("overflow: %d %v", n, err)
+		}
+		got, err := s.ListEvents(ctx, tn.ID, store.EventFilter{})
+		if err != nil || len(got) != 2 || got[0].Kind != "channel.create" || got[1].Kind != "publisher.key.remove" {
+			t.Fatalf("after the overflow prune: %+v %v", got, err)
+		}
+		if n, _, err := s.PruneEvents(ctx, now, now, 100); err != nil || n != 1 {
+			t.Fatalf("retention: %d %v", n, err)
+		}
+		if got, _ := s.ListEvents(ctx, tn.ID, store.EventFilter{}); len(got) != 1 || got[0].Kind != "channel.create" {
+			t.Fatalf("after retention: %+v", got)
+		}
+	})
+}

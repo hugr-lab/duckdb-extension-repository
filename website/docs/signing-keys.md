@@ -962,9 +962,10 @@ key (OAuth 2.0 `private_key_jwt`, RS256) when it asks for a token. No secret is 
 key stays in its key source.
 
 What signs with it is a [credential row](upstreams.md#credential-rows): a row a server administrator
-writes over the API or with `kista admin credential add`. One key signs for every row: the
-assertion's `aud` is always the row's own token endpoint, so an endpoint that receives one cannot use
-it at another. There is one client key per server.
+writes over the API or with `kista admin credential add`, or the
+[bootstrap](configuration.md#bootstrap) section's `credentials` at a first start. One key signs for
+every row: the assertion's `aud` is always the row's own token endpoint, so an endpoint that
+receives one cannot use it at another. There is one client key per server.
 
 - **The key** is RSA-2048 in any key source, made the way a channel key is, for this role only:
   on Azure, AWS and Google Cloud it carries `kista-purpose=client-assertion`. Never reuse a channel
@@ -980,7 +981,8 @@ it at another. There is one client key per server.
   once the source is back, with no restart, and logs its fingerprint then; until then the rows bring
   no token (`key`, `missing`). A key its first use finds refused (gone from its source, or another
   key's fingerprint) is refused there: the rows bring no token either, and the source is asked again
-  30 seconds later. Without the setting no credential row is written.
+  30 seconds later. Without the setting no credential row is written, and a bootstrap section with
+  `credentials` is refused when the configuration loads.
 - **Reading it.** A server administrator reads its public key at `GET /api/v1/credentials/client-key`
   (`{"public_key", "fingerprint", "protection"}`; `404` without one) and on the console's server
   **Credentials** page, with a **Copy** button: one PKIX PEM block (`-----BEGIN PUBLIC KEY-----`)

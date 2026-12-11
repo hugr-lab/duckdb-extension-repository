@@ -292,7 +292,8 @@ A reader that follows a tenant's events (spec 0040), such as a watcher holding `
   moves back. `order=desc` gives `next` on a full page only, and no `covered_at`.
 - **`pruned_through`** in the answer is the newest event time retention (`events.retention` or
   `events.max_rows_per_tenant`) has removed of the tenant's events, left out until it removed one. A
-  reader whose `covered_at` is before it has missed events, and reads the tenant's structure afresh
+  reader whose `covered_at` is before it has missed events (a tenant's `publisher.key.remove`
+  events before it may remain), and reads the tenant's structure afresh
   ([Access](access.md#who-sees-what)); a quiet or young tenant shows no false gap. In the server's
   log (`GET /api/v1/events`) a `pruned_through` that `events.max_rows_per_tenant` moved stands for
   the server's copies of the `catalogue.*` events only: those at or before it may be gone, while the
@@ -318,7 +319,9 @@ Events stay in the database for `events.retention`:
   default);
 - an event not yet delivered to every sink that takes it is kept up to 7 more days;
 - a tenant holds at most `events.max_rows_per_tenant` events (default 1,000,000); older ones go
-  first. The server's own log is bounded the same way: past it, the server's copies of the
+  first, but for its `publisher.key.remove` events, which only `events.retention` removes: the
+  [bootstrap](configuration.md#bootstrap) reads them so as never to add a stolen key again. The
+  server's own log is bounded the same way: past it, the server's copies of the
   catalogue events a tenant's own source writes there too (`catalogue.*`) go first, oldest first,
   and the server-level events (`server.start`, administrators' acts, `audit.sink`, …) are kept for
   `events.retention`.

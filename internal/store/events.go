@@ -237,7 +237,9 @@ func (s *Store) PruneEvents(ctx context.Context, cutoff, overdue time.Time, batc
 // server administrators' acts, audit.sink) are kept until retention prunes them, so the tenants'
 // publications never push them out. The server's pruned_through moves past the catalogue copies it
 // pruned, and so stands for those only: its own events before it are kept (the docs say so, post-PR
-// review of 5b-1).
+// review of 5b-1). A tenant's publisher.key.remove events are never pruned here, only by retention:
+// the bootstrap reads them so as never to add again a key removed as stolen (spec 0053 phase 5c-6,
+// the coordinator's post-PR review); they are few.
 func (s *Store) PruneTenantOverflow(ctx context.Context, max, batch int) (deleted, undelivered int, err error) {
 	rows, err := s.db.QueryContext(ctx, s.d.rebind("SELECT tenant_id, COUNT(*) FROM events GROUP BY tenant_id HAVING COUNT(*) > ?"), max)
 	if err != nil {
@@ -285,6 +287,8 @@ func (s *Store) deleteOldestOf(ctx context.Context, tenantID string, delivered b
 	}
 	if tenantID == audit.ServerTenant {
 		cond += " AND kind LIKE 'catalogue.%'"
+	} else {
+		cond += " AND kind <> 'publisher.key.remove'"
 	}
 	return s.pruneEvents(ctx, "tenant_id = ? AND "+cond, n, tenantID)
 }
