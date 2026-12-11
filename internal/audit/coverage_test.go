@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,8 +304,9 @@ func TestCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 10, 9, 10, 0, 0, 0, time.UTC)
-	n := 0
-	st.Now = func() time.Time { n++; return base.Add(time.Duration(n) * time.Millisecond) } // distinct, ordered times
+	// Distinct, ordered times; atomic, since the placement pass reads the clock from its workers.
+	var n atomic.Int64
+	st.Now = func() time.Time { return base.Add(time.Duration(n.Add(1)) * time.Millisecond) }
 	dir := t.TempDir()
 	ks := &keys.Service{Store: st, Signers: keysource.NewRegistry(signer.Resolver{FileDir: dir, AllowFile: true}), Authz: authz.ServerAdmin{}}
 	fsStore, _ := fs.Open(filepath.Join(t.TempDir(), "blobs"))
