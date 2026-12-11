@@ -121,10 +121,10 @@ export function attachRoute(o: { server: boolean; manage: boolean; api: string; 
 }
 
 /** Who sees a server's document about another source's build (spec 0053 phase 5b-2's rules): it is on
- * the source's entry for the whole server, seen by the source's own tenant (a tenant's source) and by
- * every tenant shown the source's documents of the name. */
+ * the source's entry for the whole server, seen by the source's own tenant (a tenant's source, while
+ * the tenant lives) and by every tenant shown the source's documents of the name. */
 export function seenBy(source: string, ext: string): string {
-  const own = source.startsWith('tenant:') ? `${source.slice('tenant:'.length)}, the source's own tenant, and by ` : ''
+  const own = source.startsWith('tenant:') ? `${source.slice('tenant:'.length)}, the source's own tenant (while it lives), and by ` : ''
   return `It is on ${source}'s entry for the whole server, seen by ${own}every tenant shown ${source}'s documents of ${ext}`
 }
 

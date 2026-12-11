@@ -329,7 +329,7 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
   ]
   const tom = new Perms(false, [{ principal: 'role:admin', verbs: ['admin'] }])
   it("names each document's writer and offers to change only the tenant's own", async () => {
-    api(() => json({ attachments: docs }))
+    const calls = api(() => json({ attachments: docs }))
     tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />, tom)
     await waitFor(() => expect(screen.getByText('Our notes')).toBeTruthy())
     expect(screen.getByText('tenant:acme itself (acme/kc|tom)')).toBeTruthy()
@@ -338,6 +338,8 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: /^(Show to|Hide from) readers$/ })).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Attach' })).toBeTruthy()
+    // the list's pages, 200 rows each (every()'s default; an upstream's channels count 500)
+    expect(Object.fromEntries(new URLSearchParams(calls[0].search))).toEqual({ body_hash: 'a'.repeat(64), limit: '200' })
   })
   it("offers no attaching on another source's body, and no report among the kinds", async () => {
     api(() => json({ attachments: docs }))
@@ -419,8 +421,8 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
   it("names a tenant's source's own tenant among who sees it", () => {
-    expect(seenBy('tenant:beta', 'geo')).toBe("It is on tenant:beta's entry for the whole server, seen by beta, the source's own tenant, and by every tenant "
-      + "shown tenant:beta's documents of geo")
+    expect(seenBy('tenant:beta', 'geo')).toBe("It is on tenant:beta's entry for the whole server, seen by beta, the source's own tenant (while it lives), "
+      + "and by every tenant shown tenant:beta's documents of geo")
     expect(seenBy('upstream-id:u9', 'geo')).toBe("It is on upstream-id:u9's entry for the whole server, seen by every tenant shown upstream-id:u9's documents of geo")
   })
   it('says nothing more once the read after it lists it', async () => {

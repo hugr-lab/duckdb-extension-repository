@@ -60,7 +60,7 @@ function api(o: { u?: Upstream; channels?: (q: URLSearchParams) => Response | Pr
 }
 
 function page() {
-  render(
+  return render(
     <MemoryRouter initialEntries={['/server/upstreams/core']}>
       <Routes>
         <Route path="/server/upstreams/:name" element={<UpstreamPage client={new Client({ base: 'https://k.example/api/v1', prefix: '/', getToken: async () => 'tok' })} root="/server" />} />
@@ -162,6 +162,7 @@ describe("an upstream's channels", () => {
     fireEvent.click(actions().getByRole('button', { name: 'Make private' }))
     const dialog = within(screen.getByRole('dialog'))
     await waitFor(() => expect(said()).toBe('The channels that take it could not be counted (the store is down): the Channels card lists them.'))
+    expect(dialog.getByRole('status').className).toContain('text-danger')
     // the count only informs: the server allows the change (the coordinator's review)
     fireEvent.click(dialog.getByRole('button', { name: 'Make private' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/api/v1/upstreams/core/private' }))
@@ -190,6 +191,22 @@ describe("an upstream's channels", () => {
     fireEvent.click(actions().getByRole('button', { name: 'Remove…' }))
     expect(said()).toBe('Counting the channels that take it…')
     expect((within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it.each([
+    ['its dialog closes', () => fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))],
+    ['the page goes', (u: () => void) => u()],
+  ])('stops a count when %s: its next page is not read', async (_, end) => {
+    const answers: ((r: Response) => void)[] = []
+    const calls = api({ channels: (q) => (counting(q) && !q.get('cursor') ? new Promise((r) => { answers.push(r) }) : json({ channels: [] })) })
+    const { unmount } = page()
+    await card()
+    fireEvent.click(actions().getByRole('button', { name: 'Remove…' }))
+    await waitFor(() => expect(answers).toHaveLength(1))
+    end(unmount)
+    answers[0](json({ channels: [prod], next: 'p2' }))
+    await flush()
+    expect(counts(calls).map((c) => c.search)).toEqual(['?limit=500'])
   })
 
   it('stops a count another opening replaced, and a count at a cursor it was given already', async () => {

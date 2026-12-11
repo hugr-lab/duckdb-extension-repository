@@ -24,7 +24,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-type Call = { method: string; path: string; search: string; body?: unknown }
+type Call = { method: string; path: string; search: string; body?: unknown; signal?: AbortSignal }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const problem = (status: number, detail: string) =>
@@ -43,11 +43,12 @@ const first = [
 ]
 const second = [row('r5', { source: 'upstream-id:u9', package_type: 'adbc_driver', name: 'pg', version: '2.0', reason: 'its key leaked' })]
 
-function api(answers: { list?: (c: Call) => Response; write?: (c: Call) => Response | Promise<Response> } = {}) {
+function api(answers: { list?: (c: Call) => Response | Promise<Response>; write?: (c: Call) => Response | Promise<Response> } = {}) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
-    const c = { method: init?.method ?? 'GET', path: u.pathname, search: u.search, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
+    const c = { method: init?.method ?? 'GET', path: u.pathname, search: u.search, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      signal: init?.signal ?? undefined }
     calls.push(c)
     if (c.method !== 'GET') return answers.write?.(c) ?? json({})
     if (c.path === '/api/v1/catalogue/take-backs') {
@@ -124,7 +125,7 @@ describe('the server\'s take-backs', () => {
     page()
     fireEvent.click(within(await group('upstream:core json 1.0 actions')).getByRole('button', { name: 'Lift…' }))
     expect(within(screen.getByRole('dialog')).getByText('The rules and follows taking the source place its builds where they never did, and the upstream '
-      + 'fetches the version again at its next run (a bundle-mode upstream: from its next bundle).')).toBeTruthy()
+      + 'fetches the version again at its next run (a bundle-mode upstream: from its next bundle; a paused one: once resumed).')).toBeTruthy()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(within(await group('tenant:acme maps 1.1 actions')).getByRole('button', { name: 'Lift…' }))
     expect(within(screen.getByRole('dialog')).getByText('The rules and follows taking the source place its builds where they never did, and the tenant '
@@ -218,10 +219,8 @@ describe('the server\'s take-backs', () => {
     expect(within(screen.getByRole('dialog')).queryByRole('alert')).toBeNull()
   })
 
-  it('stays open while its call runs, so a refusal is shown in it', async () => {
-    let answer: (r: Response) => void = () => {}
-    api({ write: () => new Promise<Response>((r) => { answer = r }) })
-    page()
+  /** A take-back of upstream:nope's json 1.0 sent from the dialog, its answer held. */
+  const sent = async () => {
     await group('tenant:acme maps 1.1 actions')
     fireEvent.click(screen.getByRole('button', { name: 'Take back…' }))
     const dialog = within(screen.getByRole('dialog'))
@@ -230,19 +229,53 @@ describe('the server\'s take-backs', () => {
     fireEvent.change(dialog.getByLabelText('Version'), { target: { value: '1.0' } })
     fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'r' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Take back' }))
-    const cancel = dialog.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
-    await waitFor(() => expect(cancel.disabled).toBe(true))
-    fireEvent.click(cancel)
-    const escape = new Event('cancel', { cancelable: true })
-    screen.getByRole('dialog').dispatchEvent(escape)
-    expect(escape.defaultPrevented).toBe(true) // Escape closes nothing while it runs
+    await waitFor(() => expect((dialog.getByRole('button', { name: 'Take back' }) as HTMLButtonElement).disabled).toBe(true)) // busy
+    return dialog
+  }
+
+  // a held request ending only when its signal aborts it, as fetch does
+  const held = (c: Call) => new Promise<Response>((_, fail) => c.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError'))))
+
+  it('stays open while its call runs, so a refusal is shown in it', async () => {
+    let answer: (r: Response) => void = () => {}
+    api({ write: () => new Promise<Response>((r) => { answer = r }) })
+    page()
+    const dialog = await sent()
     const native = screen.getByRole('dialog') as HTMLDialogElement
     native.close() // a close the browser forces: shown again
     native.dispatchEvent(new Event('close'))
     expect(native.hasAttribute('open')).toBe(true)
     answer(problem(404, '"upstream:nope" is no source'))
     expect((await dialog.findByRole('alert')).textContent).toContain('"upstream:nope" is no source')
-    expect(cancel.disabled).toBe(false)
+  })
+
+  it('aborts the take-back in flight on Cancel, keeping what was typed, and reads the list again', async () => {
+    const calls = api({ write: held })
+    page()
+    const dialog = await sent()
+    const before = reads(calls).length
+    const cancel = dialog.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+    expect(cancel.disabled).toBe(false) // never a trap
+    fireEvent.click(cancel)
+    expect(calls.find((c) => c.method === 'POST')?.signal?.aborted).toBe(true)
+    expect((await dialog.findByRole('alert')).textContent?.trim()).toBe('The request was cancelled. If the server received it already, the version is taken back: '
+      + 'the list shows it.')
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect((dialog.getByLabelText('Source') as HTMLInputElement).value).toBe('upstream:nope')
+    await waitFor(() => expect(reads(calls).length).toBeGreaterThan(before))
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' })) // no longer busy: it closes
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('aborts it on Escape too', async () => {
+    const calls = api({ write: held })
+    page()
+    const dialog = await sent()
+    const escape = new Event('cancel', { cancelable: true })
+    screen.getByRole('dialog').dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
+    expect(calls.find((c) => c.method === 'POST')?.signal?.aborted).toBe(true)
+    expect((await dialog.findByRole('alert')).textContent?.trim()).toMatch(/^The request was cancelled/)
   })
 
   it("clears the last line when a lift is refused", async () => {
@@ -265,10 +298,15 @@ describe('the server\'s take-backs', () => {
     expect(screen.getByRole('status').textContent).toBe('')
   })
 
-  it('goes back a page when a lift empties the page it is on', async () => {
+  it('goes back a page when a lift empties the page it is on, loading meanwhile, never saying nothing is taken back', async () => {
     let lifted = false
+    let firstAgain: (r: Response) => void = () => {}
     api({
-      list: (c) => (new URLSearchParams(c.search).get('cursor') === 'p2' ? json({ take_backs: lifted ? [] : second }) : json({ take_backs: first, next: 'p2' })),
+      list: (c) => {
+        if (new URLSearchParams(c.search).get('cursor') === 'p2') return json({ take_backs: lifted ? [] : second })
+        if (lifted) return new Promise<Response>((r) => { firstAgain = r }) // the page before, held
+        return json({ take_backs: first, next: 'p2' })
+      },
       write: () => {
         lifted = true
         return json({ source: 'upstream-id:u9', name: 'pg', version: '2.0', lifted: [], builds: [] })
@@ -279,6 +317,10 @@ describe('the server\'s take-backs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     fireEvent.click(within(await group('upstream-id:u9 pg 2.0 adbc_driver actions')).getByRole('button', { name: 'Lift…' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lift' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(true)) // the page before, asked for
+    expect(screen.getByText('Loading…')).toBeTruthy()
+    expect(screen.queryByText('Nothing is taken back.')).toBeNull()
+    firstAgain(json({ take_backs: first, next: 'p2' }))
     expect(await group('tenant:acme maps 1.1 actions')).toBeTruthy()
     expect(screen.queryByText('Nothing is taken back.')).toBeNull()
     expect((screen.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(true)
@@ -340,7 +382,7 @@ describe('take-backs, read', () => {
       .toBe('The take-back of maps 1.1 of tenant:acme is lifted: 2 builds served again.')
     expect(liftedText({ source: 'tenant:acme', package_type: 'adbc_driver', name: 'pg', version: '1', lifted: [], builds: ['b1'] }))
       .toBe('The take-back of pg 1 (adbc_driver) of tenant:acme is lifted: 1 build served again.')
-    expect(liftArrives('upstream:core')).toMatch(/^The rules and follows .* fetches the version again at its next run \(a bundle-mode upstream: from its next bundle\)\.$/)
+    expect(liftArrives('upstream:core')).toMatch(/^The rules and follows .* fetches the version again at its next run \(a bundle-mode upstream: from its next bundle; a paused one: once resumed\)\.$/)
     expect(liftArrives('upstream-id:u9')).toMatch(/^The upstream is removed: no rule or follow places its builds/)
     expect(liftArrives('tenant:gone')).toMatch(/^The rules and follows .* may publish the version again \(a deleted tenant's source places and brings nothing\)\.$/)
   })

@@ -769,8 +769,9 @@ an upstream's cells of the name that refused the version, or held a lifted build
 again at its next run, so what the take-back kept out arrives (a cell that refused a body of the
 source's build of another version keeps its ETag; a refused body of no build is fetched once more),
 and a run's request in flight does not undo it. It is a `catalogue.lift` event, told as a take-back
-is. The answer: `{"source", "name", "version", "lifted": [rows], "builds": [ids]}`; `400` without a
-name and a version, `404` when the version has no take-back.
+is. The answer: `{"source", "name", "version", "package_type" (omitted for the default), "lifted":
+[rows], "builds": [ids]}`; `400` without a name and a version, `404` when the version has no
+take-back.
 
 ### Purging a build
 
