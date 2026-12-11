@@ -136,7 +136,9 @@ export function liftedText(a: LiftAnswer) {
 export function liftArrives(source: string) {
   if (source.startsWith('upstream-id:')) return 'The upstream is removed: no rule or follow places its builds, and nothing of it arrives again.'
   const place = 'The rules and follows taking the source place its builds where they never did'
-  if (source.startsWith('upstream:')) return `${place}, and the upstream fetches the version again at its next run (a bundle-mode upstream: from its next bundle).`
+  if (source.startsWith('upstream:')) {
+    return `${place}, and the upstream fetches the version again at its next run (a bundle-mode upstream: from its next bundle; a paused one: once resumed).`
+  }
   return `${place}, and the tenant may publish the version again (a deleted tenant's source places and brings nothing).`
 }
 
@@ -151,7 +153,7 @@ export function TakeBacks({ client }: { client: Client }) {
   }, [shown.source, shown.name])
   const versions = takenVersions(list.items)
   // a page a lift emptied (the last line of a later page): the page before it
-  const emptied = !!list.data && !list.loading && list.items.length === 0 && list.page > 0
+  const emptied = !!list.data && list.items.length === 0 && list.page > 0
   useEffect(() => {
     if (emptied) list.prev()
   }, [emptied]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -173,12 +175,26 @@ export function TakeBacks({ client }: { client: Client }) {
     }
     list.reload()
   }
+  // the take-back in flight: Cancel (and Escape) abort it, the dialog keeping what was typed
+  const inFlight = useRef<AbortController | null>(null)
   const take = async () => {
     const t = taking!
     const form = { source: t.source.trim(), name: t.name.trim(), version: t.version.trim(), type: t.type.trim() }
     setSaid('')
     let a: TakeBackAnswer | undefined
-    if (!await taker.act(async () => { a = (await client.post<TakeBackAnswer>(serverTakeBackPath(form), { body: { reason: t.reason.trim() } })).data })) return
+    const ctl = new AbortController()
+    inFlight.current = ctl
+    const ok = await taker.act(async () => {
+      try {
+        a = (await client.post<TakeBackAnswer>(serverTakeBackPath(form), { body: { reason: t.reason.trim() }, signal: ctl.signal })).data
+      } catch (e) {
+        if (!ctl.signal.aborted) throw e
+        list.reload() // a take-back the server received before the abort stands: the list shows it
+        throw new Error('The request was cancelled. If the server received it already, the version is taken back: the list shows it.')
+      }
+    })
+    inFlight.current = null
+    if (!ok) return
     setTaking(null)
     setSaid(takenText(a!))
     list.reload()
@@ -210,7 +226,8 @@ export function TakeBacks({ client }: { client: Client }) {
         <Button type="submit">Show</Button>
       </form>
       {failure != null && <ErrorBox error={failure} />}
-      {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : versions.length === 0
+      {/* loading with nothing to show (a page a lift emptied, while the one before it is read): never the empty text */}
+      {list.error ? <ErrorBox error={list.error} /> : (list.loading && versions.length === 0) || emptied ? <Loading /> : versions.length === 0
         ? <Empty>{nothing}</Empty> : (
           <Table
             rows={versions}
@@ -247,7 +264,7 @@ export function TakeBacks({ client }: { client: Client }) {
         )}
       </Confirm>
       <Confirm open={taking !== null} title="Take back a version" confirm="Take back" danger disabled={taker.busy || !ready} busy={taker.busy}
-        onConfirm={take} onClose={() => setTaking(null)}>
+        onAbort={() => inFlight.current?.abort()} onConfirm={take} onClose={() => setTaking(null)}>
         <p>Every build of the version from the source is served and placed nowhere from now on, in every tenant; its releases stay, never served,
           and no build of it arrives again from the source, for any platform: a fix is a new version. A version that has not arrived yet never
           arrives.</p>

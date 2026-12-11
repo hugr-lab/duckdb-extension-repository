@@ -564,10 +564,12 @@ function UpstreamView({ name }: { name: string }) {
   const up = useLoad(() => client.get<Upstream>(path), [path])
   const [pending, setPending] = useState<Action | null>(null)
   const { busy, failure, act } = useAction('The upstream', up.reload)
-  // the channels taking it, counted when a confirmation that names them opens; a count answered after
-  // another confirmation opened is dropped
+  // the channels taking it, counted when a confirmation that names them opens; a count stops (its
+  // answer dropped, its next page not read) once another confirmation opens, its dialog closes or is
+  // confirmed, or the page goes
   const [taking, setTaking] = useState<Taking>(undefined)
   const asked = useRef(0)
+  useEffect(() => () => { asked.current++ }, [])
   if (up.loading && !up.data) return <Loading />
   if (up.error) return up.error instanceof ApiError && up.error.status === 404 ? <Empty>No such upstream.</Empty> : <ErrorBox error={up.error} />
   const u = up.data!.data
@@ -582,8 +584,12 @@ function UpstreamView({ name }: { name: string }) {
       (chs) => { if (asked.current === n) setTaking(chs) },
       (e: unknown) => { if (asked.current === n) setTaking({ failed: e }) })
   }
-  const run = async (a: Action) => {
+  const close = () => {
+    asked.current++
     setPending(null)
+  }
+  const run = async (a: Action) => {
+    close()
     if (a === 'remove') {
       if (await act(() => client.del(path, { ifMatch: etag }))) nav(`${base}/upstreams`)
       return
@@ -649,7 +655,7 @@ function UpstreamView({ name }: { name: string }) {
       {relays(u) && <Relay u={u} path={path} />}
       <Cells key={String(lazy)} path={path} lazy={lazy} />
       <Confirm open={w !== null} title={w?.title ?? ''} confirm={w?.confirm ?? ''} danger={w?.danger} disabled={!!pending && countsChannels(pending) && taking === undefined}
-        onConfirm={() => run(pending!)} onClose={() => setPending(null)}>
+        onConfirm={() => run(pending!)} onClose={close}>
         <p>{w?.explain}</p>
         {/* one status that stays: the count while it is read, then what it found or why not (the change is the server's to allow) */}
         <p role="status" className={taking && !Array.isArray(taking) ? 'text-danger' : Array.isArray(taking) ? '' : 'text-ink-muted'}>
