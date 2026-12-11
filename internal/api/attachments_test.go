@@ -286,14 +286,18 @@ func TestDocumentRoutes(t *testing.T) {
 			t.Fatalf("%s: %s, want %s", p, r.body, none)
 		}
 	}
-	// nobody else reads it: an install holder, a channel's and an extension's administrators, another
-	// tenant's administrator, a server user
+	// nobody else of acme's reads it, each answered as no row is: an install holder, a channel's
+	// administrator, an extension's administrator in a channel and one of geo itself (admin on geo, in
+	// every channel), a server user
+	call(201, "POST", T+"/grants", tom, `{"principal":"subject:corp|geoadm","verbs":["admin"],"extension":"geo"}`)
+	geoAdmin := m.keys.sign(t, idpURL, map[string]any{"sub": "geoadm", "aud": publicURL + "/acme"})
 	for who, tok := range map[string]string{"install": ivan, "channel adm": m.toks["channel adm"], "ext admin": m.toks["ext admin"],
-		"server user": m.toks["server user"]} {
+		"geo's admin": geoAdmin, "server user": m.toks["server user"]} {
 		if r := m.call(t, "GET", V, tok, ""); r.status != 404 || string(r.body) != string(none) {
 			t.Fatalf("%s reads the row: %d %s", who, r.status, r.body)
 		}
 	}
+	// another tenant's administrator: its token is not acme's (401)
 	call(401, "GET", V, olga, "")
 	if got := ids(T+"/extensions/geo/attachments", tom); len(got) != 1 || got[0] != rid {
 		t.Fatalf("acme with a row: %v", got)
