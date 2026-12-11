@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { Client } from '../lib/http'
 import { type TakingChannel, type Upstream, UpstreamPage, channelSourcesPath, countsChannels, takingText } from './Upstreams'
@@ -36,7 +36,7 @@ const staging: TakingChannel = { tenant: 'acme', channel: 'staging', rules: 1, r
 const stable: TakingChannel = { tenant: 'beta', channel: 'stable', follow: 'manual', rules: 0, releases: 4 }
 
 /** The upstream's page's reads; channels answers the channels' reads by their query (the card's pages
- * of 50, a confirmation's count of 200 a page). */
+ * of 50, a confirmation's count of 500 a page: the route's largest). */
 function api(o: { u?: Upstream; channels?: (q: URLSearchParams) => Response | Promise<Response> } = {}) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -71,23 +71,30 @@ function page() {
 
 const card = async () => (await screen.findByRole('heading', { name: 'Channels' })).closest('section') as HTMLElement
 const actions = () => within(screen.getByRole('group', { name: 'upstream actions' }))
-const counts = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/channels') && new URLSearchParams(c.search).get('limit') === '200')
+const counts = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/channels') && new URLSearchParams(c.search).get('limit') === '500')
+const counting = (q: URLSearchParams) => q.get('limit') === '500'
+/** The dialog's one status line, its text. */
+const said = () => within(screen.getByRole('dialog')).getByRole('status').textContent
+// a count's answer, read through: the response, its body and the state it sets
+const flush = () => act(async () => { await new Promise<void>((r) => setTimeout(r, 0)) })
 
 describe("an upstream's channels", () => {
   it("lists the channels taking it, page by page, each opening its Sources tab in its tenant", async () => {
     const calls = api()
     page()
     const ch = within(await card())
-    await ch.findByRole('link', { name: 'prod' })
-    expect(ch.getByRole('link', { name: 'prod' }).getAttribute('href')).toBe('/server/tenants/acme/channels/prod?tab=sources')
+    await ch.findByRole('link', { name: 'acme/prod' })
+    expect(ch.getByRole('link', { name: 'acme/prod' }).getAttribute('href')).toBe('/server/tenants/acme/channels/prod?tab=sources')
+    // tenant/channel heads its row: a channel's name alone is not unique on the server
+    expect(ch.getAllByRole('rowheader').map((h) => h.textContent)).toEqual(['acme/prod', 'acme/staging'])
     const rows = ch.getAllByRole('row').slice(1)
     expect(rows.map((r) => [...r.querySelectorAll('th, td')].map((x) => x.textContent))).toEqual([
-      ['acme', 'prod', 'auto', '3', '12'],
-      ['acme', 'staging', 'none', '1', '0'],
+      ['acme/prod', 'auto', '3', '12'],
+      ['acme/staging', 'none', '1', '0'],
     ])
     expect(calls.find((c) => c.path.endsWith('/channels'))?.search).toBe('?limit=50')
     fireEvent.click(ch.getByRole('button', { name: 'Next page' }))
-    expect(await ch.findByRole('link', { name: 'stable' })).toBeTruthy()
+    expect((await ch.findByRole('link', { name: 'beta/stable' })).getAttribute('href')).toBe('/server/tenants/beta/channels/stable?tab=sources')
     expect(ch.getByText('manual')).toBeTruthy()
     expect(calls.filter((c) => c.path.endsWith('/channels')).at(-1)?.search).toBe('?limit=50&cursor=c2')
     expect(counts(calls)).toHaveLength(0) // nothing is counted until a confirmation asks
@@ -103,23 +110,25 @@ describe("an upstream's channels", () => {
     let answer: (r: Response) => void = () => {}
     const calls = api({
       channels: (q) => {
-        if (q.get('limit') !== '200') return json({ channels: [prod] })
+        if (!counting(q)) return json({ channels: [prod] })
         if (!q.get('cursor')) return new Promise((r) => { answer = r }) // the count's first page, answered below
         return json({ channels: [stable] })
       },
     })
     page()
-    await within(await card()).findByRole('link', { name: 'prod' })
+    await within(await card()).findByRole('link', { name: 'acme/prod' })
     fireEvent.click(actions().getByRole('button', { name: 'Remove…' }))
     const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText('Counting the channels that take it…')).toBeTruthy()
+    const status = dialog.getByRole('status')
+    expect(status.textContent).toBe('Counting the channels that take it…')
     const remove = dialog.getByRole('button', { name: 'Remove' }) as HTMLButtonElement
     expect(remove.disabled).toBe(true)
     await waitFor(() => expect(counts(calls)).toHaveLength(1))
     answer(json({ channels: [prod, staging], next: 'p2' }))
-    expect(await dialog.findByText('Taken by 3 channels of 2 tenants: 2 follow it, 2 have rules naming it, 2 hold its releases.')).toBeTruthy()
-    expect(counts(calls).map((c) => c.search)).toEqual(['?limit=200', '?limit=200&cursor=p2'])
-    expect(dialog.getByText(/Releases of its builds, and the rules naming it, stay in their channels/)).toBeTruthy()
+    await waitFor(() => expect(status.textContent).toBe('Taken by 3 channels of 2 tenants: 2 follow it, 2 have rules naming it, 2 hold its releases.'))
+    expect(dialog.getByRole('status')).toBe(status) // one line, from the count to its result
+    expect(counts(calls).map((c) => c.search)).toEqual(['?limit=500', '?limit=500&cursor=p2'])
+    expect(dialog.getByText(/Releases of its builds, and the rules naming it, stay in their channels \(the rules counting as none\)/)).toBeTruthy()
     expect(remove.disabled).toBe(false)
     fireEvent.click(remove)
     await waitFor(() => expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ path: '/api/v1/upstreams/core', headers: { 'If-Match': '"7"' } }))
@@ -127,19 +136,19 @@ describe("an upstream's channels", () => {
   })
 
   it('counts them when making it private or lazy, and not for a change that does not touch them', async () => {
-    const calls = api({ channels: (q) => json({ channels: q.get('limit') === '200' ? [staging] : [] }) })
+    const calls = api({ channels: (q) => json({ channels: counting(q) ? [staging] : [] }) })
     page()
     await card()
     fireEvent.click(actions().getByRole('button', { name: 'Make private' }))
-    expect(await within(screen.getByRole('dialog')).findByText('Taken by 1 channel of 1 tenant: 1 has rules naming it.')).toBeTruthy()
+    await waitFor(() => expect(said()).toBe('Taken by 1 channel of 1 tenant: 1 has rules naming it.'))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(actions().getByRole('button', { name: 'Make lazy' }))
     await waitFor(() => expect(counts(calls)).toHaveLength(2))
-    expect(await within(screen.getByRole('dialog')).findByText(/Taken by 1 channel/)).toBeTruthy()
+    await waitFor(() => expect(said()).toMatch(/^Taken by 1 channel/))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     for (const b of ['Pause', 'Sync now', 'Dry run']) {
       fireEvent.click(actions().getByRole('button', { name: b }))
-      expect(within(screen.getByRole('dialog')).queryByText(/Taken by|Counting/)).toBeNull()
+      expect(said()).toBe('')
       expect((within(screen.getByRole('dialog')).getAllByRole('button').at(-1) as HTMLButtonElement).disabled).toBe(false)
       fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     }
@@ -147,36 +156,63 @@ describe("an upstream's channels", () => {
   })
 
   it('says a count that failed, and lets the change be confirmed', async () => {
-    const calls = api({ channels: (q) => (q.get('limit') === '200' ? json({ title: 'down', detail: 'the store is down' }, 503) : json({ channels: [] })) })
+    const calls = api({ channels: (q) => (counting(q) ? json({ title: 'down', detail: 'the store is down' }, 503) : json({ channels: [] })) })
     page()
     await card()
     fireEvent.click(actions().getByRole('button', { name: 'Make private' }))
     const dialog = within(screen.getByRole('dialog'))
-    expect((await dialog.findByRole('alert')).textContent).toBe('The channels that take it could not be counted (the store is down): the Channels card lists them.')
+    await waitFor(() => expect(said()).toBe('The channels that take it could not be counted (the store is down): the Channels card lists them.'))
+    // the count only informs: the server allows the change (the coordinator's review)
     fireEvent.click(dialog.getByRole('button', { name: 'Make private' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({ path: '/api/v1/upstreams/core/private' }))
   })
 
-  it('drops a count answered after its dialog closed', async () => {
+  it.each([
+    ['its result', () => json({ channels: [prod, staging, stable] })],
+    ['its failure', () => json({ title: 'down', detail: 'the store is down' }, 503)],
+  ])('drops a count answered after another confirmation opened: %s', async (_, late) => {
     const answers: ((r: Response) => void)[] = []
-    api({ channels: (q) => (q.get('limit') === '200' ? new Promise((r) => { answers.push(r) }) : json({ channels: [] })) })
+    api({ channels: (q) => (counting(q) ? new Promise((r) => { answers.push(r) }) : json({ channels: [] })) })
     page()
     await card()
     fireEvent.click(actions().getByRole('button', { name: 'Remove…' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(actions().getByRole('button', { name: 'Make private' }))
     await waitFor(() => expect(answers).toHaveLength(2))
-    answers[0](json({ channels: [prod, staging, stable] })) // the removal's, closed
-    await new Promise((r) => setTimeout(r, 20))
-    const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText('Counting the channels that take it…')).toBeTruthy()
+    expect(said()).toBe('Counting the channels that take it…')
     answers[1](json({ channels: [stable] }))
-    expect(await dialog.findByText('Taken by 1 channel of 1 tenant: 1 follows it, 1 holds its releases.')).toBeTruthy()
+    await waitFor(() => expect(said()).toBe('Taken by 1 channel of 1 tenant: 1 follows it, 1 holds its releases.'))
+    answers[0](late()) // the removal's, closed
+    await flush()
+    expect(said()).toBe('Taken by 1 channel of 1 tenant: 1 follows it, 1 holds its releases.')
     // another confirmation counts again: the last count is not shown meanwhile
-    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(actions().getByRole('button', { name: 'Remove…' }))
-    expect(within(screen.getByRole('dialog')).getByText('Counting the channels that take it…')).toBeTruthy()
+    expect(said()).toBe('Counting the channels that take it…')
     expect((within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('stops a count another opening replaced, and a count at a cursor it was given already', async () => {
+    const answers: ((r: Response) => void)[] = []
+    const calls = api({
+      channels: (q) => {
+        if (!counting(q)) return json({ channels: [] })
+        if (q.get('cursor') === 'again') return json({ channels: [staging], next: 'again' }) // a cursor that repeats itself
+        return new Promise((r) => { answers.push(r) })
+      },
+    })
+    page()
+    await card()
+    fireEvent.click(actions().getByRole('button', { name: 'Remove…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(actions().getByRole('button', { name: 'Make private' }))
+    await waitFor(() => expect(answers).toHaveLength(2))
+    answers[0](json({ channels: [prod], next: 'p2' })) // the removal's first page: its next is not read
+    await flush()
+    expect(counts(calls).some((c) => new URLSearchParams(c.search).get('cursor') === 'p2')).toBe(false)
+    answers[1](json({ channels: [stable], next: 'again' }))
+    await waitFor(() => expect(said()).toBe('Taken by 2 channels of 2 tenants: 1 follows it, 1 has rules naming it, 1 holds its releases.'))
+    expect(counts(calls).filter((c) => new URLSearchParams(c.search).get('cursor') === 'again')).toHaveLength(1)
   })
 })
 

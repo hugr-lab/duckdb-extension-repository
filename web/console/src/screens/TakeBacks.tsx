@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { usePaged } from '../lib/context'
@@ -85,6 +85,8 @@ export function liftPath(v: Pick<TakenVersion, 'source' | 'package_type' | 'name
 /** A take-back's answer. */
 export interface TakeBackAnswer {
   source: string
+  /** omitted for the default type */
+  package_type?: string
   name: string
   version: string
   reason: string
@@ -97,6 +99,8 @@ export interface TakeBackAnswer {
 /** A lift's answer. */
 export interface LiftAnswer {
   source: string
+  /** omitted for the default type */
+  package_type?: string
   name: string
   version: string
   lifted: TakeBackRow[]
@@ -106,9 +110,13 @@ export interface LiftAnswer {
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
 
+/** A version as a line names it: its name and version, its type when not the default, its source. */
+const versionOf = (a: { name: string; version: string; package_type?: string; source: string }) =>
+  `${a.name} ${a.version}${a.package_type ? ` (${a.package_type})` : ''} of ${a.source}`
+
 /** What a take-back did, in a line. */
 export function takenText(a: TakeBackAnswer) {
-  const what = `${a.name} ${a.version} of ${a.source}`
+  const what = versionOf(a)
   if (!a.already) {
     return a.builds.length === 0 ? `${what} taken back: no build of it is in the catalogue, and none arrives.`
       : `${what} taken back: ${count(a.builds.length, 'build')} served and placed nowhere.`
@@ -119,15 +127,17 @@ export function takenText(a: TakeBackAnswer) {
 
 /** What a lift did, in a line. */
 export function liftedText(a: LiftAnswer) {
-  return `The take-back of ${a.name} ${a.version} of ${a.source} is lifted: ${count(a.builds.length, 'build')} served again.`
+  return `The take-back of ${versionOf(a)} is lifted: ${count(a.builds.length, 'build')} served again.`
 }
 
-/** What a lift brings back of a source's version, by the source's form: an upstream's is fetched
- * again, a tenant's published again, a removed upstream's never arrives. */
+/** What else a lift does, by the source's form (store.Tx.LiftTakeBack): a live source's rules and
+ * follows place the builds where they never did; an upstream fetches the version again, a tenant may
+ * publish it again; a removed upstream, or a deleted tenant, places and brings nothing. */
 export function liftArrives(source: string) {
-  if (source.startsWith('upstream:')) return 'The upstream fetches the version again at its next run: what the take-back kept out arrives.'
-  if (source.startsWith('upstream-id:')) return 'The upstream is removed: nothing of it arrives again.'
-  return 'Builds of the version may be published into the catalogue again.'
+  if (source.startsWith('upstream-id:')) return 'The upstream is removed: no rule or follow places its builds, and nothing of it arrives again.'
+  const place = 'The rules and follows taking the source place its builds where they never did'
+  if (source.startsWith('upstream:')) return `${place}, and the upstream fetches the version again at its next run (a bundle-mode upstream: from its next bundle).`
+  return `${place}, and the tenant may publish the version again (a deleted tenant's source places and brings nothing).`
 }
 
 const none: TakeBackFilter = { source: '', name: '' }
@@ -140,6 +150,11 @@ export function TakeBacks({ client }: { client: Client }) {
     return { items: r.data.take_backs ?? [], next: r.data.next }
   }, [shown.source, shown.name])
   const versions = takenVersions(list.items)
+  // a page a lift emptied (the last line of a later page): the page before it
+  const emptied = !!list.data && !list.loading && list.items.length === 0 && list.page > 0
+  useEffect(() => {
+    if (emptied) list.prev()
+  }, [emptied]) // eslint-disable-line react-hooks/exhaustive-deps
   const { busy, failure, act } = useAction()
   // the take-back's dialog keeps what was typed when the server refuses it, the refusal shown there
   const taker = useAction()
@@ -175,7 +190,8 @@ export function TakeBacks({ client }: { client: Client }) {
   const set = (k: keyof TakeBackForm) => (e: React.ChangeEvent<HTMLInputElement>) => setTaking((t) => t && { ...t, [k]: e.target.value })
   const reasonBytes = utf8Bytes(taking?.reason.trim() ?? '')
   const ready = !!taking && !!taking.source.trim() && !!taking.name.trim() && !!taking.version.trim() && reasonBytes > 0 && reasonBytes <= maxTakeBackReason
-  const filtered = shown.source !== '' || shown.name !== ''
+  const nothing = shown.source && shown.name ? 'No take-backs of that source and extension.' : shown.source ? 'No take-backs of that source.'
+    : shown.name ? 'No take-backs of that extension.' : 'Nothing is taken back.'
   return (
     <>
       <PageTitle title="Take-backs">
@@ -195,7 +211,7 @@ export function TakeBacks({ client }: { client: Client }) {
       </form>
       {failure != null && <ErrorBox error={failure} />}
       {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : versions.length === 0
-        ? <Empty>{filtered ? 'No take-backs of that source and extension.' : 'Nothing is taken back.'}</Empty> : (
+        ? <Empty>{nothing}</Empty> : (
           <Table
             rows={versions}
             rowKey={(v) => [v.source, v.package_type ?? '', v.name, v.version].join('\n')}
@@ -224,14 +240,14 @@ export function TakeBacks({ client }: { client: Client }) {
         {lifting && (
           <>
             <p>Of <Mono>{lifting.source}</Mono>{lifting.package_type && <> ({lifting.package_type})</>}. Every row of the version goes: its builds are
-              served again wherever their releases are, in every tenant, and the rules and follows that never placed them place them.</p>
+              served again wherever their releases are, in every tenant.</p>
             <p>{liftArrives(lifting.source)}</p>
             <p className="text-[13px] text-ink-muted">Every tenant whose channels hold its builds is told.</p>
           </>
         )}
       </Confirm>
-      <Confirm open={taking !== null} title="Take back a version" confirm="Take back" danger disabled={taker.busy || !ready} onConfirm={take}
-        onClose={() => setTaking(null)}>
+      <Confirm open={taking !== null} title="Take back a version" confirm="Take back" danger disabled={taker.busy || !ready} busy={taker.busy}
+        onConfirm={take} onClose={() => setTaking(null)}>
         <p>Every build of the version from the source is served and placed nowhere from now on, in every tenant; its releases stay, never served,
           and no build of it arrives again from the source, for any platform: a fix is a new version. A version that has not arrived yet never
           arrives.</p>

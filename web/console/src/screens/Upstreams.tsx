@@ -577,7 +577,8 @@ function UpstreamView({ name }: { name: string }) {
     setPending(a)
     setTaking(undefined)
     if (!countsChannels(a)) return
-    every<TakingChannel>(client, `${path}/channels`, 'channels').then(
+    // the route's largest page; a count another opening replaced stops reading
+    every<TakingChannel>(client, `${path}/channels`, 'channels', { limit: 500, stop: () => asked.current !== n }).then(
       (chs) => { if (asked.current === n) setTaking(chs) },
       (e: unknown) => { if (asked.current === n) setTaking({ failed: e }) })
   }
@@ -604,7 +605,7 @@ function UpstreamView({ name }: { name: string }) {
     resume: { title: `Resume ${u.name}?`, confirm: 'Resume', explain: 'The upstream runs again when asked.' },
     public: { title: `Make ${u.name}'s releases public?`, confirm: 'Make public', danger: true, explain: 'Its new releases are public: anyone may install them.' },
     private: { title: `Make ${u.name}'s releases private?`, confirm: 'Make private', explain: 'Its new releases are private: only callers granted install may install them. A passthrough channel following it serves and takes nothing until it is public again, then what arrived meanwhile is placed (its tenant is told).' },
-    remove: { title: `Remove ${u.name}?`, confirm: 'Remove', danger: true, explain: 'The upstream, its allowlist and its cells go, and every channel of every tenant stops following it (a passthrough channel then serves nothing). Releases of its builds, and the rules naming it, stay in their channels.' },
+    remove: { title: `Remove ${u.name}?`, confirm: 'Remove', danger: true, explain: 'The upstream, its allowlist and its cells go, and every channel of every tenant stops following it (a passthrough channel then serves nothing). Releases of its builds, and the rules naming it, stay in their channels (the rules counting as none).' },
   }
   const facts: [string, React.ReactNode][] = [
     ['Source', source(u)],
@@ -650,10 +651,11 @@ function UpstreamView({ name }: { name: string }) {
       <Confirm open={w !== null} title={w?.title ?? ''} confirm={w?.confirm ?? ''} danger={w?.danger} disabled={!!pending && countsChannels(pending) && taking === undefined}
         onConfirm={() => run(pending!)} onClose={() => setPending(null)}>
         <p>{w?.explain}</p>
-        {pending && countsChannels(pending) && (taking === undefined ? <p className="text-ink-muted">Counting the channels that take it…</p>
-          : Array.isArray(taking) ? <p>{takingText(taking)}</p>
-            : <p role="alert" className="text-danger">The channels that take it could not be counted ({taking.failed instanceof Error ? taking.failed.message
-              : String(taking.failed)}): the Channels card lists them.</p>)}
+        {/* one status that stays: the count while it is read, then what it found or why not (the change is the server's to allow) */}
+        <p role="status" className={taking && !Array.isArray(taking) ? 'text-danger' : Array.isArray(taking) ? '' : 'text-ink-muted'}>
+          {!pending || !countsChannels(pending) ? null : taking === undefined ? 'Counting the channels that take it…' : Array.isArray(taking) ? takingText(taking)
+            : `The channels that take it could not be counted (${taking.failed instanceof Error ? taking.failed.message : String(taking.failed)}): the Channels card lists them.`}
+        </p>
       </Confirm>
     </>
   )
@@ -676,8 +678,8 @@ function Channels({ path }: { path: string }) {
         {list.error ? <ErrorBox error={list.error} /> : list.loading && !list.data ? <Loading /> : list.items.length === 0
           ? <Empty>No channel takes it: a channel of any tenant follows it on its Sources tab, or takes a name of it by a rule.</Empty> : (
             <Table rows={list.items} rowKey={(c) => `${c.tenant}\n${c.channel}`} columns={[
-              ['Tenant', (c) => <Mono>{c.tenant}</Mono>],
-              ['Channel', (c) => <Link className="font-mono" to={channelSourcesPath(base, c)}>{c.channel}</Link>],
+              // tenant/channel heads the row: a channel's name alone is not unique on the server
+              ['Channel', (c) => <Link className="font-mono" to={channelSourcesPath(base, c)}>{c.tenant}/{c.channel}</Link>],
               ['Follow', (c) => (c.follow ? <Badge>{c.follow}</Badge> : <span className="text-ink-muted">none</span>)],
               ['Rules', (c) => String(c.rules)],
               ['Releases', (c) => String(c.releases)],

@@ -120,17 +120,30 @@ export function attachRoute(o: { server: boolean; manage: boolean; api: string; 
   return o.server ? `/catalogue/${sourceSeg(o.source)}/extensions/${seg(o.ext)}/attachments` : null
 }
 
-/** Every page of a list, following the API's cursors. */
-export async function every<T>(client: Client, path: string, key: string): Promise<T[]> {
+/** Who sees a server's document about another source's build (spec 0053 phase 5b-2's rules): it is on
+ * the source's entry for the whole server, seen by the source's own tenant (a tenant's source) and by
+ * every tenant shown the source's documents of the name. */
+export function seenBy(source: string, ext: string): string {
+  const own = source.startsWith('tenant:') ? `${source.slice('tenant:'.length)}, the source's own tenant, and by ` : ''
+  return `It is on ${source}'s entry for the whole server, seen by ${own}every tenant shown ${source}'s documents of ${ext}`
+}
+
+/** Every page of a list, following the API's cursors, limit rows a page (200 unless given). It stops
+ * when stop() says so before a page (what was read is answered: its caller drops it), and at a cursor
+ * it was given already, which would only read the same pages again. */
+export async function every<T>(client: Client, path: string, key: string, o: { limit?: number; stop?: () => boolean } = {}): Promise<T[]> {
   const out: T[] = []
+  const seen = new Set<string>()
   let cursor = ''
   do {
-    const q = new URLSearchParams({ limit: '200' })
+    if (o.stop?.()) break
+    seen.add(cursor)
+    const q = new URLSearchParams({ limit: String(o.limit ?? 200) })
     if (cursor) q.set('cursor', cursor)
     const r = (await client.get<Record<string, unknown>>(`${path}${path.includes('?') ? '&' : '?'}${q}`)).data
     out.push(...((r[key] as T[]) ?? []))
     cursor = typeof r.next === 'string' ? r.next : ''
-  } while (cursor)
+  } while (cursor && !seen.has(cursor))
   return out
 }
 
@@ -219,14 +232,18 @@ function ReportsBlock({ ext, body, source }: { ext: string; body?: string; sourc
   return (
     <Card title="Reports" actions={route ? <Button tone="outline" onClick={() => { setAttached(null); setAttaching(true) }}>Attach</Button> : undefined}>
       {failure != null && <ErrorBox error={failure} />}
-      <p role="status" className="m-0 text-[13px] text-ink-muted [&:not(:empty)]:mb-3">{unseen && another ? <>Attached as the server, about <Mono>{another}</Mono>&rsquo;s
-        build. {tenant} does not see <Mono>{another}</Mono>&rsquo;s documents of {ext}, so it is not listed here, until a server administrator shows
-        them in {tenant} (a visibility row: <Mono>kista admin documents set {tenant} {another} {ext}</Mono>).</> : null}</p>
+      {/* from an attach about another source's build on, while the card shows its result: whether the tenant lists it */}
+      {attached && another && (
+        <p role="status" className="m-0 text-[13px] text-ink-muted [&:not(:empty)]:mb-3">{unseen ? <>Attached as the server, about {another}&rsquo;s
+          build. {seenBy(another, ext)}. {tenant} sees it only through its own visibility row, which it has not, so it is not listed here
+          (<Mono>kista admin documents set {tenant} {another} {ext}</Mono> writes one).</> : null}</p>
+      )}
       {attaching && body && route && (
         <AttachForm
           route={route}
           body={body}
           about={another}
+          ext={ext}
           onDone={(id) => {
             setAttaching(false)
             setAttached({ id, over: data })
@@ -309,7 +326,7 @@ function ReportsBlock({ ext, body, source }: { ext: string; body?: string; sourc
 
 /** Attaches a document about a body: posted to route (the tenant's route, or the server's about another
  * source's build, about), done with the new document's id. */
-function AttachForm({ route, body, about, onDone }: { route: string; body: string; about?: string; onDone: (id: string) => void }) {
+function AttachForm({ route, body, about, ext, onDone }: { route: string; body: string; about?: string; ext: string; onDone: (id: string) => void }) {
   const { client, perms } = useTenant()
   const [kind, setKind] = useState('sbom')
   const [mt, setMt] = useState(mediaTypes.sbom[0][0])
@@ -357,8 +374,8 @@ function AttachForm({ route, body, about, onDone }: { route: string; body: strin
       <Field label="Document" hint="Kept as is; the console shows only its summary, computed by kista.">
         <input type="file" required onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       </Field>
-      {about ? <Note>A document about <Mono>{about}</Mono>&rsquo;s build, written by the server, administrators-only. The tenant sees it only while
-        a server administrator shows <Mono>{about}</Mono>&rsquo;s documents of the name in it (a visibility row).</Note>
+      {about ? <Note>A document about {about}&rsquo;s build, written by the server, administrators-only. {seenBy(about, ext)}; this tenant sees it
+        only through its own visibility row.</Note>
         : <Note>A document of the tenant's own build, administrators-only: show it to readers once attached, if it is meant for them. A
           report is the server's to write; a server administrator attaches as the server.</Note>}
       <div>

@@ -10,7 +10,7 @@ import {
 } from './report'
 import { RowReports, buildsOf, versionsCache } from '../screens/Decisions'
 import { ReportFrame, ReportLines, ReportPage } from '../screens/ReportPage'
-import { Reports, summaryText } from '../screens/Reports'
+import { Reports, seenBy, summaryText } from '../screens/Reports'
 import type { Attachment } from '../screens/types'
 
 // On Node 26 Response.blob() makes jsdom's Blob in this environment, which has no text() (a browser's
@@ -371,13 +371,17 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
     })
     tenant(<Reports ext="geo" body={'a'.repeat(64)} source="upstream:core" />, new Perms(true), '/')
     await waitFor(() => expect(screen.getByText("A mirror's report")).toBeTruthy())
-    // whatever the status says from the attach on: the read after it decides, never the list before it
+    // whatever the card's status says from the attach on: the read after it decides, never the list before it
+    expect(screen.queryByRole('status')).toBeNull() // no status until it has something to say
     const said: string[] = []
-    const status = screen.getByRole('status')
-    new MutationObserver(() => said.push(status.textContent ?? '')).observe(status, { childList: true, subtree: true, characterData: true })
+    const card = screen.getByRole('heading', { name: 'Reports' }).closest('section')!
+    new MutationObserver(() => said.push(...[...card.querySelectorAll('[role=status]')].map((e) => e.textContent ?? '')))
+      .observe(card, { childList: true, subtree: true, characterData: true })
     fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
     fireEvent.change(screen.getByLabelText('Kind'), { target: { value: 'report' } })
-    expect(screen.getByText(/A document about/).textContent).toContain("upstream:core’s build, written by the server")
+    expect(screen.getByText(/A document about/).textContent).toBe('A document about upstream:core’s build, written by the server, administrators-only. It is on '
+      + "upstream:core's entry for the whole server, seen by every tenant shown upstream:core's documents of geo; this tenant sees it only through its own "
+      + 'visibility row.')
     fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Our review' } })
     fireEvent.change(screen.getByLabelText('Document'), { target: { files: [new File(['{}'], 'r.json')] } })
     // jsdom's own file list stays empty, so its validation of the required file would stop a click: the form is submitted
@@ -391,8 +395,33 @@ describe('the Reports card (spec 0053 phase 5b-2)', () => {
   it("lets a server administrator attach a report on another source's release, on the server's route, and says the tenant does not see it", async () => {
     await attachReport(false)
     const status = await screen.findByRole('status')
-    await waitFor(() => expect(status.textContent).toContain('Attached as the server, about upstream:core’s build. acme does not see'))
-    expect(status.textContent).toContain('kista admin documents set acme upstream:core geo')
+    await waitFor(() => expect(status.textContent).toBe('Attached as the server, about upstream:core’s build. It is on upstream:core\'s entry for the whole '
+      + "server, seen by every tenant shown upstream:core's documents of geo. acme sees it only through its own visibility row, which it has not, so it is "
+      + 'not listed here (kista admin documents set acme upstream:core geo writes one).'))
+    // another attach starts without it
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+  it("attaches on the tenant's own source's release on the tenant's route, with the own note and no status", async () => {
+    let reads = 0
+    const calls = api((c) => (c.method === 'POST' ? json({ ...held({ id: 'new' }), title: 'Ours' }, 201)
+      : json({ attachments: reads++ > 0 ? [...docs, held({ id: 'new', title: 'Ours' })] : docs })))
+    tenant(<Reports ext="geo" body={'a'.repeat(64)} source="tenant:acme" />, new Perms(true), '/')
+    await waitFor(() => expect(screen.getByText('Our notes')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }))
+    expect(screen.getByText(/^A document of the tenant's own build/)).toBeTruthy()
+    expect(screen.queryByText(/A document about/)).toBeNull()
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Ours' } })
+    fireEvent.change(screen.getByLabelText('Document'), { target: { files: [new File(['{}'], 'r.json')] } })
+    fireEvent.submit(screen.getAllByRole('button', { name: 'Attach' }).at(-1)!.closest('form')!)
+    expect(await screen.findByText('Ours')).toBeTruthy()
+    expect(calls.find((c) => c.method === 'POST')?.path).toBe('/api/v1/tenants/acme/extensions/geo/attachments')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+  it("names a tenant's source's own tenant among who sees it", () => {
+    expect(seenBy('tenant:beta', 'geo')).toBe("It is on tenant:beta's entry for the whole server, seen by beta, the source's own tenant, and by every tenant "
+      + "shown tenant:beta's documents of geo")
+    expect(seenBy('upstream-id:u9', 'geo')).toBe("It is on upstream-id:u9's entry for the whole server, seen by every tenant shown upstream-id:u9's documents of geo")
   })
   it('says nothing more once the read after it lists it', async () => {
     const said = await attachReport(true)

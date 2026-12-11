@@ -139,10 +139,9 @@ test("an upstream's channels (spec 0053 phase 5c-8): a channel following it list
   // the upstream's page lists it, with its follow, and opens it on its Sources tab in acme
   await nav(page, 'Upstreams').click()
   await page.getByRole('link', { name: 'takers', exact: true }).click()
-  const row = card.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'acme', exact: true }) })
-  await expect(row.getByRole('link', { name: 'epsilon', exact: true })).toBeVisible()
+  const row = card.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'acme/epsilon', exact: true }) })
   await expect(row.getByText('auto', { exact: true })).toBeVisible()
-  await row.getByRole('link', { name: 'epsilon', exact: true }).click()
+  await row.getByRole('link', { name: 'acme/epsilon', exact: true }).click()
   await expect(page).toHaveURL(/\/tenants\/acme\/channels\/epsilon\?tab=sources$/)
   await expect(follows.getByRole('row', { name: /upstream:takers/ })).toBeVisible()
 
@@ -150,7 +149,7 @@ test("an upstream's channels (spec 0053 phase 5c-8): a channel following it list
   await nav(page, 'Upstreams').click()
   await page.getByRole('link', { name: 'takers', exact: true }).click()
   await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
-  await expect(page.getByRole('dialog').getByText('Taken by 1 channel of 1 tenant: 1 follows it.')).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('status')).toHaveText('Taken by 1 channel of 1 tenant: 1 follows it.')
   await confirm(page, 'Remove')
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'takers', exact: true })).toHaveCount(0)

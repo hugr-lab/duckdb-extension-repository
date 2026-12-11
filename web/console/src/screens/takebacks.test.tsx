@@ -43,7 +43,7 @@ const first = [
 ]
 const second = [row('r5', { source: 'upstream-id:u9', package_type: 'adbc_driver', name: 'pg', version: '2.0', reason: 'its key leaked' })]
 
-function api(answers: { list?: (c: Call) => Response; write?: (c: Call) => Response } = {}) {
+function api(answers: { list?: (c: Call) => Response; write?: (c: Call) => Response | Promise<Response> } = {}) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input)
@@ -99,13 +99,13 @@ describe('the server\'s take-backs', () => {
   })
 
   it("lifts a version with its source, type, name and version, saying what comes back", async () => {
-    const calls = api({ write: () => json({ source: 'upstream-id:u9', name: 'pg', version: '2.0', lifted: [second[0]], builds: [] }) })
+    const calls = api({ write: () => json({ source: 'upstream-id:u9', package_type: 'adbc_driver', name: 'pg', version: '2.0', lifted: [second[0]], builds: [] }) })
     page()
     await group('tenant:acme maps 1.1 actions')
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
     fireEvent.click(within(await group('upstream-id:u9 pg 2.0 adbc_driver actions')).getByRole('button', { name: 'Lift…' }))
     const dialog = within(screen.getByRole('dialog'))
-    expect(dialog.getByText('The upstream is removed: nothing of it arrives again.')).toBeTruthy()
+    expect(dialog.getByText('The upstream is removed: no rule or follow places its builds, and nothing of it arrives again.')).toBeTruthy()
     expect(dialog.getByText(/served again wherever their releases are/)).toBeTruthy()
     const before = reads(calls).length
     fireEvent.click(dialog.getByRole('button', { name: 'Lift' }))
@@ -113,7 +113,7 @@ describe('the server\'s take-backs', () => {
     const del = calls.find((c) => c.method === 'DELETE')!
     expect(del.path).toBe('/api/v1/catalogue/take-backs')
     expect(Object.fromEntries(new URLSearchParams(del.search))).toEqual({ source: 'upstream-id:u9', name: 'pg', version: '2.0', type: 'adbc_driver' })
-    const status = await screen.findByText('The take-back of pg 2.0 of upstream-id:u9 is lifted: 0 builds served again.')
+    const status = await screen.findByText('The take-back of pg 2.0 (adbc_driver) of upstream-id:u9 is lifted: 0 builds served again.')
     expect(status.getAttribute('role')).toBe('status')
     expect(document.activeElement).toBe(status) // the line it was on goes: the focus moves to what was done
     await waitFor(() => expect(reads(calls).length).toBeGreaterThan(before))
@@ -123,10 +123,12 @@ describe('the server\'s take-backs', () => {
     api()
     page()
     fireEvent.click(within(await group('upstream:core json 1.0 actions')).getByRole('button', { name: 'Lift…' }))
-    expect(within(screen.getByRole('dialog')).getByText(/The upstream fetches the version again at its next run/)).toBeTruthy()
+    expect(within(screen.getByRole('dialog')).getByText('The rules and follows taking the source place its builds where they never did, and the upstream '
+      + 'fetches the version again at its next run (a bundle-mode upstream: from its next bundle).')).toBeTruthy()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(within(await group('tenant:acme maps 1.1 actions')).getByRole('button', { name: 'Lift…' }))
-    expect(within(screen.getByRole('dialog')).getByText('Builds of the version may be published into the catalogue again.')).toBeTruthy()
+    expect(within(screen.getByRole('dialog')).getByText('The rules and follows taking the source place its builds where they never did, and the tenant '
+      + 'may publish the version again (a deleted tenant\'s source places and brings nothing).')).toBeTruthy()
   })
 
   it("takes back any source's version with a reason, on the server's route", async () => {
@@ -150,15 +152,24 @@ describe('the server\'s take-backs', () => {
     expect(dialog.getByText('At most 400 bytes of UTF-8.')).toBeTruthy()
     fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: ' a court order ' } })
     expect(confirm.disabled).toBe(false)
+    for (const field of ['Source', 'Extension']) { // each is asked for
+      const was = (dialog.getByLabelText(field) as HTMLInputElement).value
+      fireEvent.change(dialog.getByLabelText(field), { target: { value: ' ' } })
+      expect(confirm.disabled).toBe(true)
+      fireEvent.change(dialog.getByLabelText(field), { target: { value: was } })
+    }
+    expect(confirm.disabled).toBe(false)
+    const before = reads(calls).length
     fireEvent.click(confirm)
     await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({
       path: '/api/v1/catalogue/upstream:core/extensions/json/versions/1.0+b2/take-back', search: '', body: { reason: 'a court order' } }))
     expect(await screen.findByText('json 1.0+b2 of upstream:core taken back: 2 builds served and placed nowhere.')).toBeTruthy()
     expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(reads(calls).length).toBeGreaterThan(before)) // the list, read again
   })
 
   it('names the type, and starts from the filter shown', async () => {
-    const calls = api({ write: () => json({ source: 'tenant:acme', name: 'pg', version: '1.0', reason: 'r', rows: [], builds: [], already: false }) })
+    const calls = api({ write: () => json({ source: 'tenant:acme', package_type: 'adbc_driver', name: 'pg', version: '1.0', reason: 'r', rows: [], builds: [], already: false }) })
     page()
     await group('tenant:acme maps 1.1 actions')
     fireEvent.change(screen.getByLabelText('Source'), { target: { value: 'tenant:acme' } })
@@ -175,7 +186,7 @@ describe('the server\'s take-backs', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Take back' }))
     await waitFor(() => expect(calls.find((c) => c.method === 'POST')).toMatchObject({
       path: '/api/v1/catalogue/tenant:acme/extensions/pg/versions/1.0/take-back', search: '?type=adbc_driver' }))
-    expect(await screen.findByText('pg 1.0 of tenant:acme taken back: no build of it is in the catalogue, and none arrives.')).toBeTruthy()
+    expect(await screen.findByText('pg 1.0 (adbc_driver) of tenant:acme taken back: no build of it is in the catalogue, and none arrives.')).toBeTruthy()
   })
 
   it('keeps the dialog and what was typed when the server refuses', async () => {
@@ -201,6 +212,93 @@ describe('the server\'s take-backs', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect((dialog.getByLabelText('Source') as HTMLInputElement).value).toBe('upstream:nope')
     expect(screen.getByRole('status').textContent).toBe('')
+    // opened again, it starts without the refusal
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Take back…' }))
+    expect(within(screen.getByRole('dialog')).queryByRole('alert')).toBeNull()
+  })
+
+  it('stays open while its call runs, so a refusal is shown in it', async () => {
+    let answer: (r: Response) => void = () => {}
+    api({ write: () => new Promise<Response>((r) => { answer = r }) })
+    page()
+    await group('tenant:acme maps 1.1 actions')
+    fireEvent.click(screen.getByRole('button', { name: 'Take back…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText('Source'), { target: { value: 'upstream:nope' } })
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'json' } })
+    fireEvent.change(dialog.getByLabelText('Version'), { target: { value: '1.0' } })
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'r' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Take back' }))
+    const cancel = dialog.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement
+    await waitFor(() => expect(cancel.disabled).toBe(true))
+    fireEvent.click(cancel)
+    const escape = new Event('cancel', { cancelable: true })
+    screen.getByRole('dialog').dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true) // Escape closes nothing while it runs
+    const native = screen.getByRole('dialog') as HTMLDialogElement
+    native.close() // a close the browser forces: shown again
+    native.dispatchEvent(new Event('close'))
+    expect(native.hasAttribute('open')).toBe(true)
+    answer(problem(404, '"upstream:nope" is no source'))
+    expect((await dialog.findByRole('alert')).textContent).toContain('"upstream:nope" is no source')
+    expect(cancel.disabled).toBe(false)
+  })
+
+  it("clears the last line when a lift is refused", async () => {
+    let posts = 0
+    api({ write: (c) => (c.method === 'POST' && posts++ === 0 ? json({ source: 'tenant:acme', name: 'pg', version: '1.0', reason: 'r', rows: [], builds: [], already: false })
+      : problem(404, 'the version has no take-back')) })
+    page()
+    await group('tenant:acme maps 1.1 actions')
+    fireEvent.click(screen.getByRole('button', { name: 'Take back…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText('Source'), { target: { value: 'tenant:acme' } })
+    fireEvent.change(dialog.getByLabelText('Extension'), { target: { value: 'pg' } })
+    fireEvent.change(dialog.getByLabelText('Version'), { target: { value: '1.0' } })
+    fireEvent.change(dialog.getByLabelText('Reason'), { target: { value: 'r' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Take back' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toMatch(/taken back/))
+    fireEvent.click(within(await group('tenant:acme maps 1.1 actions')).getByRole('button', { name: 'Lift…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lift' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('the version has no take-back')
+    expect(screen.getByRole('status').textContent).toBe('')
+  })
+
+  it('goes back a page when a lift empties the page it is on', async () => {
+    let lifted = false
+    api({
+      list: (c) => (new URLSearchParams(c.search).get('cursor') === 'p2' ? json({ take_backs: lifted ? [] : second }) : json({ take_backs: first, next: 'p2' })),
+      write: () => {
+        lifted = true
+        return json({ source: 'upstream-id:u9', name: 'pg', version: '2.0', lifted: [], builds: [] })
+      },
+    })
+    page()
+    await group('tenant:acme maps 1.1 actions')
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    fireEvent.click(within(await group('upstream-id:u9 pg 2.0 adbc_driver actions')).getByRole('button', { name: 'Lift…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Lift' }))
+    expect(await group('tenant:acme maps 1.1 actions')).toBeTruthy()
+    expect(screen.queryByText('Nothing is taken back.')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Previous page' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says which filter found nothing', async () => {
+    api({ list: () => json({ take_backs: [] }) })
+    page()
+    expect(await screen.findByText('Nothing is taken back.')).toBeTruthy()
+    const show = (source: string, name: string) => {
+      fireEvent.change(screen.getByLabelText('Source'), { target: { value: source } })
+      fireEvent.change(screen.getByLabelText('Extension'), { target: { value: name } })
+      fireEvent.click(screen.getByRole('button', { name: 'Show' }))
+    }
+    show('tenant:acme', '')
+    expect(await screen.findByText('No take-backs of that source.')).toBeTruthy()
+    show('', 'maps')
+    expect(await screen.findByText('No take-backs of that extension.')).toBeTruthy()
+    show('tenant:acme', 'maps')
+    expect(await screen.findByText('No take-backs of that source and extension.')).toBeTruthy()
   })
 })
 
@@ -212,9 +310,11 @@ describe('take-backs, read', () => {
       row('c', { name: 'constructor', version: '1.2' }),
       row('d', { name: 'constructor', package_type: 'adbc_driver' }),
       row('e', { name: 'constructor', source: 'tenant:beta' }),
+      row('f', { name: 'toString' }),
     ])
-    expect(vs.map((v) => [v.source, v.package_type, v.version, v.builds.length])).toEqual([
-      ['tenant:acme', undefined, '1.1', 1], ['tenant:acme', undefined, '1.2', 0], ['tenant:acme', 'adbc_driver', '1.1', 0], ['tenant:beta', undefined, '1.1', 0]])
+    expect(vs.map((v) => [v.source, v.package_type, v.name, v.version, v.builds.length])).toEqual([
+      ['tenant:acme', undefined, 'constructor', '1.1', 1], ['tenant:acme', undefined, 'constructor', '1.2', 0],
+      ['tenant:acme', 'adbc_driver', 'constructor', '1.1', 0], ['tenant:beta', undefined, 'constructor', '1.1', 0], ['tenant:acme', undefined, 'toString', '1.1', 0]])
     expect([vs[0].reason, vs[0].by, vs[0].taken_at]).toEqual(['later', 'ops|eve', '2026-12-10T00:00:00.5Z'])
     expect(takenVersions([row('x', { taken_at: '2026-12-10T00:00:00.5Z' }), row('y', { taken_at: '2026-12-10T00:00:00Z', reason: 'older' })])[0].reason)
       .toBe('CVE-2026-0001') // time, not text: an earlier time written without a fraction is not later
@@ -235,10 +335,13 @@ describe('take-backs, read', () => {
     expect(takenText(a)).toBe('maps 1.1 of tenant:acme taken back: 1 build served and placed nowhere.')
     expect(takenText({ ...a, already: true, rows: [row('r1', {})], builds: [] })).toBe('maps 1.1 of tenant:acme was taken back already: taken back again, with this reason.')
     expect(takenText({ ...a, already: true, builds: [] })).toBe('maps 1.1 of tenant:acme was taken back already, with this reason: nothing changed.')
+    expect(takenText({ ...a, package_type: 'adbc_driver' })).toBe('maps 1.1 (adbc_driver) of tenant:acme taken back: 1 build served and placed nowhere.')
     expect(liftedText({ source: 'tenant:acme', name: 'maps', version: '1.1', lifted: [], builds: ['b1', 'b2'] }))
       .toBe('The take-back of maps 1.1 of tenant:acme is lifted: 2 builds served again.')
-    expect(liftArrives('upstream:core')).toMatch(/fetches the version again/)
-    expect(liftArrives('upstream-id:u9')).toMatch(/removed/)
-    expect(liftArrives('tenant:acme')).toMatch(/published/)
+    expect(liftedText({ source: 'tenant:acme', package_type: 'adbc_driver', name: 'pg', version: '1', lifted: [], builds: ['b1'] }))
+      .toBe('The take-back of pg 1 (adbc_driver) of tenant:acme is lifted: 1 build served again.')
+    expect(liftArrives('upstream:core')).toMatch(/^The rules and follows .* fetches the version again at its next run \(a bundle-mode upstream: from its next bundle\)\.$/)
+    expect(liftArrives('upstream-id:u9')).toMatch(/^The upstream is removed: no rule or follow places its builds/)
+    expect(liftArrives('tenant:gone')).toMatch(/^The rules and follows .* may publish the version again \(a deleted tenant's source places and brings nothing\)\.$/)
   })
 })

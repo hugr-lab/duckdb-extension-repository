@@ -63,7 +63,7 @@ test("a server administrator takes a version back and lifts it; the tenant's mar
 
   // lifted: its line gone, served again
   await line.getByRole('button', { name: 'Lift…' }).click()
-  await expect(dialog.getByText('Builds of the version may be published into the catalogue again.')).toBeVisible()
+  await expect(dialog.getByText(/the tenant may publish the version again/)).toBeVisible()
   await confirm(page, 'Lift')
   await expect(page.getByRole('status').getByText('The take-back of compass 1.0 of tenant:acme is lifted: 1 build served again.')).toBeVisible()
   await expect(page.getByText('No take-backs of that source and extension.')).toBeVisible()
