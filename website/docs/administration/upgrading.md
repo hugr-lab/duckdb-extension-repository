@@ -198,15 +198,19 @@ so the operator declares it:
 
 No migration, route or command changes: the console only.
 
+- **Every console table's first column heads its row** (`th scope="row"`): a script that looks for
+  a first-column value by the role `cell` looks for the role `rowheader`.
 - The server's **Credentials** page writes [credential rows](../upstreams.md#credential-rows):
   **+ Credential** (not offered without `upstreams.client_key`), a row's **Change…**, **Remove…** and
   **Check now**; a saved row is checked at once, and each check's outcome is said in words. The
   checks shown are the page's own: no check is stored. A file entry offers none.
 - **New upstream** takes a source's [paste block](../upstreams.md#the-paste-block), one JSON object
-  (`prefix`, `keys`, and `token_url` with `client_id` or neither; any other member ignored): its
-  prefix and keys fill the form, and with a token endpoint and client one **Add** makes the credential
-  row, the upstream naming it and the row's check, unless a row covers the prefix, which is named. A
-  source that prints a block for its readers prints this object.
+  (`prefix`, `keys`, and `token_url` with `client_id` or neither; an optional `v`, 1, any other
+  refused; any other member ignored): its prefix and keys fill the form, and with a token endpoint and
+  client one **Add** makes the credential row (public releases allowed only when checked), the
+  upstream naming it and the row's check, unless the block's row (its endpoint and client) covers the
+  prefix, which is named and checked. A row of the block's client for another host makes the form make
+  none. A source that prints a block for its readers prints this object, without `v`.
 - An upstream's last run and its cells say a credential row's outcome in words beside the text that
   carries it (`upstream.auth: the client is refused (<outcome>)`, `upstream.auth: no token
   (<outcome>)`, `egress-host: <host>`), which is unchanged.

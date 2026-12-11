@@ -278,7 +278,8 @@ Name it in `config`, `upstreams: { client_key: k8s:ext-client }`; kista opens it
 (once the kubelet has updated the mount, within a minute or so), and refuses to start when it
 cannot. Its public key is at `GET /api/v1/credentials/client-key` and on the console's server
 **Credentials** page, and `ka credential client-key` prints it. A server administrator then writes
-credential rows over the API or with `ka credential add`, each with its own `allow_public` (see
+credential rows over the API, with `ka credential add` or on the console's Credentials page, each
+with its own `allow_public` (see
 [Security](../security.md#credential-rows)).
 
 kista checks at every open that `dir` is a read-only tmpfs mount (Linux only), that the files have
