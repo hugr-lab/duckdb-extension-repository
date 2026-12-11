@@ -52,7 +52,7 @@ test("a server administrator: an upstream with no hold, credentials, a build add
   await expect(nav(page, 'Reserved names')).toHaveCount(0) // spec 0052
   await nav(page, 'Credentials').click()
   await expect(page.getByRole('heading', { name: 'Upstream credentials' })).toBeVisible()
-  const cred = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'k4-cred', exact: true }) })
+  const cred = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'k4-cred', exact: true }) })
   await expect(cred.getByText('token_file')).toBeVisible()
   await expect(cred.getByText('https://ext.example/acme/')).toBeVisible()
   await expect(cred.getByText('the file')).toBeVisible()
@@ -69,7 +69,7 @@ test("a server administrator: an upstream with no hold, credentials, a build add
   await add.getByLabel('Token URL').fill(`${process.env.E2E_KC_URL}/realms/ops/protocol/openid-connect/token`)
   await add.getByLabel('Client id').fill('k4-mirror')
   await add.getByRole('button', { name: 'Add', exact: true }).click()
-  const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'k4-row', exact: true }) })
+  const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'k4-row', exact: true }) })
   await expect(row.getByText('a row')).toBeVisible()
   // checked once added: the endpoint refuses the client
   await expect(row.getByText(/^The token endpoint refuses the client \(it answered 4\d\d (invalid|unauthorized)_client\)/)).toBeVisible()

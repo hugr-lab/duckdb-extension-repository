@@ -130,7 +130,7 @@ test('a block says what its body is', async ({ page }) => {
   await page.getByLabel('Reason').fill('e2e')
   await page.getByRole('button', { name: 'Block…' }).click()
   await confirm(page, 'Block')
-  const blocked = page.getByRole('row').filter({ has: page.getByRole('cell', { name: hash }) })
+  const blocked = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: hash }) })
   await expect(blocked.getByText('atlas 1.0, linux_amd64, tenant:acme')).toBeVisible()
   await blocked.getByRole('button', { name: 'Unblock…' }).click()
   await confirm(page, 'Unblock')

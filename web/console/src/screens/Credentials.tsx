@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad } from '../lib/context'
 import { ApiError, type Client, seg } from '../lib/http'
+import { credentialGrammar } from '../lib/paste'
 
 // The server's credentials (server administrators; spec 0049, simplified by spec 0053 phase 5b-4):
 // the configuration file's entries and the credential rows, one name space, whose secrets are never
@@ -10,7 +11,7 @@ import { ApiError, type Client, seg } from '../lib/http'
 // a file entry is the file's, and offers none. The check shown is this session's: no stored one.
 
 /** A credential the configuration file names (upstreams.credentials). */
-export interface FileCredential {
+interface FileCredential {
   name: string
   origin: 'file'
   kind: string
@@ -40,7 +41,7 @@ export interface CredentialRow {
 export type Credential = FileCredential | CredentialRow
 
 /** The server's client key (upstreams.client_key): one PKIX PEM block, as a token endpoint takes it. */
-export interface ClientKey {
+interface ClientKey {
   public_key: string
   fingerprint: string
   protection?: string
@@ -63,7 +64,7 @@ export interface CheckResult {
 }
 
 /** A credential row's members as a form states them. */
-export interface RowForm {
+interface RowForm {
   name: string
   prefix: string
   token_url: string
@@ -113,7 +114,7 @@ export function outcomeText(r: CheckResult): string {
     case 'key':
       return r.key_state === 'changed'
         ? 'The server’s client key changed at its key source since kista opened it: no token is asked for. The server’s operator restores the key, and restarts.'
-        : 'The server’s client key is missing (no upstreams.client_key, the key gone from its source or refused by it, or its source failing since the start): no token is asked for. A key whose source is back opens with no restart.'
+        : 'The server’s client key is missing (no upstreams.client_key, the key gone from its source or refused by it, or its source failing since the start): no token is asked for. A key whose source is back opens with no restart; otherwise the server’s operator sets or restores the key, and restarts.'
   }
   return `Outcome ${r.outcome}${answered}.`
 }
@@ -133,7 +134,7 @@ export function checkedText(r: CheckResult): string {
 export function CheckOutcome({ result }: { result: CheckResult | { failed: unknown } }) {
   if ('failed' in result) return <ErrorBox error={result.failed} />
   return (
-    <span className="flex flex-col gap-0.5 text-[13px]">
+    <span role="status" className="flex flex-col gap-0.5 text-[13px]">
       <span className={result.outcome === 'ok' ? 'text-success' : 'text-danger'}>{outcomeText(result)}</span>
       {checkedText(result) && <span className="text-ink-muted">{checkedText(result)}</span>}
     </span>
@@ -148,7 +149,8 @@ export function Credentials({ client }: { client: Client }) {
   const [adding, setAdding] = useState(false)
   // the row changed, by name: read from the list, so a reload (a 412 among them) gives its new members and ETag
   const [changing, setChanging] = useState('')
-  const [removing, setRemoving] = useState<CredentialRow | null>(null)
+  // the row removed, by name: read from the list at the confirmation, as the change's is
+  const [removing, setRemoving] = useState('')
   // this session's checks, by name: no check is stored (spec 0053 P53)
   const [checks, setChecks] = useState<Record<string, CheckResult | { failed: unknown }>>({})
   const check = async (name: string) => {
@@ -162,24 +164,35 @@ export function Credentials({ client }: { client: Client }) {
   }
   // a saved row is checked at once (spec 0049, "Check now": the console runs it when a credential is saved)
   const save = async (f: RowForm, row: CredentialRow | null) => {
-    const ok = await act(() => (row ? client.put(credentialPath(row.name), { ifMatch: row.etag, body: rowBody(f) })
-      : client.post('/credentials', { body: rowBody(f) })))
+    const ok = await act(async () => {
+      if (!row) return client.post('/credentials', { body: rowBody(f) })
+      try {
+        return await client.put(credentialPath(row.name), { ifMatch: row.etag, body: rowBody(f) })
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 412)) throw e
+        list.reload() // the form is keyed by the row's ETag: it shows the row as it is now
+        throw new Error('The credential changed meanwhile: your changes were not saved; the form shows the row as it is now.')
+      }
+    })
     if (!ok) return
     setAdding(false)
     setChanging('')
     list.reload()
     await check(f.name.trim())
   }
+  const rows = list.data?.data.credentials ?? []
+  const rowOf = (name: string) => rows.find((c): c is CredentialRow => c.origin === 'row' && c.name === name)
+  const changed = rowOf(changing)
+  const removed = rowOf(removing)
   const remove = async () => {
-    const row = removing!
-    setRemoving(null)
+    const row = removed
+    setRemoving('')
+    if (!row) return
     if (await act(() => client.del(credentialPath(row.name), { ifMatch: row.etag }))) {
       setChecks(({ [row.name]: _, ...rest }) => rest)
     }
     list.reload()
   }
-  const rows = list.data?.data.credentials ?? []
-  const changed = rows.find((c): c is CredentialRow => c.origin === 'row' && c.name === changing)
   return (
     <>
       <PageTitle title="Upstream credentials">
@@ -206,10 +219,10 @@ export function Credentials({ client }: { client: Client }) {
                   : <span className="flex flex-col">{c.used_by.map((u) => <Mono key={u.upstream}>{u.upstream}</Mono>)}</span>)],
                 ['Check', (c) => (c.origin === 'row' && checks[c.name] ? <CheckOutcome result={checks[c.name]} /> : '')],
                 ['', (c) => (c.origin !== 'row' ? '' : (
-                  <span className="flex flex-wrap gap-2">
+                  <span role="group" aria-label={`${c.name} actions`} className="flex flex-wrap gap-2">
                     <Button tone="outline" disabled={busy} onClick={() => act(() => check(c.name))}>Check now</Button>
                     <Button tone="outline" disabled={busy} onClick={() => { setAdding(false); setChanging(c.name) }}>Change…</Button>
-                    <Button tone="danger-outline" disabled={busy} onClick={() => setRemoving(c)}>Remove…</Button>
+                    <Button tone="danger-outline" disabled={busy} onClick={() => setRemoving(c.name)}>Remove…</Button>
                   </span>
                 ))],
               ]}
@@ -222,10 +235,10 @@ export function Credentials({ client }: { client: Client }) {
         </div>
       </Card>
       <ServerClientKey keyLoad={key} none={noKey} />
-      <Confirm open={removing !== null} title={`Remove the credential row ${removing?.name ?? ''}?`} confirm="Remove" danger onConfirm={remove}
-        onClose={() => setRemoving(null)}>
-        {removing && removing.used_by.length > 0
-          ? <p>The upstreams {removing.used_by.map((u) => u.upstream).join(', ')} name it: it is not removed until each names another credential or none.</p>
+      <Confirm open={removing !== ''} title={`Remove the credential row ${removing}?`} confirm="Remove" danger onConfirm={remove}
+        onClose={() => setRemoving('')}>
+        {removed && removed.used_by.length > 0
+          ? <p>The upstreams {removed.used_by.map((u) => u.upstream).join(', ')} name it: it is not removed until each names another credential or none.</p>
           : <p>No upstream names it. A row of the name added later does not make public what came through this one.</p>}
       </Confirm>
     </>
@@ -239,18 +252,21 @@ function RowFields({ row, busy, onSave, onCancel }: { row?: CredentialRow; busy:
     ? { name: row.name, prefix: row.prefix, token_url: row.token_url, client_id: row.client_id, scope: row.scope ?? '', audience: row.audience ?? '', allow_public: row.allow_public }
     : { name: '', prefix: '', token_url: '', client_id: '', scope: '', audience: '', allow_public: false })
   const set = (k: keyof RowForm) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
+  // the form's first field takes the focus when it opens
+  const first = useRef<HTMLInputElement>(null)
+  useEffect(() => first.current?.focus(), [])
   return (
     <form aria-label={row ? `Change ${row.name}` : 'New credential row'} className="flex flex-col gap-4 rounded-md border border-line p-4"
       onSubmit={(e) => { e.preventDefault(); onSave(f) }}>
       {row && <p className="m-0 text-[13px] font-semibold">Change <Mono>{row.name}</Mono>, for <Mono>{row.prefix}</Mono>: its prefix never changes (remove the row and add
         another).</p>}
       <div className="grid grid-cols-2 gap-4">
-        {!row && <Field label="Name" hint="what an upstream names: lowercase letters, digits and -, a letter first, at most 32">
-          <input className="field font-mono" required pattern="[a-z][a-z0-9\-]{0,31}" value={f.name} onChange={set('name')} /></Field>}
+        {!row && <Field label="Name" hint={`what an upstream names: ${credentialGrammar}`}>
+          <input ref={first} className="field font-mono" required pattern="[a-z][a-z0-9\-]{0,31}" value={f.name} onChange={set('name')} /></Field>}
         {!row && <Field label="Prefix" hint="https://…: its token is sent only to upstreams under it; never changed">
           <input className="field font-mono" required value={f.prefix} onChange={set('prefix')} /></Field>}
         <Field label="Token URL" hint="the token endpoint, as its provider gives it (the assertion's audience)">
-          <input className="field font-mono" required value={f.token_url} onChange={set('token_url')} /></Field>
+          <input ref={row ? first : undefined} className="field font-mono" required value={f.token_url} onChange={set('token_url')} /></Field>
         <Field label="Client id" hint="the client the endpoint registered the server's client key for">
           <input className="field font-mono" required value={f.client_id} onChange={set('client_id')} /></Field>
         <Field label="Scope" hint="optional, as the endpoint wants"><input className="field font-mono" value={f.scope} onChange={set('scope')} /></Field>

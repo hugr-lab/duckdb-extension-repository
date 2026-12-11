@@ -143,6 +143,9 @@ serve:
   api_burst: 200
   drain_timeout: 1ms  # stopped and started again below: no load balancer to drain
   listeners: [ { addr: 127.0.0.1:$kista_port, scheme: https, tls: { cert_file: $work/cert.pem, key_file: $work/key.pem } } ]
+# k4.spec.ts's credential row (spec 0053 phase 5c-7) asks Keycloak's token endpoint, http on loopback:
+# its token_url is taken in the dev profile (profile: dev) with allow_loopback_http, and reached
+# through this allow of the Keycloak port
 egress: { allow_loopback_http: true, allow: [ { cidr: 127.0.0.1/32, ports: [$kc_port, $repo_port] } ] }
 auth:
   server_issuers:

@@ -24,7 +24,7 @@ describe("a credential's outcome in a run", () => {
     expect(authWords('upstream.auth: the client is refused (clock)')).toMatch(/this server’s clock is off/)
     expect(authWords('upstream.auth: the client is refused (denied)')).toMatch(/gives it no token: at the source, give the client the channels/)
     expect(authWords('upstream.auth: no token (key)')).toMatch(/client key is missing or changed/)
-    expect(authWords('upstream.auth: no token (no-token)')).toMatch(/gave none/)
+    expect(authWords('upstream.auth: no token (no-token)')).toMatch(/gave none, or the credentials’ token requests were over their budget/)
     expect(authWords('upstream.auth: no token (unreachable)')).toMatch(/could not be reached: check its address, or egress\.allow/)
     expect(authWords('egress-host: idp.example')).toBe('No token: the token endpoint’s host idp.example is not on egress.hosts: the server’s operator lists it.')
   })
@@ -36,6 +36,9 @@ describe("a credential's outcome in a run", () => {
     expect(authWords('upstream.auth: the credential is not configured for this upstream')).toBe('')
     expect(authWords('credential: the identity provider refuses kista\'s own client (its configuration)')).toBe('')
     expect(authWords('upstream.auth: no token (later)')).toBe('')
+    expect(authWords('upstream.auth: no token (constructor)')).toBe('') // no object's own member read
+    expect(authWords('the run failed: not.egress-host: idp.example')).toBe('') // the failure's text, not a word ending so
+    expect(authWords('upstream.auth: the client is refused (tostring)')).toBe('')
     expect(authWords('egress: refused: the host is not on this server\'s egress host list')).toBe('')
   })
 

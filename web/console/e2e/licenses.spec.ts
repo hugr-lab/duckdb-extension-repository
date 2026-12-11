@@ -67,7 +67,7 @@ test('a licence: imported from a file into an entry, its claims read, made publi
   await expect(row.getByText('no live build of its entry declares its key')).toHaveCount(0)
 
   // opened on import: its claims and limits
-  await expect(page.getByRole('cell', { name: 'max_attached_sources' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'max_attached_sources' })).toBeVisible()
   await expect(page.getByText('lic-e2e')).toBeVisible()
   await expect(page.getByText(/accepts a licence only when its own key block holds the key/)).toBeVisible()
 

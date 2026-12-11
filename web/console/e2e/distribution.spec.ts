@@ -32,15 +32,15 @@ test('an upstream: added, an allowlist entry, a dry run requested, removed', asy
   await page.getByLabel('Extensions').fill('json')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'core' })).toBeVisible()
-  await expect(page.getByRole('cell', { name: 'json', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'json', exact: true })).toBeVisible()
 
   const allow = page.locator('section', { has: page.getByRole('heading', { name: 'Allowlist' }) })
   await allow.getByLabel('Name', { exact: true }).fill('parquet')
   await allow.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(page.getByRole('cell', { name: 'parquet', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'parquet', exact: true })).toBeVisible()
   await page.getByLabel('Find an entry').fill('par')
-  await expect(page.getByRole('cell', { name: 'json', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('cell', { name: 'parquet', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'json', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('rowheader', { name: 'parquet', exact: true })).toBeVisible()
 
   // a dry run is requested; a running kista serve takes it (and, offline, fails it fast)
   const actions = page.getByRole('group', { name: 'upstream actions' })
@@ -74,7 +74,7 @@ test('a lazy mirror (spec 0032): an eager entry, the cells not asked for, made e
   // json's cells nobody asked for: offered, not fetched
   const cells = page.locator('section', { has: page.getByRole('heading', { name: 'Cells' }) })
   await cells.getByRole('button', { name: 'not asked yet' }).click()
-  await expect(cells.getByRole('cell', { name: 'json', exact: true }).first()).toBeVisible()
+  await expect(cells.getByRole('rowheader', { name: 'json', exact: true }).first()).toBeVisible()
 
   const actions = page.getByRole('group', { name: 'upstream actions' })
   await expect(actions.getByRole('button', { name: 'Fetch now' })).toBeVisible()
@@ -119,7 +119,7 @@ test('a body blocked and unblocked; a channel created with a DuckDB version', as
   await page.getByLabel('Reason').fill('e2e')
   await page.getByRole('button', { name: 'Block…' }).click()
   await confirm(page, 'Block')
-  await expect(page.getByRole('cell', { name: hash })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: hash })).toBeVisible()
   await page.getByRole('button', { name: 'Unblock…' }).click()
   await confirm(page, 'Unblock')
   await expect(page.getByText('Nothing blocked.')).toBeVisible()
@@ -138,8 +138,8 @@ test("a tenant's limits, read only (spec 0038)", async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Limits').click()
   // spec 0053 phase 5a-2: channels is the one limit; its default at the ceiling
-  await expect(page.getByRole('cell', { name: 'Channels', exact: true })).toBeVisible()
-  await expect(page.getByRole('cell', { name: 'Bytes', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('rowheader', { name: 'Channels', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'Bytes', exact: true })).toHaveCount(0)
   await expect(page.getByRole('row', { name: /Channels/ }).getByText('1000')).toBeVisible()
 })
 
@@ -148,8 +148,8 @@ test("a name's source in a channel: shown, cleared, switched back (specs 0031, 0
   await nav(page, 'Channels').click()
   await page.getByRole('link', { name: 'prod', exact: true }).click()
   await page.getByRole('button', { name: 'Sources' }).click()
-  const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'hello_acme', exact: true }) })
-  const source = row.getByRole('cell').nth(1)
+  const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'hello_acme', exact: true }) })
+  const source = row.getByRole('cell').nth(0)
   await expect(source).toHaveText('tenant:acme') // spec 0053 phase 5a-3: the tenant's own source, by its name
   const actions = page.getByRole('group', { name: 'hello_acme source actions' })
   await actions.getByRole('button', { name: 'Clear…' }).click()
@@ -189,7 +189,7 @@ test('a server administrator: a tenant created, suspended and resumed; a version
   await page.getByLabel('Maximum C APIs').fill('v1.5.6')
   await expect(page.getByLabel('Core extensions')).toHaveCount(0) // spec 0052: a version takes no names
   await page.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(page.getByRole('cell', { name: 'v2.1.0' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'v2.1.0' })).toBeVisible()
 
   // a channel of its own in acme, delta, serving v2.0.0: a key added by signer reference, then
   // activated (moved to by links: a reload would drop the session, which lives in memory only)

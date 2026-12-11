@@ -1,11 +1,11 @@
-import { createContext, useContext, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Badge, Button, Card, Checks, Chips, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, SearchBox, Table, when } from '../components/ui'
 import { useAction } from '../lib/action'
 import { useLoad, usePaged } from '../lib/context'
 import { ApiError, type Client, fingerprintSeg, seg } from '../lib/http'
 import { entryNames } from '../lib/names'
-import { type PasteBlock, coveringRow, credentialName, parseBlock, rowName } from '../lib/paste'
+import { type PasteBlock, clientElsewhere, coveringRow, credentialGrammar, credentialName, maxBlock, parseBlock, rowName } from '../lib/paste'
 import { platforms } from './Channel'
 import { type CheckResult, CheckOutcome, type Credential, credentialPath, rowBody } from './Credentials'
 import { type SyncResult, syncLine } from './Licenses'
@@ -248,18 +248,28 @@ export function matrixWords(u: Pick<Upstream, 'mode' | 'fetch'>) {
 }
 
 /** A pasted block's credential (spec 0053 phase 5c-7): its token endpoint and client, and the server's
- * credentials read when it was pasted (a row that covers the prefix is named; otherwise one is made). */
+ * credentials read when it was filled (the block's row covering the prefix is named; otherwise one is
+ * made, unless the block's client has a row for another host). */
 interface BlockCredential {
   token_url: string
   client_id: string
   creds: Credential[]
 }
 
-/** What one Add did with a block's credential: the row made, the upstream naming it, the row's check. */
+/** The credential row this form made, whose upstream is not added yet: named again, never made twice. */
+interface MadeRow {
+  name: string
+  prefix: string
+  allow_public: boolean
+}
+
+/** What one Add did with a block's credential: the row made or named, the upstream naming it, the
+ * row's check (null while it runs). */
 interface Connected {
   row: string
+  made: boolean
   upstream: string
-  check: CheckResult | { failed: unknown }
+  check: CheckResult | { failed: unknown } | null
 }
 
 function NewUpstream({ onAdded }: { onAdded: () => void }) {
@@ -274,19 +284,41 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
   const [block, setBlock] = useState<BlockCredential | null>(null)
   // the new row's name as typed; null: the upstream's, when it is a credential's and free
   const [typed, setTyped] = useState<string | null>(null)
-  // a row this form made whose upstream was not added: named again, never made twice
-  const [made, setMade] = useState('')
+  // whether the new row allows public releases: the administrator's choice, never derived
+  const [allowPublic, setAllowPublic] = useState(false)
+  const [made, setMade] = useState<MadeRow | null>(null)
+  // a row this form made and left when it started over: said once
+  const [left, setLeft] = useState('')
   const [done, setDone] = useState<Connected | null>(null)
+  const upstreamLink = useRef<HTMLAnchorElement>(null)
+  const shown = !!done
+  useEffect(() => {
+    if (shown) upstreamLink.current?.focus()
+  }, [shown])
   const set = (k: keyof UpstreamForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
   const repo = f.kind === 'repository'
   const choices = matrixChoices(registered.data ?? [], f.kind)
   // the block's credential applies to a repository a token is sent to (never to bundle mode)
   const viaBlock = block && repo && f.mode !== 'bundle' ? block : null
-  const covering = viaBlock && !made ? coveringRow(viaBlock.creds, f.prefix) : undefined
+  const covering = viaBlock && !made ? coveringRow(viaBlock.creds, f.prefix, viaBlock) : undefined
+  const elsewhere = viaBlock && !made && !covering ? clientElsewhere(viaBlock.creds, f.prefix, viaBlock) : undefined
+  const making = !!viaBlock && !covering && !elsewhere
   const derived = viaBlock ? rowName(f.name, viaBlock.creds) : { name: '' }
-  const rowNamed = made || (typed ?? derived.name)
+  const rowNamed = made?.name ?? typed ?? derived.name
+  const publicRefused = making && !made && f.visibility === 'public' && !allowPublic
+  // a made row is forgotten when the form starts over (another kind or mode): it stays on the
+  // server, said once, and is one of the credentials from then on
+  const startOver = () => {
+    if (!made) return
+    setLeft(made.name)
+    setBlock((b) => b && { ...b, creds: [...b.creds, { name: made.name, origin: 'row', kind: 'client_credentials', token_url: b.token_url,
+      client_id: b.client_id, prefix: made.prefix, allow_public: made.allow_public, used_by: [], created_at: '', changed_at: '', etag: '' }] })
+    setMade(null)
+    setTyped(null)
+  }
   const fill = async () => {
     setPasteFailure(null)
+    setLeft('')
     let b: PasteBlock
     try {
       b = parseBlock(paste)
@@ -296,7 +328,7 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
     }
     let creds: Credential[] = []
     if (b.token_url) {
-      // the server's credentials, read first: a row covering the prefix, and the names taken
+      // the server's credentials, read first: the block's row covering the prefix, and the names taken
       try {
         creds = (await client.get<{ credentials: Credential[] }>('/credentials')).data.credentials
       } catch (e) {
@@ -304,21 +336,34 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
         return
       }
     }
+    if (made) setLeft(made.name)
     setF({ ...f, kind: 'repository', prefix: b.prefix, keys: b.keys.join(', ') })
     setBlock(b.token_url && b.client_id ? { token_url: b.token_url, client_id: b.client_id, creds } : null)
     setTyped(null)
-    setMade('')
+    setAllowPublic(false)
+    setMade(null)
     setDone(null)
+  }
+  // the upstream added: the list read again, and the row it names checked, the card shown at once
+  const added = async (row: string, wasMade: boolean, upstream: string) => {
+    onAdded()
+    setDone({ row, made: wasMade, upstream, check: null })
+    let check: Connected['check']
+    try {
+      check = (await client.post<CheckResult>(`${credentialPath(row)}/check`)).data
+    } catch (e) {
+      check = { failed: e }
+    }
+    setDone({ row, made: wasMade, upstream, check })
   }
   // one Add, three calls (no compound route): the row, the upstream naming it, the row's check
   const connect = async (g: UpstreamForm, b: BlockCredential) => {
     let row = made
     if (!row) {
-      const name = rowNamed.trim()
+      const next = { name: rowNamed.trim(), prefix: g.prefix, allow_public: allowPublic }
       const ok = await act(async () => {
         try {
-          await client.post('/credentials', { body: rowBody({ name, prefix: g.prefix, token_url: b.token_url, client_id: b.client_id, scope: '',
-            audience: '', allow_public: g.visibility === 'public' }) })
+          await client.post('/credentials', { body: rowBody({ ...next, token_url: b.token_url, client_id: b.client_id, scope: '', audience: '' }) })
         } catch (e) {
           // a file entry's name, a row's, or upstreams naming it already: another name, nothing else made
           if (e instanceof ApiError && e.status === 409) setTyped('')
@@ -326,88 +371,111 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
         }
       })
       if (!ok) return
-      row = name
-      setMade(name)
+      row = next
+      setMade(next)
     }
-    if (!(await act(() => client.post(upstreamsPath, { body: upstreamBody({ ...g, credential: row }, plats) })))) return
-    onAdded()
-    let check: Connected['check']
-    try {
-      check = (await client.post<CheckResult>(`${credentialPath(row)}/check`)).data
-    } catch (e) {
-      check = { failed: e }
-    }
-    setDone({ row, upstream: g.name, check })
+    if (await act(() => client.post(upstreamsPath, { body: upstreamBody({ ...g, credential: row.name }, plats) }))) await added(row.name, true, g.name)
   }
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    setLeft('')
     // a choice another kind offered (a development build for a repository) is not sent
     const g = { ...f, duckdbVersions: (f.duckdbVersions ?? []).filter((v) => choices.includes(v)) }
-    if (viaBlock && !covering) return connect(g, viaBlock)
-    const body = upstreamBody(viaBlock && covering ? { ...g, credential: covering.name } : g, plats)
-    if (await act(() => client.post(upstreamsPath, { body }))) nav(`${base}/upstreams/${seg(f.name)}`)
+    if (viaBlock && covering) {
+      const name = covering.name
+      if (await act(() => client.post(upstreamsPath, { body: upstreamBody({ ...g, credential: name }, plats) }))) await added(name, false, g.name)
+      return
+    }
+    if (viaBlock) {
+      if (making) await connect(g, viaBlock)
+      return
+    }
+    if (await act(() => client.post(upstreamsPath, { body: upstreamBody(g, plats) }))) nav(`${base}/upstreams/${seg(f.name)}`)
   }
   if (done) {
+    const ok = done.check && 'outcome' in done.check && done.check.outcome === 'ok'
     return (
       <Card title="New upstream">
-        <div role="status" className="flex flex-col gap-3">
-          <p className="m-0">Credential row <Mono>{done.row}</Mono> made, for <Mono>{f.prefix}</Mono>.</p>
-          <p className="m-0">Upstream <Link className="font-mono" to={`${base}/upstreams/${seg(done.upstream)}`}>{done.upstream}</Link> added, naming it.</p>
-          <div className="flex flex-col gap-1"><span>The row&rsquo;s check:</span><CheckOutcome result={done.check} /></div>
-          <Note>{'outcome' in done.check && done.check.outcome === 'ok' ? '' : 'Until a check says a token came, the upstream’s runs get none: register the '
-            + 'server’s client key’s public key at the token endpoint (the Credentials page shows it), or correct the row there, then check it again. '}
-            Which channels follow the upstream is theirs: a channel&rsquo;s Sources tab.</Note>
+        <div className="flex flex-col gap-3">
+          <p className="m-0">{done.made ? <>Credential row <Mono>{done.row}</Mono> made, for <Mono>{f.prefix}</Mono>.</>
+            : <>The credential row <Mono>{done.row}</Mono>, the block&rsquo;s, covers the prefix: named, none made.</>}</p>
+          <p className="m-0">Upstream <Link ref={upstreamLink} className="font-mono" to={`${base}/upstreams/${seg(done.upstream)}`}>{done.upstream}</Link> added, naming it.</p>
+          <div className="flex flex-col gap-1"><span>The row&rsquo;s check:</span>
+            {done.check ? <CheckOutcome result={done.check} /> : <span role="status" className="text-[13px] text-ink-muted">Checking the row…</span>}</div>
+          {done.check && <Note>{ok ? '' : 'Until a check says a token came, the upstream’s runs get none: register the server’s client key’s public key at '
+            + 'the token endpoint (the Credentials page shows it), or correct the row there, then check it again. '}
+            Which channels follow the upstream is theirs: a channel&rsquo;s Sources tab.</Note>}
         </div>
       </Card>
     )
   }
+  const madeHint = made ? `the credential row ${made.name} was made for it: Fill again to start over` : ''
   return (
     <Card title="New upstream">
       <form onSubmit={submit} className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
           <Field label="Paste block" hint={'optional: the JSON a source prints for its channel, {"prefix", "keys"}, with its token endpoint and client when it is the identity provider too; Fill puts its prefix and keys below'}>
-            <textarea className="field font-mono" rows={2} value={paste} onChange={(e) => setPaste(e.target.value)} />
+            <textarea className="field font-mono" rows={2} maxLength={maxBlock} value={paste} onChange={(e) => setPaste(e.target.value)} />
           </Field>
           <div><Button disabled={busy || !paste.trim()} onClick={fill}>Fill</Button></div>
           {pasteFailure != null && <ErrorBox error={pasteFailure} />}
+          {left && <Note>The credential row <Mono>{left}</Mono> this form made stays: no upstream names it yet. Remove it on the Credentials page if it
+            is not wanted.</Note>}
         </div>
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">Source</span>
-          <Chips label="source" value={f.kind} options={kinds} onChange={(k) => setF({ ...f, kind: k })} />
+          <Chips label="source" value={f.kind} options={kinds} onChange={(k) => { startOver(); setF({ ...f, kind: k }) }} />
         </div>
         <div className="grid grid-cols-3 gap-4">
           <Field label="Name"><input className="field font-mono" required pattern="[a-z0-9][a-z0-9-]{0,62}" value={f.name} onChange={set('name')} /></Field>
           <Field label="Mode" hint={f.mode === 'bundle' ? 'filled only by bundle imports, for an air-gapped site' : 'pull-through: any allowed name, fetched when first asked for; never run'}>
-            <select className="field" value={f.mode} onChange={set('mode')}><option>mirror</option><option>pull-through</option><option>bundle</option></select>
+            <select className="field" value={f.mode} onChange={(e) => { startOver(); set('mode')(e) }}><option>mirror</option><option>pull-through</option><option>bundle</option></select>
           </Field>
           {f.mode === 'mirror' && (
             <Field label="Fetch" hint={f.fetch === 'lazy' ? 'only what clients install, when first asked for, and the entries marked eager' : 'every listed extension, platform and DuckDB version, at every run'}>
               <select className="field" value={f.fetch} onChange={set('fetch')}><option>eager</option><option>lazy</option></select>
             </Field>
           )}
-          <Field label="New releases are">
-            <select className="field" value={f.visibility} onChange={set('visibility')}><option>private</option><option>public</option></select>
+          <Field label="New releases are" hint={madeHint || undefined}>
+            <select className="field" disabled={!!made} value={f.visibility} onChange={set('visibility')}><option>private</option><option>public</option></select>
           </Field>
-          {repo && <Field label="Repository prefix" hint={f.mode === 'bundle' ? 'https://…, the source’s identity: never contacted' : 'https://…, its .well-known must list a pinned key'}><input className="field font-mono" required type="url" value={f.prefix} onChange={set('prefix')} /></Field>}
+          {repo && <Field label="Repository prefix" hint={madeHint || (f.mode === 'bundle' ? 'https://…, the source’s identity: never contacted' : 'https://…, its .well-known must list a pinned key')}>
+            <input className="field font-mono" required readOnly={!!made} type="url" value={f.prefix} onChange={set('prefix')} /></Field>}
           {repo && <Field label="Pinned keys" hint="sha256:… fingerprints, separated by commas"><input className="field font-mono" required value={f.keys} onChange={set('keys')} /></Field>}
           {repo && f.mode !== 'bundle' && !viaBlock && <Field label="Credential" hint="a server credential's name, for a private repository"><input className="field font-mono" value={f.credential} onChange={set('credential')} /></Field>}
-          {viaBlock && !covering && (
+          {making && (
             <Field label="Credential name" hint={made ? 'made by this form: the upstream names it, and no other row is made'
-              : typed === null && derived.why ? derived.why : 'the new credential row’s, which the upstream names'}>
+              : `${typed === null && derived.why ? `${derived.why} ` : ''}The new credential row’s (${credentialGrammar}), which the upstream names.`}>
               <input className="field font-mono" required readOnly={!!made} pattern="[a-z][a-z0-9\-]{0,31}" value={rowNamed} onChange={(e) => setTyped(e.target.value)} />
             </Field>
           )}
         </div>
-        {viaBlock && (covering ? (
-          <Note>The credential row <Mono>{covering.name}</Mono> covers the prefix: the upstream names it, and no row is made.
-            {(covering.token_url !== viaBlock.token_url || covering.client_id !== viaBlock.client_id)
-              && <> Its token endpoint or client id is not the block&rsquo;s: change the row on the Credentials page if the block&rsquo;s are the ones.</>}</Note>
-        ) : (
-          <Note>The block names a token endpoint (<Mono>{viaBlock.token_url}</Mono>) and a client (<Mono>{viaBlock.client_id}</Mono>): Add makes a credential row
-            for the prefix, signed by the server&rsquo;s client key, the upstream naming it, and a check of the row, and shows each.
-            {f.visibility === 'public' ? ' The row allows public releases: the upstream’s are public.' : ''}
-            {made ? <> The row <Mono>{made}</Mono> was made and stays: Add names it.</> : null}</Note>
-        ))}
+        {viaBlock && covering && (
+          <Note>The credential row <Mono>{covering.name}</Mono> has the block&rsquo;s token endpoint and client and covers the prefix: the upstream names
+            it, no row is made, and Add checks it.
+            {f.visibility === 'public' && !covering.allow_public && <> It does not allow public releases, and the upstream&rsquo;s new releases are
+              public: the server refuses the upstream. Make them private, or allow public releases on the row.</>}</Note>
+        )}
+        {viaBlock && elsewhere && (
+          <p role="alert" className="m-0 rounded-md bg-danger-soft px-3.5 py-2.5 text-[13px] text-danger">The credential row <Mono>{elsewhere.name}</Mono> has the
+            block&rsquo;s token endpoint and client for another host (<Mono>{elsewhere.prefix}</Mono>): a row made from this block would send that
+            client&rsquo;s tokens to this prefix&rsquo;s host too. No row is made from the paste: if that is meant, make the row with + Credential on the
+            Credentials page, then Fill again.</p>
+        )}
+        {viaBlock && making && (
+          <div className="flex flex-col gap-2">
+            <Note>The block names a token endpoint (<Mono>{viaBlock.token_url}</Mono>) and a client (<Mono>{viaBlock.client_id}</Mono>): Add makes a
+              credential row for the prefix, signed by the server&rsquo;s client key, the upstream naming it, and a check of the row, and shows each.
+              {made ? <> The row <Mono>{made.name}</Mono> was made ({made.allow_public ? 'public releases allowed' : 'no public releases'}) and
+                stays: Add names it.</> : null}</Note>
+            <label className="flex items-center gap-2 text-[13px]">
+              <input type="checkbox" disabled={!!made} checked={made ? made.allow_public : allowPublic} onChange={(e) => setAllowPublic(e.target.checked)} />
+              Allow public releases <span className="text-ink-muted">(the row&rsquo;s: what it brings may be made public, while its upstream is public)</span>
+            </label>
+            {publicRefused && <p role="alert" className="m-0 text-[13px] text-danger">The upstream&rsquo;s new releases are public, and a row that does not
+              allow public releases is refused them: check Allow public releases, or make the releases private.</p>}
+          </div>
+        )}
         <div className="flex flex-col gap-1">
           <span className="text-[13px] font-semibold text-ink">Platforms</span>
           <Checks label="platforms" options={platforms} value={plats} onChange={setPlats} />
@@ -422,9 +490,10 @@ function NewUpstream({ onAdded }: { onAdded: () => void }) {
           <input className="field font-mono" value={f.names} onChange={set('names')} />
         </Field>
         {failure != null && <ErrorBox error={failure} />}
-        {failure != null && made && <Note>The credential row <Mono>{made}</Mono> was made and stays; the upstream was not added. Correct the form and Add
-          again: the upstream names the row, and no other is made. A row no upstream names does nothing (remove it on the Credentials page).</Note>}
-        <div><Button type="submit" tone="brand" disabled={busy || plats.length === 0 || (!!viaBlock && !covering && !credentialName.test(rowNamed.trim()))}>Add</Button></div>
+        {failure != null && made && <Note>The credential row <Mono>{made.name}</Mono> was made and stays; the upstream was not added. Correct the form and
+          Add again: the upstream names the row, and no other is made. A row no upstream names does nothing (remove it on the Credentials page).</Note>}
+        <div><Button type="submit" tone="brand" disabled={busy || plats.length === 0 || !!elsewhere || publicRefused
+          || (making && !credentialName.test(rowNamed.trim()))}>Add</Button></div>
       </form>
     </Card>
   )
@@ -524,14 +593,14 @@ function UpstreamView({ name }: { name: string }) {
 // A credential row's outcome as a run's reason or a cell's detail carries it, in brackets (spec 0049's
 // PR 3): "upstream.auth: the client is refused (<outcome>)", "upstream.auth: no token (<outcome>)", and
 // "egress-host: <host>" for its token endpoint's host.
-const authOutcomes: Record<string, string> = {
-  client: 'The token endpoint refuses kista’s client: register the server’s client key’s public key there for the credential’s client, or correct its client id.',
-  clock: 'The token endpoint refuses kista’s client, and this server’s clock is off: set it (the credential’s check says by how much).',
-  denied: 'The token endpoint knows the client and gives it no token: at the source, give the client the channels.',
-  key: 'No token: the server’s client key is missing or changed at its key source (the credential’s check says which).',
-  'no-token': 'No token: the token endpoint gave none (the credential’s check shows its answer).',
-  unreachable: 'No token: the token endpoint could not be reached: check its address, or egress.allow.',
-}
+const authOutcomes = new Map<string, string>([
+  ['client', 'The token endpoint refuses kista’s client: register the server’s client key’s public key there for the credential’s client, or correct its client id.'],
+  ['clock', 'The token endpoint refuses kista’s client, and this server’s clock is off: set it (the credential’s check says by how much).'],
+  ['denied', 'The token endpoint knows the client and gives it no token: at the source, give the client the channels.'],
+  ['key', 'No token: the server’s client key is missing or changed at its key source (the credential’s check says which).'],
+  ['no-token', 'No token: the token endpoint gave none, or the credentials’ token requests were over their budget (the credential’s check says which).'],
+  ['unreachable', 'No token: the token endpoint could not be reached: check its address, or egress.allow.'],
+])
 
 /** What a run's reason or a cell's detail says of a credential row's token request, in words, with
  * what to do; '' when it carries no outcome. The credential's check (the server's Credentials page)
@@ -539,7 +608,7 @@ const authOutcomes: Record<string, string> = {
 export function authWords(text?: string): string {
   if (!text) return ''
   const m = /upstream\.auth: (?:the client is refused|no token) \(([a-z-]+)\)/.exec(text)
-  if (m) return authOutcomes[m[1]] ?? ''
+  if (m) return authOutcomes.get(m[1]) ?? ''
   const h = /(?:^|: )egress-host: (\S+)/.exec(text)
   return h ? `No token: the token endpoint’s host ${h[1]} is not on egress.hosts: the server’s operator lists it.` : ''
 }

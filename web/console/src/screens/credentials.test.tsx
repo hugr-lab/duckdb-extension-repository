@@ -25,7 +25,7 @@ afterEach(() => {
 
 type Call = { method: string; path: string; body?: unknown; headers: Record<string, string> }
 
-function api(answer: (c: Call) => Response) {
+function api(answer: (c: Call) => Response | Promise<Response>) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const c = { method: init?.method ?? 'GET', path: new URL(input).pathname, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
@@ -47,12 +47,17 @@ const gh: Credential = { origin: 'file', name: 'gh', kind: 'token_file', prefixe
 const pem = '-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n'
 const checked = '2026-12-11T10:00:00Z'
 
-/** The list, the client key (null: none) and the writes' answers. */
-function serve(o: { key?: boolean; write?: (c: Call) => Response | undefined; check?: CheckResult } = {}) {
+/** The list (by the number of reads so far), the client key (false: none; a number: that status) and
+ * the writes' answers. */
+function serve(o: { key?: false | number; list?: (n: number) => Credential[]; write?: (c: Call) => Response | undefined; check?: CheckResult } = {}) {
+  let reads = 0
   return api((c) => {
     if (c.method === 'GET') {
-      if (c.path.endsWith('/client-key')) return o.key === false ? problem(404, 'no client key') : json({ public_key: pem, fingerprint: 'sha256:' + 'a'.repeat(64) })
-      return json({ credentials: [enterest, gh] })
+      if (c.path.endsWith('/client-key')) {
+        return o.key === false ? problem(404, 'no client key') : o.key ? problem(o.key, 'the client key could not be opened now')
+          : json({ public_key: pem, fingerprint: 'sha256:' + 'a'.repeat(64) })
+      }
+      return json({ credentials: o.list?.(reads++) ?? [enterest, gh] })
     }
     if (c.path.endsWith('/check')) return json(o.check ?? { outcome: 'ok', checked_at: checked })
     return o.write?.(c) ?? (c.method === 'DELETE' ? new Response(null, { status: 204 }) : json({}, c.method === 'POST' ? 201 : 200))
@@ -88,6 +93,14 @@ describe('a credential row', () => {
     expect(screen.queryByRole('form', { name: 'New credential row' })).toBeNull()
   })
 
+  it('is offered while the client key cannot be opened now', async () => {
+    serve({ key: 503 })
+    render(<Credentials client={server()} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('the client key could not be opened now')
+    expect(screen.getByRole('button', { name: '+ Credential' })).toBeTruthy()
+    expect(screen.queryByText(/No row can be added/)).toBeNull()
+  })
+
   it('is not offered without the server’s client key, and the page says why', async () => {
     serve({ key: false })
     render(<Credentials client={server()} />)
@@ -115,14 +128,55 @@ describe('a credential row', () => {
     expect(await screen.findByText('A token came: the credential works.')).toBeTruthy()
   })
 
-  it('says a change that met another one, and reads the row again', async () => {
-    const calls = serve({ write: () => problem(412, 'the credential changed') })
+  it('opens its change with the focus on its first field, and its actions grouped under its name', async () => {
+    serve()
+    render(<Credentials client={server()} />)
+    const actions = await screen.findByRole('group', { name: 'enterest actions' })
+    expect(within(await rowOf('gh')).queryByRole('group')).toBeNull()
+    fireEvent.click(within(actions).getByRole('button', { name: 'Change…' }))
+    expect(document.activeElement).toBe(within(screen.getByRole('form', { name: 'Change enterest' })).getByLabelText('Token URL'))
+  })
+
+  it('says a change that met another one was not saved, and shows the row as it is now', async () => {
+    const now = { ...enterest, client_id: 'client-9', etag: '"v4"' }
+    const calls = serve({ list: (n) => [n === 0 ? enterest : now, gh], write: () => problem(412, 'the credential changed') })
     render(<Credentials client={server()} />)
     fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Change…' }))
+    fireEvent.change(screen.getByLabelText('Client id'), { target: { value: 'mine' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect((await screen.findByRole('alert')).textContent?.trim()).toBe('The credential changed meanwhile: it was read again.')
+    expect((await screen.findByRole('alert')).textContent?.trim())
+      .toBe('The credential changed meanwhile: your changes were not saved; the form shows the row as it is now.')
+    await waitFor(() => expect((screen.getByLabelText('Client id') as HTMLInputElement).value).toBe('client-9'))
     expect(calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/credentials')).toHaveLength(2)
     expect(calls.some((c) => c.path.endsWith('/check'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(writes(calls)).toHaveLength(2))
+    expect(writes(calls)[1]).toMatchObject({ method: 'PUT', headers: { 'If-Match': '"v4"' }, body: { client_id: 'client-9' } })
+  })
+
+  it('is removed with the ETag it has at the confirmation', async () => {
+    const now = { ...enterest, used_by: [], etag: '"v4"' }
+    const calls = serve({ list: (n) => [n === 0 ? enterest : now, gh] })
+    render(<Credentials client={server()} />)
+    fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Remove…' }))
+    expect(within(screen.getByRole('dialog')).getByText(/The upstreams paid name it/)).toBeTruthy()
+    // the row changes while the dialog is open (here: its change saved)
+    fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Change…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getByText(/No upstream names it/)).toBeTruthy())
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(writes(calls).some((c) => c.method === 'DELETE')).toBe(true))
+    expect(writes(calls).find((c) => c.method === 'DELETE')).toMatchObject({ headers: { 'If-Match': '"v4"' } })
+  })
+
+  it('forgets its check once removed', async () => {
+    serve() // the list still names it after the removal: another administrator added it again
+    render(<Credentials client={server()} />)
+    fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Check now' }))
+    expect(within(await rowOf('enterest')).getByRole('status').textContent).toMatch(/A token came/)
+    fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Remove…' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(screen.queryByText(/A token came/)).toBeNull())
   })
 
   it('is removed with its ETag; a 409 names the upstreams that name it', async () => {
@@ -141,8 +195,20 @@ describe('a credential row', () => {
     render(<Credentials client={server()} />)
     fireEvent.click(within(await rowOf('enterest')).getByRole('button', { name: 'Check now' }))
     const row = (await screen.findByText(/clock is 42 seconds ahead/)).closest('tr')!
-    expect(within(row).getByText(/^Checked /)).toBeTruthy()
+    expect(within(row).getByRole('status').textContent).toMatch(/clock is 42 seconds ahead.*Checked /)
     expect(writes(calls)).toEqual([expect.objectContaining({ method: 'POST', path: '/api/v1/credentials/enterest/check' })])
+  })
+
+  it('keeps its actions disabled while a check runs', async () => {
+    let answer: (r: Response) => void = () => {}
+    api((c) => (c.method === 'POST' ? new Promise<Response>((r) => { answer = r })
+      : c.path.endsWith('/client-key') ? json({ public_key: pem, fingerprint: 'sha256:' + 'a'.repeat(64) }) : json({ credentials: [enterest] })))
+    render(<Credentials client={server()} />)
+    const actions = await screen.findByRole('group', { name: 'enterest actions' })
+    fireEvent.click(within(actions).getByRole('button', { name: 'Check now' }))
+    await waitFor(() => expect((within(actions).getByRole('button', { name: 'Remove…' }) as HTMLButtonElement).disabled).toBe(true))
+    answer(json({ outcome: 'ok', checked_at: checked }))
+    await waitFor(() => expect((within(actions).getByRole('button', { name: 'Remove…' }) as HTMLButtonElement).disabled).toBe(false))
   })
 
   it('of the file offers nothing', async () => {
@@ -167,7 +233,7 @@ describe("a check's words", () => {
     expect(outcomeText(r({ outcome: 'unreachable' }))).toMatch(/could not be reached.*egress\.allow/)
     expect(outcomeText(r({ outcome: 'no-token', status: 500 }))).toBe('The token endpoint gave no token (it answered 500).')
     expect(outcomeText(r({ outcome: 'no-token', checked_at: undefined, retry_after_seconds: 12 }))).toMatch(/^Nothing was asked: .* over their budget/)
-    expect(outcomeText(r({ outcome: 'key', key_state: 'missing' }))).toMatch(/client key is missing/)
+    expect(outcomeText(r({ outcome: 'key', key_state: 'missing' }))).toMatch(/client key is missing.*the server’s operator sets or restores the key, and restarts\.$/)
     expect(outcomeText(r({ outcome: 'key', key_state: 'changed' }))).toMatch(/client key changed at its key source/)
     expect(outcomeText(r({ outcome: 'later', status: 418 }))).toBe('Outcome later (it answered 418).')
   })

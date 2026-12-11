@@ -26,13 +26,13 @@ test('a group, a grant on it, and who may use an extension through it', async ({
   await page.getByLabel('Add extensions by name').fill('hello_acme')
   await page.getByRole('button', { name: /^Add/ }).click()
   await expect(page.getByRole('status')).toHaveText('Added hello_acme.')
-  await expect(page.getByRole('cell', { name: 'hello_acme', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'hello_acme', exact: true })).toBeVisible()
 
   // a grant on the group, to a role
   await page.getByRole('button', { name: 'Grant on this group' }).click()
   await page.getByLabel('Principal').fill('role:kc|analysts')
   await page.getByRole('button', { name: 'Grant', exact: true }).click()
-  await expect(page.getByRole('cell', { name: /role:kc\|analysts/ })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: /role:kc\|analysts/ })).toBeVisible()
 
   // a granted group is not deleted: the page says why
   await page.getByRole('button', { name: 'Delete…' }).click()
@@ -65,7 +65,7 @@ test("a group's administrator reads the group without its forms", async ({ page 
   await expect(nav(page, 'Access')).toHaveCount(0)
   await nav(page, 'Groups').click()
   await page.getByRole('link', { name: 'platform', exact: true }).click()
-  await expect(page.getByRole('cell', { name: 'tresor', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'tresor', exact: true })).toBeVisible()
   await expect(page.getByText('Add extensions by name')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Delete…' })).toHaveCount(0)
 })
