@@ -1691,7 +1691,7 @@ JSON object.
 | `prefix` | required: the channel's `https` address, `https://…/<tenant>/<channel>` (a single-tenant source's short form, `https://…/<channel>`, too), the upstream's prefix |
 | `keys` | required: one or more key fingerprints, `sha256:` and 64 lowercase hex digits each, the channel's active and trusted keys, which the upstream pins |
 | `token_url`, `client_id` | both or neither: the source's `https` token endpoint and the client it registered for this kista's client key, when the source is its readers' identity provider too |
-| `v` | optional: the block's version. Left out, it is 1; a block of any other is refused ("upgrade this kista, or ask the source for a v1 block"). A source prints none |
+| `v` | optional: the block's version. Left out, it is 1; a later one (an integer above 1) is refused ("upgrade this kista, or ask the source for a v1 block"), and any other value too ("`v` is 1 or left out"). A source prints none |
 
 Any other member is ignored, so a source may print more; a member that is `null` counts as left out.
 Each value is trimmed of spaces around it. The form takes at most 64 KiB. The block never names a
@@ -1709,10 +1709,13 @@ credential: the name is this kista's own.
      prefix covers the upstream's (the same host and port, the upstream's path the row's or under it;
      of several, the longest). No row is made. When the upstream's new releases are public and the row
      does not allow public releases, the form says the server will refuse it;
-   - makes **no row** when a row with the block's `token_url` and `client_id` has its prefix on
-     another host: a row made from the block would send that client's tokens to this prefix's host
-     too. The form says so and adds nothing; if that is meant, make the row with **+ Credential** on
-     the **Credentials** page, then **Fill** again;
+   - makes **no row** when the rows of the block's client at that endpoint's host (the block's
+     `client_id`, and a `token_url` on the same host, whatever its path or the way the host is
+     written) all have their prefix on another host: a row made from the block would send that
+     client's tokens to this prefix's host too. The form says so and adds nothing; if that is meant,
+     make the row with **+ Credential** on the **Credentials** page, then **Fill** again. A row of
+     that client already on this prefix's host sends its tokens here: then a row is made. The block's
+     row above is matched exactly, since the token endpoint signs its `aud` byte for byte;
    - otherwise **makes a row** (`POST /api/v1/credentials`: the block's `token_url` and `client_id`,
      the upstream's prefix). It is named as the upstream when that name is a credential's
      (`[a-z][a-z0-9-]{0,31}`), not `client-key`, and no row or file entry has it; otherwise the form
@@ -1723,8 +1726,9 @@ credential: the name is this kista's own.
    or upstreams naming the name already, listed) is shown, nothing else is made, and the form asks for
    another name. An upstream that fails leaves the row, and the form says so: the prefix and the
    visibility it was made for are then fixed, and the next Add names it and makes no other. **Fill**
-   again, or another source kind or mode, starts over and says once that the row stays. A row no
-   upstream names does nothing; remove it on the **Credentials** page if it is not wanted.
+   again, or another source kind or mode, starts over and says once that the row stays (unless it is
+   then the block's row, named). A row no upstream names does nothing; remove it on the
+   **Credentials** page if it is not wanted.
 4. Until the check says a token came, the upstream's runs get none (the outcomes above). Which
    channels follow the upstream is theirs: a channel's Sources tab.
 
