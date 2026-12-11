@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream), 5c-3 (the catalogue for a channel's administrators), 5c-4 (the CLI's server forms), 5c-5 (the bootstrap: what a channel takes) and 5c-6 (the bootstrap: server credentials, the tenant's keys, a section without a tenant) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream), 5c-3 (the catalogue for a channel's administrators), 5c-4 (the CLI's server forms), 5c-5 (the bootstrap: what a channel takes), 5c-6 (the bootstrap: server credentials, the tenant's keys, a section without a tenant) and 5c-7 (the console: credentials and the paste) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -4430,6 +4430,89 @@ to four times the first estimates *(coordinator, review)*.
      failing), `lastrun.test.tsx`; Playwright `k4.spec.ts` (a row added, checked, its outcome shown,
      changed and removed, with `web/console/e2e/run.sh`'s client key).
    - **Enterest**: its "Connect your own kista" prints the block in this syntax.
+   - *As built* (*implemented, 2026-12-11*; choices the plan left open are marked *(drafting)*; about
+     570 lines of TypeScript written and 120 removed (105 of them the Credentials page moved), 525 in
+     tests, 80 and 10 in the docs: under the plan's estimate, the routes being 5b-4's):
+     - **Credentials** (`web/console/src/screens/Credentials.tsx`, new: `Credentials`,
+       `ServerClientKey` and their types moved from `ServerLists.tsx`, which keeps the server's
+       licences; `Server.tsx` and `k4.test.tsx` import it there). The list is a **Credentials** card
+       whose **+ Credential** opens the form (name, prefix, token URL, client id, scope, audience,
+       **Allow public releases**); the client key is read once for the page, and its `404` hides the
+       button, a note saying why, while the **Client key** card reads the same answer (otherwise
+       unchanged). `rowBody` states every member, trimmed, as a `PUT` states them (one left empty is
+       cleared). A row's **Change…** fixes its name and prefix (not in the form; another prefix is
+       another credential) and sends `PUT …/{name}` with `If-Match`; the row changed is read from the
+       list by name, so a `412` ("The credential changed meanwhile: it was read again") reads it again
+       with its ETag. **Remove…**: the confirmation names the upstreams `used_by` lists; `DELETE` with
+       `If-Match`; a `409`'s detail, which names them, shown. **Check now**: `POST …/{name}/check`,
+       its outcome (`outcomeText`: a sentence per outcome with what to do, the endpoint's status and
+       code, the skew ahead or behind, `key_state`, `host`) and its time (`checkedText`: "Checked …",
+       or with `retry_after_seconds` "Not asked now: the answer of the request of …; a check asks the
+       endpoint again after N seconds") in a **Check** column: this page's checks only (P53). **A
+       saved row is checked at once**, after **+ Credential** and **Change…**, as spec 0049's "Check
+       now" has the console do *(drafting)*. A file entry offers no action. The buttons keep their
+       visible names (no `aria-label` per row) *(drafting)*.
+     - **The paste block** (`web/console/src/lib/paste.ts`, new): `parseBlock` (JSON; an object;
+       `prefix` text; `keys` a list of one or more texts; `token_url` and `client_id` both or neither,
+       each text, a `null` member counted as left out *(drafting)*; any other member ignored; values
+       trimmed), each refusal a sentence; `covers`, `upspec.Covers`' rule (`https` on both, the same
+       host and port, the path the row's or under it); `coveringRow`, the longest covering row, then
+       the first by name *(drafting)*, file entries not looked at (the block's endpoint is a row's)
+       *(drafting)*; `rowName` (the upstream's name when it fits `[a-z][a-z0-9-]{0,31}` and no row or
+       file entry has it; otherwise none, and why).
+     - **New upstream** (`Upstreams.tsx`' `NewUpstream`): **Paste block** and **Fill**: the block
+       parsed, then, when it names a token endpoint, `GET /api/v1/credentials`; a refusal or a failed
+       read shown and nothing filled; otherwise the source `repository`, the prefix and the keys
+       (joined by commas). With `token_url` and `client_id`, for a repository not in bundle mode: a
+       covering row is named, a note saying so (and when its token URL or client id is not the
+       block's *(drafting)*), and the one call is the upstream's, without a check (the plan names
+       none) *(drafting)*; otherwise the free **Credential** field gives way to **Credential name**,
+       the upstream's name while it fits and is free and nothing typed, else empty with the reason
+       as its hint, **Add** disabled until a name fits. One **Add**: `POST /api/v1/credentials` (the
+       block's endpoint and client, the upstream's prefix, **`allow_public` when the upstream's new
+       releases are public** *(drafting)*: a public upstream is refused a row without it), `POST
+       /api/v1/upstreams` naming it, `POST …/{name}/check`; then the card shows the three (the row,
+       a link to the upstream, the check's outcome, a note on what to do unless it is `ok`) in place
+       of the form, and the list is read again *(drafting)*; a failed check is shown as such. The
+       row's `409`: its detail shown, the name cleared, nothing else made. The upstream's failure:
+       the row kept, the form saying so, and the next **Add** names it (its field read-only) without a
+       second `POST /api/v1/credentials`. Filling another block starts again (the credentials read
+       again, so a row made meanwhile is the covering one).
+     - **An upstream's last run** (`LastRun`, now exported) and its cells: `authWords` finds
+       `upstream.auth: the client is refused (<outcome>)`, `upstream.auth: no token (<outcome>)` and
+       `egress-host: <host>` anywhere in a text (a run's reason carries `the run failed: ` before it)
+       and says each of `client`, `clock`, `denied`, `key`, `no-token`, `unreachable` and the host
+       with what to do; a note under the run's reason, and beside a problem's and a cell's detail
+       (`Why`). A file entry's texts and any other carry none.
+     - **Routes, CLI, bootstrap, deploy**: none.
+     - **Docs**: `console.md` (Upstreams: the paste and the outcomes' words; Credentials: the forms,
+       the check, the page's own checks), `upstreams.md` ("Credential rows": written on the page;
+       the outcomes in words on an upstream's page; **"The paste block"**, `#the-paste-block`: its
+       syntax and the journey through the console), `signing-keys.md#the-client-key` (a row from
+       the page or the paste), `upgrading.md` (the section of 5c-7, first of the release's). Specs
+       0015, 0049 and 0050 have their "Changed by 0053 (phase 5c-7)" lines, and the changes table its
+       0015 (new), 0049 and 0050 rows.
+     - **Tests**: unit `credentials.test.tsx` (the body trimmed; **+ Credential**'s `POST` and its
+       check; no client key, no button; **Change…**'s `PUT` with `If-Match`, the name and prefix
+       fixed, then its check; a `412` read again, no check; **Remove…**'s `DELETE` with `If-Match`, the
+       dialog and the `409` naming the upstreams; **Check now** with the skew and its time; a file
+       entry without actions; each outcome's words and the three forms of the time),
+       `paste.test.tsx` (the block parsed, trimmed; an unknown and a `null` member ignored; ten
+       refusals; `covers` and the longest covering row; `rowName`; the form: a block without a token
+       endpoint, one upstream call; a refused block filling nothing; the three calls, in order, after
+       the credentials' read, and the outcome shown; a public upstream's row allowing public
+       releases; a name that does not fit, a row's and a file entry's, each asking for one; a
+       covering row named and none made, and one whose client differs said; the `409` with nothing
+       else made; the second call failing, the row named at the next Add; a failed check shown; a
+       bundle-mode upstream without a credential), `lastrun.test.tsx` (each outcome's words; none for
+       seven other texts; the run's reason and a problem; a cell on the upstream's page);
+       `k4.test.tsx`'s import moved. Playwright `k4.spec.ts`: a row added on the page with
+       `run.sh`'s client key, its token endpoint Keycloak's (where no such client is registered), its
+       check at once refusing the client, **Check now** within 30 seconds answering from memory and
+       saying so, changed and removed. Mutation-checked, each failing a test: the `409` not clearing
+       the name; the made row not named again; `allow_public` always false; the run's words dropped;
+       bundle mode keeping the block; `If-Match` dropped from the `PUT`; no check after a save; **+
+       Credential** shown without a client key; a file entry offered the actions.
 8. **5c-8, the console: take-backs, the channels taking an upstream and the server's reports**
    (about 1,700 written, 300 removed). The server's menu (`web/console/src/screens/Server.tsx:56-63`): Tenants, DuckDB
    versions, Upstreams, Bundle uploads, Credentials, **Take-backs**, Licences, Server events (spec
@@ -4785,6 +4868,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0011 | Feeds, statements, attestation keys go; documents are a source's, written by the source or the server, seen by the three rules, none in a public view (phase 5b-2); `?source=` names any source (phase 5b-5); a document's source by its form for every caller, a deleted tenant's `?source=` while listed, one naming no source the caller reads an empty list (phase 5c-1); `kista admin attachment` names a source and acts on the server's scope, `documents list/set/clear` the visibility rows (phase 5c-4) |
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6); a section's upstreams are the server's and name no channel, a channel naming what it takes: a signed channel's `hold`, `follows` and `rules`, a passthrough channel's `upstream` (phase 5c-5); the server's credential rows (`credentials`, signed by `upstreams.client_key`, made once) and the tenant's `publisher_keys` (`lifetime` a Go duration from the apply), a section of `credentials` alone the server's, `publisher_keys` a tenant's part (phase 5c-6) |
+| 0015 | The server's Credentials page writes credential rows (**+ Credential**, **Change…**, **Remove…**, **Check now**, a saved row checked at once, this page's checks only); **New upstream** parses the paste block; an upstream's last run and cells say a credential row's outcome (phase 5c-7) |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant, and an export carries an upstream source's server rows, a channel's the licences its tenant serves (phase 5b-6) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6); a deleted tenant's entries read on a tenant's routes while listed, its builds purged and its documents read by a server administrator (phase 5c-1) |
@@ -4807,8 +4891,8 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0044 | A credential row's token endpoint and prefix, a server administrator's, are hosts `egress.hosts` checks (phase 5b-4) |
 | 0045 | Superseded but the `report` kind and its page; a report is the server's to write (phase 5b-2) |
 | 0046 | The rules for feeds, statements and the relay go with them |
-| 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4); `credentials[].tenants` goes (phase 5b-6); `kista admin credential list/show/add/set/remove/check/client-key`, `set` keeping what its flags leave out (phase 5c-4); the bootstrap's `credentials` write rows at a first start, checked at load by the service's own grammar (`credspec`), never changed after; the end-to-end case with a bench token endpoint (phase 5c-6) |
-| 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded |
+| 0049 | Rows at the server; one client key as a setting; `client_keys`, `tenant:<name>`, PR 3 go (phase 5b-4); `credentials[].tenants` goes (phase 5b-6); `kista admin credential list/show/add/set/remove/check/client-key`, `set` keeping what its flags leave out (phase 5c-4); the bootstrap's `credentials` write rows at a first start, checked at load by the service's own grammar (`credspec`), never changed after; the end-to-end case with a bench token endpoint (phase 5c-6); PR 3's screens: the server's Credentials forms and checks, the paste on New upstream, a text per outcome on an upstream's last run (phase 5c-7) |
+| 0050 | The index stays (root, parts, infos, artifacts), built per view with licences and documents. "Issuers, and whose word a key is", "Documents pushed by an issuer" and "Usage going back" are superseded; the paste block is a JSON object, which the console's New upstream parses (phase 5c-7) |
 | 0051 | `client-key` leaves the commands; `upstream credentials` lists the file's entries and the credential rows (phase 5b-4); `upstream credentials` is `credential list` and the client key is read by `credential client-key`; the grammar table names `documents list/set/clear` (phase 5c-4); a bootstrap section of `upstreams` alone is the server's, its upstreams made, its events' subject `server` (phase 5c-5); a section of `credentials` alone is the server's too, `publisher_keys` a tenant's part, and `-adopt` changes nothing for a server's section (phase 5c-6) |
 | 0052 | Absorbed as phase 1 |
 
