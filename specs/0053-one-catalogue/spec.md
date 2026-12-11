@@ -1,6 +1,6 @@
 # Spec 0053: One catalogue: sources into the catalogue, the catalogue into channels
 
-- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream), 5c-3 (the catalogue for a channel's administrators), 5c-4 (the CLI's server forms), 5c-5 (the bootstrap: what a channel takes), 5c-6 (the bootstrap: server credentials, the tenant's keys, a section without a tenant) and 5c-7 (the console: credentials and the paste) implemented
+- **Status**: accepted (2026-12-07; the owner's decisions, three reviews and a re-review applied); phases 1 (spec 0052), 2, 3, 4a, 4b, 4c and 4d implemented; phase 5a implemented: 5a-1 (the settings), 5a-2 (one storage domain and the limits), 5a-3 (the publishers become the tenant's keys) and 5a-4 (the sources and the catalogue lifted); phase 5b implemented: 5b-1 (a tenant as a source: take-backs, the build's lifetime, the keys setting, no `publish` verb), 5b-2 (documents and their visibility), 5b-3 (server licence rows), 5b-4 (credentials at the server), 5b-5 (every tenant reads every source) and 5b-6 (upstreams and bundles at the server); phase 5c in progress: 5c-1 (one label for a source, a deleted tenant's builds, what kista says), 5c-2 (the server's reads: downloads by source, the channels taking an upstream), 5c-3 (the catalogue for a channel's administrators), 5c-4 (the CLI's server forms), 5c-5 (the bootstrap: what a channel takes), 5c-6 (the bootstrap: server credentials, the tenant's keys, a section without a tenant), 5c-7 (the console: credentials and the paste) and 5c-8 (the console: take-backs, the channels taking an upstream, the server's reports) implemented
 - **Date**: 2026-12-07
 - **Author**: vgsml, Claude
 
@@ -4628,7 +4628,10 @@ to four times the first estimates *(coordinator, review)*.
      (Bundle uploads is the server's page).
    - **The server's reports** (P42) *(coordinator, review)*: in the server's view of a tenant, the
      Reports card (`Reports.tsx`' `ReportsBlock`) lets a server administrator attach on any source's
-     release, a report among the kinds (the tenant's route as the server's write, 5b-2).
+     release, a report among the kinds: the tenant's own source's on the tenant's route, another
+     source's on the server's (`POST /api/v1/catalogue/{source}/extensions/{ext}/attachments`, 5b-2)
+     *(coordinator, review of 5c-8: a correction of this plan, which named the tenant's route for both;
+     a tenant's route writes its own source's documents only)*.
    - **Routes, CLI, bootstrap, deploy**: none.
    - **Docs**: `console.md` (Take-backs, Channels, a server administrator's reports),
      `upstreams.md#take-backs`, `attachments.md`, `upgrading.md`.
@@ -4639,6 +4642,165 @@ to four times the first estimates *(coordinator, review)*.
      back and lifts it, the tenant's mark coming and going), `distribution.spec.ts` (the channels
      card).
    - **Enterest**: none (its console mounts a tenant's scope).
+   - *As built* (*implemented, 2026-12-11*; choices the plan left open are marked *(drafting)*, the
+     two reviews' decisions *(coordinator, review)*: no blocker; about 470 lines of TypeScript written
+     and 35 removed, 800 in tests, 80 and 45 in the docs, the reviews' included: under the plan's
+     estimate, the routes being 5b-1's, 5b-2's and 5c-2's):
+     - **The menu** (`Server.tsx`): Tenants, DuckDB versions, Upstreams, Bundle uploads, Credentials,
+       **Take-backs** (`take-backs`), Licences, Server events.
+     - **Take-backs** (`web/console/src/screens/TakeBacks.tsx`, new): `GET /api/v1/catalogue/take-backs`
+       page by page (`usePaged`), filtered by **Source** (any of its forms; an unknown one is the API's
+       `404`, shown) and **Extension** (the API's `name`, a whole name) with **Show**, as the server's
+       Licences filter *(drafting: no type filter; the rows name their type)*; the empty text says which
+       filter found nothing *(coordinator, review)*. `takenVersions` makes a page's rows one line per
+       version, keyed in a `Map` by source, type, name and version, its builds the rows with a platform
+       or a body, who, why and when the latest take-back's (by time, not text); a version whose rows
+       straddle a page's end is on both pages, and the pager counts rows *(drafting: the API pages rows
+       by id; a take-back's rows, written together with UUIDv7 ids, are together)*. A line: the name (its
+       type when not the default), the version, the source, its builds' platforms ("none: the version's
+       row keeps them out" without one), the reason (`bdi`), when and who took it back (as written: the
+       server reads `by` unmasked), and a group "`<source> <name> <version>[ <type>]` actions" with
+       **Lift…**. **Lift…**: `DELETE /api/v1/catalogue/take-backs?source=&name=&version=[&type=]`, the
+       dialog saying, as `store.Tx.LiftTakeBack` does it *(coordinator, review)*, that every row of the
+       version goes and its builds are served again wherever their releases are, in every tenant; then
+       by the source's form (`liftArrives`): a live source's rules and follows place them where they
+       never did, an upstream fetching the version again at its next run (a bundle-mode upstream: from
+       its next bundle), a tenant able to publish it again (a deleted tenant's source places and brings
+       nothing), and a removed upstream placing and bringing nothing; and that every tenant holding its
+       builds is told; its button `danger` *(drafting)*. A lift that empties a later page goes back a
+       page *(coordinator, review)*. **Take back…**: source, extension, version, **Package type** (free
+       text, empty: the default; *(drafting: the CLI's `-type`)*, kept *(coordinator, review)*) and a
+       reason (1 to `maxTakeBackReason`, 400 bytes of UTF-8, now shared with the tenant's dialog; its
+       printable check stays the server's, its `400` shown *(coordinator, review)*), trimmed; `POST
+       /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=]` (the source with its
+       colon and the version with its `+` as they are); the dialog starts from the filter shown
+       *(drafting)*, stays open while its call runs (`Confirm`'s new `busy`: **Cancel** disabled, Escape
+       ignored, a close the browser forces shown again) *(coordinator, review)* and keeps what was typed
+       when the server refuses, the refusal in it, forgotten at the next opening. What each did is said
+       in one `role="status"` line that stays (`takenText`: the builds marked, none in the catalogue,
+       taken back again with the reason, or nothing changed; `liftedText`: the builds served again;
+       each naming a type that is not the default, from the answers' `package_type` *(coordinator,
+       review)*), cleared when the next starts; after a lift the focus moves to it, the line it was on
+       going. No **Lift…** on an entry's page: the plan has none *(coordinator, review)*.
+     - **An upstream's channels** (`Upstreams.tsx`' `Channels`, after the facts card): `GET
+       …/upstreams/{name}/channels` page by page, a line per channel headed by `tenant/channel` (a
+       channel's name alone is not unique) *(coordinator, review)*, a link to
+       `<root>/tenants/<t>/channels/<c>?tab=sources` (`channelSourcesPath`), the follow's mode or
+       "none", rules and releases, **Refresh**; empty, it says how a channel takes it. **The
+       confirmations count them** (`countsChannels`: removal, private, lazy; no other): every page read
+       when the dialog opens, 500 a page (the route's largest), `every` stopping when another opening
+       replaced the count (its new `stop`) and at a cursor it was given already *(coordinator, review)*;
+       one `role="status"` line in the dialog says "Counting the channels that take it…", then
+       `takingText` ("Taken by N channels of T tenants: F follow it, R have rules naming it, H hold its
+       releases", the parts with none left out) or why the count failed *(coordinator, review)*, the
+       confirm button disabled while it counts. A count that failed does not block the change: the
+       count only informs, and the server allows it *(coordinator, review)*. A count answered after
+       another confirmation opened is dropped (a sequence number), and each opening counts again. The
+       removal's text adds that the rules naming it stay in their channels (the rules counting as none).
+       `Upstreams.tsx:15`'s "not read here until 5c" goes.
+     - **The server's reports (P42)**, as the plan corrected *(coordinator, review)*: `attachRoute`
+       decides where the Reports card attaches: the tenant's own source's body on the tenant's route
+       (its administrators as the source, a server administrator as the server), another source's for a
+       server administrator alone on the server's route, `POST
+       /api/v1/catalogue/{source}/extensions/{ext}/attachments`, a report among the kinds (a tenant's
+       route writes its own source's documents only, 5b-2's `resolve`; no route changes). The form's
+       note and the card's status say who sees such a document *(coordinator, review)* (`seenBy`): it is
+       on that source's entry for the whole server, seen by the source's own tenant (a tenant's source)
+       and by every tenant shown that source's documents of the name; this tenant sees it only through
+       its own visibility row. The card lists what the tenant sees, so once the read after the attach (a
+       new list, not the one attached over) does not hold it, a `role="status"` line says so, naming
+       `kista admin documents set <tenant> <source> <extension>` (the console's switch is 5c-9's, P43);
+       the line is rendered only from such an attach on, until the next **Attach** *(coordinator,
+       review)*.
+     - **Routes, CLI, bootstrap, deploy**: none. `web/console/e2e/run.sh` adds compass 1.0, the
+       tenant's, which no other spec reads.
+     - **Docs**: `console.md` (the Take-backs row; the Upstreams row's Channels and counting
+       confirmations; the Reports paragraph, in the server's view of a tenant), `upstreams.md` (the
+       console beside the take-back, list and lift routes; "Who takes an upstream"), `attachments.md`
+       (the console's attach on any source's release, who sees the document), `catalogue.md` (its one
+       "the console offers no lift" now the Take-backs page, and its lift paragraph naming the page)
+       *(drafting: a page the plan did not list, wrong otherwise)*, `administration/index.md` (the
+       Lift and Take back rows on the Take-backs page; the Credentials row, which writes rows since
+       5c-7) *(coordinator, review)*, `upgrading.md` (the section of 5c-8). Spec 0015 has its "Changed by
+       0053 (phase 5c-8)" line, and the changes table its 0015 row.
+     - **Tests**: unit `takebacks.test.tsx` (two pages of four and one rows, a version's three rows one
+       line with two builds, a version with none, `by` as written, the second page by its cursor; the
+       filter trimmed into `?source=&name=`, each filter's empty text; **Lift…** of an ADBC driver's
+       version with its type, the dialog's words by the source's form (removed upstream, upstream,
+       tenant), the status naming the type, the focus, the list read again; a lift emptying page two
+       going back to page one; a refused lift clearing the earlier line; **Take back…** asking for
+       each field (source, extension, version, reason cleared in turn), the 401-byte reason refused,
+       the reason trimmed, the version's `+` kept, the status, the list read again; the type and the
+       filter's start; a refusal keeping the dialog and what was typed, the earlier status cleared, the
+       refusal gone at the next opening; the dialog busy (**Cancel** disabled, Escape's `cancel`
+       prevented, a forced close shown again, the refusal then in it); `takenVersions` keyed by every
+       part, a row differing by name only, `constructor` and `toString` among the names, the latest by
+       time; the routes; the texts), `channels.test.tsx` (the card's two pages, its `tenant/channel`
+       row headers and links, no count read by the card; the empty card; the removal counting two
+       pages of 500 in one status line with **Remove** waiting, then its `DELETE` with `If-Match`;
+       private and lazy counted, pause, sync and dry run not; a failed count said and confirmable; a
+       stale count's result and failure each dropped, flushed in `act` without a fixed wait, and a new
+       opening counting again; a replaced count reading no further page; a repeated cursor read once;
+       `takingText`, `countsChannels`, `channelSourcesPath`), `reports.test.ts` (`attachRoute` for each
+       caller and source) and `report.test.tsx` (a server administrator attaching a report on
+       `upstream:core`'s release: the server's route, the kind, the note's words, the status's words
+       when not listed and gone at the next **Attach**, no status before, and none at all, through a
+       `MutationObserver`, when it is listed; the tenant's own source's attach on the tenant's route
+       with its own note and no status; `seenBy` for a tenant's source and an upstream's). Playwright
+       `takebacks.spec.ts` (root takes compass 1.0 back on the page, filters to its line, tom reads the
+       mark with the reason on the entry's page in a session of his own, root lifts it, tom reads it
+       available again), `distribution.spec.ts` (an upstream in bundle mode followed by acme's own
+       channel epsilon: the card lists `acme/epsilon` with `auto`, its link opening epsilon's Sources
+       tab, the removal's status counting it), `surfaces.spec.ts` (its "no followers" line is the card's
+       empty state). **Mutation-checked** (a runner applying each mutant, the files' tests run, the file
+       restored): 50 mutants of `TakeBacks.tsx`, `Upstreams.tsx` and `Reports.tsx` at the first build
+       (the grouping's key parts and its Map, the latest by text or never, the builds' rows, the
+       filter, the type in both routes, the version's `+`, each lift text, the trims, the dialog closed
+       on a refusal, each required field and the bound, the focus, the list not read again, the status
+       not cleared, each count's kind, the confirm not waiting, the stale guard, the count not reset,
+       one page counted, the tab, tenants counted as channels, each part's filter, a failed count
+       hidden, the card's cursor, the follow's mode, each `attachRoute` branch, the source escaped, the
+       "not listed" guards, the post's route, the note), each failing a test (of the four first
+       survivors, a version not required and the count not reset gained tests, an ill-made mutant was
+       replaced by the status not cleared, and a redundant `!loading` went). The reviews' runner, 29
+       mutants (M1 to M29), all killed after the review's tests (M4b, M5, M6, M7 and M27 among them; M17,
+       another source taken for the own one, by the own-source attach test) but M16 (a build's row by
+       both its platform and its body), equivalent: a row has both or neither. 19 mutants of the
+       review's changes (`every`'s stop and page size, the stop never set, `Confirm`'s three guards and
+       the dialog's `busy`, the page stepping back, the type in a line, an empty text, the bundle-mode
+       and removed-upstream words, the status rendered for any attach, `seenBy`'s own tenant, the own
+       source taken for another, the row header, the dialog's one line, the removal's words), all killed
+       but the step back's `page > 0` taken as `>= 0`, equivalent: `usePaged`'s `prev` does nothing on
+       the first page.
+     - **Post-PR review** *(coordinator, post-PR review: no blocker)*: **Take back…** can no longer trap
+       the user: while its call runs, **Cancel** (and Escape) abort it through an `AbortController`
+       (`Confirm`'s new `onAbort`; `RequestOptions.signal`, which `lib/http.ts` already passed to
+       `fetch`, so no `AbortSignal.timeout` was needed) *(drafting: the abort, not a timeout)*; the
+       dialog stays open, keeps what was typed and says the request was cancelled and that a take-back
+       the server received before the abort stands, the list read again showing it. `Confirm` without
+       `busy` closes as before (a `cancel` not prevented; a `close` calling `onClose`); busy without
+       `onAbort`, **Cancel** is disabled and Escape ignored; a close the browser forces while busy opens
+       it again, and a close the page makes (its `open` false) closes it, busy or not. The channels'
+       count also stops when its dialog closes, is confirmed or the page unmounts (`asked` counted on
+       each). A page a lift emptied shows `<Loading />` while the page before is read, never the empty
+       text (`emptied` without its `!loading`, which guarded nothing). `liftArrives` says a paused
+       upstream fetches the version once resumed; `seenBy` the source's own tenant "while it lives".
+       `api.md` and `upstreams.md` name the lift answer's `package_type`, omitted for the default.
+       Tests: `confirm.test.tsx` (new: not busy, closing as any dialog by Escape, a forced close and
+       **Cancel**; busy without an abort; busy with one, **Cancel** and Escape aborting; closed by the
+       page while busy), `takebacks.test.tsx` (**Cancel** and Escape aborting the request's signal, the
+       dialog keeping the fields and saying so, the list read again, **Cancel** closing once not busy;
+       the page before held while `Loading…` shows; the paused words), `channels.test.tsx` (a count
+       stopped by its dialog's **Cancel** and by an unmount, its next page unread; a failed count's line
+       in `text-danger`), `report.test.tsx` (the Reports card's list read 200 a page, `every`'s default;
+       `seenBy`'s "while it lives"). **Mutation-checked**: the post-PR review's runner (32 mutants: B2
+       and B7 killed once its files include `confirm.test.tsx`, U2 by the failure's class, E2 by the
+       default page; B1, B5, B6 and L1 rewritten for the new code, P2 gone with the guard removed) and
+       21 of this round (`Confirm`'s guards and its abort, the signal, the abort's words, list and
+       closing, the count's stops on close and unmount, the loading while stepping back, the paused and
+       "while it lives" words, the default page, the failure's class), all killed; equivalent: the
+       count's stop when a change is confirmed (the button waits for the count, so nothing is read
+       after it).
 9. **5c-9, the console: a tenant's area and its final sections** (about 2,400 written, 800 removed;
    after 5c-2 and 5c-3).
    - **Catalogue** (`Catalogue.tsx`' `Catalogue`, `:539`; P46, *(coordinator)*): the home keeps reading the
@@ -4967,7 +5129,7 @@ amended in this revision: 0047 (twelve sections), 0049 (the paste block; PR 3's 
 | 0012 | The relay and usage forwarding go; licences travel in the index; an upstream's licences are server rows, a tenant's own row of the entry winning in it while it counts (phase 5b-3); every tenant's candidates, verified server-wide, told in every tenant serving the entry (phase 5b-6) |
 | 0013, 0020, 0024 | Chart values, recipes and bootstrap express rules, follows and the tenant's keys; until 5c a section's upstreams are sugar for a server upstream and its follow (phase 5b-6); a section's upstreams are the server's and name no channel, a channel naming what it takes: a signed channel's `hold`, `follows` and `rules`, a passthrough channel's `upstream` (phase 5c-5); the server's credential rows (`credentials`, signed by `upstreams.client_key`, made once) and the tenant's `publisher_keys` (`lifetime` a Go duration from the apply), a section of `credentials` alone the server's, `publisher_keys` a tenant's part (phase 5c-6) |
 | 0014 | An import is the server's; an export carries the channel's index; feeds go; uploads, imports, a plan and an export name no tenant, and an export carries an upstream source's server rows, a channel's the licences its tenant serves (phase 5b-6) |
-| 0015 | The server's Credentials page writes credential rows (**+ Credential**, **Change…**, **Remove…**, **Check now**, a saved row checked at once, this page's checks only); **New upstream** parses the paste block; an upstream's last run and cells say a credential row's outcome (phase 5c-7) |
+| 0015 | The server's Credentials page writes credential rows (**+ Credential**, **Change…**, **Remove…**, **Check now**, a saved row checked at once, this page's checks only); **New upstream** parses the paste block; an upstream's last run and cells say a credential row's outcome (phase 5c-7); the server's **Take-backs** page (every source's, a version's rows as one line, **Lift…**, **Take back…**), an upstream's **Channels** and the confirmations counting them, a server administrator attaching on any source's release (phase 5c-8) |
 | 0016 | The collector is server-wide; the trim is upstream sources' only; a build's purge is refused under a release and keeps a tombstone; `catalogue.max_bytes` bounds a source's backlog, the builds no release holds (phase 5b-1) |
 | 0019 | The reaper deletes a tenant's rows only; its source stays, removed. A tenant's name is still never reused (the owner, 2026-12-08); its upstream, bundle and upstream-metadata steps go (phase 5b-6); a deleted tenant's entries read on a tenant's routes while listed, its builds purged and its documents read by a server administrator (phase 5c-1) |
 | 0021 | The licence-key mark goes; the tenant's own source records every build's keys, counted once released (phase 5a); a bundle's licences are server rows (phase 5b-3); a server row verifies against its upstream's keys server-wide, and an export carries an upstream source's server rows only, never a tenant's import (phase 5b-6) |

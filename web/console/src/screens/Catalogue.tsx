@@ -221,6 +221,8 @@ export interface CatalogueBuild {
 export interface TakeBackRow {
   id: string
   source: string
+  /** omitted for the default type (spec 0034) */
+  package_type?: string
   name: string
   version: string
   platform: string
@@ -288,6 +290,9 @@ export function compareVersions(a: string, b: string): number {
 
 /** A reason's length as the server counts it: bytes of UTF-8. */
 export const utf8Bytes = (s: string) => new TextEncoder().encode(s).length
+
+/** A take-back's reason is at most this many bytes of UTF-8 (the API's grammar, store.MaxTakeBackReason). */
+export const maxTakeBackReason = 400
 
 /** Whether a build is offered for a purge (spec 0053 phase 5b-1): no release holds it, a once-released
  * or taken-back one included. */
@@ -995,7 +1000,7 @@ function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
           act(() => client.post(`${api}/channels/${seg(p.channel)}/extensions/${seg(name)}/releases/place`, { body: placeBody(source, p) })).then(done)
         }} />
       <Confirm open={takingBack !== ''} title={`Take back ${name} ${takingBack}?`} confirm="Take back" danger
-        disabled={busy || reason.trim() === '' || utf8Bytes(reason.trim()) > 400}
+        disabled={busy || reason.trim() === '' || utf8Bytes(reason.trim()) > maxTakeBackReason}
         onConfirm={() => {
           const v = takingBack
           setTakingBack('')
@@ -1005,7 +1010,7 @@ function SourceSection({ entry: e, many, targets, owns, srcs, onChanged }: {
         <p>Every build of the version is served and placed nowhere from now on, in any channel; its releases stay, never served, and no build
           of it is published again, for any platform: a fix is a new version. Every tenant holding it is told, with the reason.</p>
         <p className="text-[13px] text-ink-muted">Only a server administrator lifts a take-back.</p>
-        <Field label="Reason" hint={utf8Bytes(reason.trim()) > 400 ? 'At most 400 bytes of UTF-8.' : 'Shown with the mark to whoever sees the version.'}>
+        <Field label="Reason" hint={utf8Bytes(reason.trim()) > maxTakeBackReason ? `At most ${maxTakeBackReason} bytes of UTF-8.` : 'Shown with the mark to whoever sees the version.'}>
           <input className="field" value={reason} onChange={(ev) => setReason(ev.target.value)} data-autofocus />
         </Field>
       </Confirm>

@@ -304,18 +304,20 @@ theirs; change them per release (see [Publishing](publishing.md#changing-a-relea
 
 ### Who takes an upstream
 
-`GET /api/v1/upstreams/{name}/channels` (`kista admin upstream channels <name>`) lists the channels
-of any tenant that take the upstream, by channel id, paged: each with its tenant, whether it
-follows the upstream and in which mode (`follow`: `auto` or `manual`; absent, and `-` in the table,
-without a follow), the number of its rules naming the upstream that are its own (`rules`: `auto`
-or `manual`; the rules a follow wrote for the names it takes count once the channel no longer
-follows the upstream, as they then act as `manual`) and of its releases of
-it, of any state (`releases`). A channel is listed when it follows the upstream, has a rule naming
-it (a follow's too) or holds a release of it; a channel of a tenant whose deletion has started is
-not. These are the channels whose snapshots an upstream's
-change renews. `{name}` is the upstream's name, or `upstream-id:<id>`; a removed upstream is read by
-its id only, its rules and releases listed (they outlive it), no follow (its removal ended them).
-The route takes no `?type=` (`400`).
+`GET /api/v1/upstreams/{name}/channels` (`kista admin upstream channels <name>`; the **Channels**
+card of the upstream's page in the [console](console.md), each channel opening its Sources tab)
+lists the channels of any tenant that take the upstream, by channel id, paged: each with its tenant,
+whether it follows the upstream and in which mode (`follow`: `auto` or `manual`; absent, and `-` in
+the table, without a follow), the number of its rules naming the upstream that are its own (`rules`:
+`auto` or `manual`; the rules a follow wrote for the names it takes count once the channel no longer
+follows the upstream, as they then act as `manual`) and of its releases of it, of any state
+(`releases`). A channel is listed when it follows the upstream, has a rule naming it (a follow's
+too) or holds a release of it; a channel of a tenant whose deletion has started is not. These are
+the channels whose snapshots an upstream's change renews. `{name}` is the upstream's name, or
+`upstream-id:<id>`; a removed upstream is read by its id only, its rules and releases listed (they
+outlive it), no follow (its removal ended them). The route takes no `?type=` (`400`). The console's
+confirmations of a removal, of making the upstream private and of making it lazy count them (every
+page, read when the dialog opens).
 
 ```text
 $ kista admin -config /etc/kista/kista.yaml upstream channels core
@@ -684,7 +686,7 @@ versions are the server's to take back.
 | Who | Which source | Route | CLI |
 | --- | --- | --- | --- |
 | the tenant's administrators | its own, `tenant:<tenant>` | `POST /api/v1/tenants/{t}/catalogue/extensions/{ext}/versions/{v}/take-back[?type=]` | the console's **Take back…** |
-| a server administrator | any: `tenant:<tenant>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>` | `POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=]` | `kista admin catalogue take-back <source> <name> <version> -reason <text>` |
+| a server administrator | any: `tenant:<tenant>`, `upstream:<name>`, a removed upstream's `upstream-id:<id>` | `POST /api/v1/catalogue/{source}/extensions/{ext}/versions/{v}/take-back[?type=]` | `kista admin catalogue take-back <source> <name> <version> -reason <text>`; the server's **Take-backs** page's **Take back…** |
 
 ```bash
 kista admin -config /etc/kista/kista.yaml \
@@ -748,26 +750,28 @@ keep a body out of a tenant's channels whatever brings it, the tenant's administ
 - **Answer**: `{"source", "name", "version", "package_type" (omitted for the default), "reason",
   "rows": [...], "builds": [ids], "already"}`.
 
-**Lists.** `GET /api/v1/tenants/{t}/catalogue/take-backs[?name=&version=&type=&cursor=&limit=]`
-(the tenant's administrators: its own source's rows) and `GET
-/api/v1/catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=]` (server
-administrators; `kista admin catalogue take-backs [-source s] [-name n]`), paged by `next`. A row:
-`id`, `source` (by [its form](api.md#a-sources-forms): a removed upstream's `upstream-id:<id>`, a
-deleted tenant's `tenant:<name>`, so a row lifts by the source it names), `package_type` (omitted
-for the default), `name`, `version`, `platform`, `body_hash`, `by`, `reason`, `taken_at` (the latest
-take-back's: who, why and when go together).
+**Lists.** `GET /api/v1/tenants/{t}/catalogue/take-backs[?name=&version=&type=&cursor=&limit=]` (the
+tenant's administrators: its own source's rows) and `GET
+/api/v1/catalogue/take-backs[?source=&name=&version=&type=&cursor=&limit=]` (server administrators;
+`kista admin catalogue take-backs [-source s] [-name n]`; the server's **Take-backs** page in the
+[console](console.md), a version's rows as one line), paged by `next`. A row: `id`, `source` (by
+[its form](api.md#a-sources-forms): a removed upstream's `upstream-id:<id>`, a deleted tenant's
+`tenant:<name>`, so a row lifts by the source it names), `package_type` (omitted for the default),
+`name`, `version`, `platform`, `body_hash`, `by`, `reason`, `taken_at` (the latest take-back's: who,
+why and when go together).
 
 **Lifting** is a server administrator's alone, per version, whoever took it back: `DELETE
 /api/v1/catalogue/take-backs?source=&name=&version=[&type=]` (`kista admin catalogue lift <source>
-<name> <version>`) deletes every row of the version. A lift clears the builds' marks, bumps the
-channels holding their releases (served again), and makes the source's rules and follows due, so
-the placement pass places what they never placed; an upstream's cells of the name that refused the
-version, or held a lifted build's body, are fetched again at its next run, so what the take-back
-kept out arrives (a cell that refused a body of the source's build of another version keeps its
-ETag; a refused body of no build is fetched once more), and a run's request in flight does not
-undo it. It is a `catalogue.lift` event, told as a take-back is. The answer: `{"source", "name",
-"version", "lifted": [rows], "builds": [ids]}`; `400` without a name and a version, `404` when the
-version has no take-back.
+<name> <version>`, or **Lift…** on the server's **Take-backs** page) deletes every row of the
+version. A lift clears the builds' marks, bumps the channels holding their releases (served again),
+and makes the source's rules and follows due, so the placement pass places what they never placed;
+an upstream's cells of the name that refused the version, or held a lifted build's body, are fetched
+again at its next run, so what the take-back kept out arrives (a cell that refused a body of the
+source's build of another version keeps its ETag; a refused body of no build is fetched once more),
+and a run's request in flight does not undo it. It is a `catalogue.lift` event, told as a take-back
+is. The answer: `{"source", "name", "version", "package_type" (omitted for the default), "lifted":
+[rows], "builds": [ids]}`; `400` without a name and a version, `404` when the version has no
+take-back.
 
 ### Purging a build
 

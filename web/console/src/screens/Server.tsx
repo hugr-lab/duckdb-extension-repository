@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
-import { Building2, CloudDownload, Cpu, KeyRound, KeySquare, List, Upload } from 'lucide-react'
+import { Building2, CloudDownload, Cpu, KeyRound, KeySquare, List, PackageX, Upload } from 'lucide-react'
 import { Badge, Button, Card, Confirm, Empty, ErrorBox, Field, Loading, Mono, Note, PageTitle, Pager, Table, when } from '../components/ui'
 import { Perms, TenantContext, useLoad, usePaged } from '../lib/context'
 import { useSections } from '../lib/frame'
@@ -10,6 +10,7 @@ import { BundleUploads } from './BundleUploads'
 import { Events } from './Events'
 import { Credentials } from './Credentials'
 import { ServerLicenses } from './ServerLists'
+import { TakeBacks } from './TakeBacks'
 import { TenantArea } from './TenantArea'
 import { UpstreamPage, Upstreams } from './Upstreams'
 
@@ -60,6 +61,7 @@ export function Server({ client, root }: { client: Client; root: string }) {
       { to: `${root}/upstreams`, label: 'Upstreams', icon: CloudDownload },
       { to: `${root}/bundle-uploads`, label: 'Bundle uploads', icon: Upload },
       { to: `${root}/credentials`, label: 'Credentials', icon: KeySquare },
+      { to: `${root}/take-backs`, label: 'Take-backs', icon: PackageX }, // spec 0053 phase 5c-8: every source's, lifted here
       { to: `${root}/licenses`, label: 'Licences', icon: KeyRound }, // spec 0053 phase 5b-3: the server rows
       { to: `${root}/events`, label: 'Server events', icon: List, end: true },
     ],
@@ -77,6 +79,7 @@ export function Server({ client, root }: { client: Client; root: string }) {
       <Route path="upstreams/:name" element={<UpstreamPage client={client} root={root} />} />
       <Route path="bundle-uploads" element={<BundleUploads client={client} />} />
       <Route path="credentials" element={<Credentials client={client} />} />
+      <Route path="take-backs" element={<TakeBacks client={client} />} />
       <Route path="licenses" element={<ServerLicenses client={client} />} />
       <Route path="events" element={<Events key="server" client={client} path="/events" title="Server events" />} />
       <Route path="tenants/:t/*" element={<ServerTenant client={client} root={root} />} />

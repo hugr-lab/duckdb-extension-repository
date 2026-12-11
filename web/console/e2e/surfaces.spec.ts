@@ -6,7 +6,7 @@ import { expect, test, type Page } from '@playwright/test'
 // once the upstream is removed, following nothing and offered to follow one again. Phase 4d: an
 // upstream made in no channel, connected by a channel's follow. Phase 5b-6 (P28): an upstream is the
 // server's, made and removed by a server administrator in the server area, followed by a tenant's
-// channel; its page names no followers.
+// channel. Phase 5c-8: its page lists the channels taking it (distribution.spec.ts), none yet here.
 
 const pw = (name: string) => process.env[`E2E_PW_${name.toUpperCase()}`] ?? ''
 
@@ -117,8 +117,8 @@ test("an upstream connected by a follow: the server's, made in no channel, follo
   await page.getByLabel('Extensions').fill('json')
   await page.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'linked' })).toBeVisible()
-  // its followers are not read here (spec 0053 phase 5b-6, P28)
-  await expect(page.getByText('Followed by', { exact: true })).toHaveCount(0)
+  // no channel takes it yet (spec 0053 phase 5c-8: the channels taking it, read on its page)
+  await expect(page.locator('section', { has: page.getByRole('heading', { name: 'Channels', exact: true }) }).getByText(/^No channel takes it/)).toBeVisible()
 
   // acme's prod follows it from its Sources tab, the upstream among the suggestions (manual: nothing placed by itself)
   await acme(page)

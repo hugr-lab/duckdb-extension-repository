@@ -111,6 +111,50 @@ test("no revocations (spec 0053 phase 5b-1): a remote's are never read or applie
   await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
 })
 
+test("an upstream's channels (spec 0053 phase 5c-8): a channel following it listed, opening its Sources tab; the removal's confirmation counts it", async ({ page }) => {
+  await upstreams(page)
+  await page.getByRole('button', { name: 'New upstream' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('takers')
+  await page.getByLabel('Mode').selectOption('bundle') // nothing runs
+  await page.getByLabel('Extensions').fill('json')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'takers' })).toBeVisible()
+  const card = page.locator('section', { has: page.getByRole('heading', { name: 'Channels', exact: true }) })
+  await expect(card.getByText(/^No channel takes it/)).toBeVisible()
+
+  // acme's epsilon, this test's own channel, follows it from its Sources tab
+  await nav(page, 'Tenants').click()
+  await page.getByRole('link', { name: 'acme', exact: true }).click()
+  await page.getByRole('link', { name: 'Channels' }).first().click()
+  await page.getByRole('button', { name: 'New channel' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('epsilon')
+  await page.getByRole('button', { name: 'Create' }).click()
+  await expect(page.getByRole('heading', { name: 'epsilon' })).toBeVisible()
+  await page.getByRole('button', { name: 'Sources' }).click()
+  const follows = page.locator('section', { has: page.getByRole('heading', { name: 'Follows' }) })
+  await follows.getByLabel('Follow a source').fill('upstream:takers')
+  await follows.getByRole('button', { name: 'Follow', exact: true }).click()
+  await expect(follows.getByRole('row', { name: /upstream:takers/ })).toBeVisible()
+
+  // the upstream's page lists it, with its follow, and opens it on its Sources tab in acme
+  await nav(page, 'Upstreams').click()
+  await page.getByRole('link', { name: 'takers', exact: true }).click()
+  const row = card.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'acme/epsilon', exact: true }) })
+  await expect(row.getByText('auto', { exact: true })).toBeVisible()
+  await row.getByRole('link', { name: 'acme/epsilon', exact: true }).click()
+  await expect(page).toHaveURL(/\/tenants\/acme\/channels\/epsilon\?tab=sources$/)
+  await expect(follows.getByRole('row', { name: /upstream:takers/ })).toBeVisible()
+
+  // the removal's confirmation counts the channels taking it; the follow ends with it
+  await nav(page, 'Upstreams').click()
+  await page.getByRole('link', { name: 'takers', exact: true }).click()
+  await page.getByRole('group', { name: 'upstream actions' }).getByRole('button', { name: 'Remove…' }).click()
+  await expect(page.getByRole('dialog').getByRole('status')).toHaveText('Taken by 1 channel of 1 tenant: 1 follows it.')
+  await confirm(page, 'Remove')
+  await expect(page.getByRole('heading', { name: 'Upstreams' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'takers', exact: true })).toHaveCount(0)
+})
+
 test('a body blocked and unblocked; a channel created with a DuckDB version', async ({ page }) => {
   await signIn(page, '/ui/t/acme/', 'tom')
   await nav(page, 'Blocks').click()

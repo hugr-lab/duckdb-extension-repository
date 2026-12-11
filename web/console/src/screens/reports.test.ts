@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attachableKinds, kindsFor, mediaTypes, ownDocument, stale, summaryText, writtenText } from './Reports'
+import { attachRoute, attachableKinds, kindsFor, mediaTypes, ownDocument, stale, summaryText, writtenText } from './Reports'
 import type { Attachment } from './types'
 
 // Spec 0011's summaries in the console: text, by kind.
@@ -38,5 +38,21 @@ describe('reports', () => {
     expect(ownDocument({ written_by: 'server', source: 'tenant:acme' }, 'acme')).toBe(false)
     expect(ownDocument({ written_by: 'source', source: 'upstream:core' }, 'acme')).toBe(false)
     expect(ownDocument({ written_by: 'source', source: 'tenant:other' }, 'acme')).toBe(false)
+  })
+  // spec 0053 phase 5c-8 (P42): a server administrator in the server's view of a tenant attaches on any
+  // source's release, on the server's route about another source's build (a tenant's route writes the
+  // tenant's own source's documents only)
+  it("attaches the tenant's own source's documents on its route, another source's a server administrator's alone, on the server's", () => {
+    const at = { api: '/tenants/acme', tenant: 'acme', ext: 'geo' }
+    const tenantRoute = '/tenants/acme/extensions/geo/attachments'
+    expect(attachRoute({ ...at, server: false, manage: true, source: 'tenant:acme' })).toBe(tenantRoute)
+    expect(attachRoute({ ...at, server: false, manage: true })).toBe(tenantRoute)
+    expect(attachRoute({ ...at, server: true, manage: true, source: 'tenant:acme' })).toBe(tenantRoute) // as the server, on the tenant's route
+    expect(attachRoute({ ...at, server: false, manage: true, source: 'upstream:core' })).toBeNull()
+    expect(attachRoute({ ...at, server: false, manage: false, source: 'tenant:acme' })).toBeNull()
+    expect(attachRoute({ ...at, server: true, manage: true, source: 'upstream:core' })).toBe('/catalogue/upstream:core/extensions/geo/attachments')
+    expect(attachRoute({ ...at, server: true, manage: true, source: 'tenant:beta' })).toBe('/catalogue/tenant:beta/extensions/geo/attachments')
+    expect(attachRoute({ ...at, server: true, manage: true, source: 'upstream-id:u9' })).toBe('/catalogue/upstream-id:u9/extensions/geo/attachments')
+    expect(attachRoute({ ...at, ext: 'a b', server: true, manage: true, source: 'tenant:acme2' })).toBe('/catalogue/tenant:acme2/extensions/a%20b/attachments')
   })
 })

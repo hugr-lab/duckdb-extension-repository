@@ -360,8 +360,15 @@ The extension and release pages show a **Reports** block: kind, title, who wrote
 the source itself), date and summary of each document the tenant sees; a release's block shows its
 source's. Administrators download documents there, remove the tenant's own source's and attach one
 from a release of the tenant's own source (never a report); tenant administrators also mark the
-tenant's own source's documents `readers`. A server administrator in a tenant's console changes and
-removes any document and attaches a report too. See [Console](console.md).
+tenant's own source's documents `readers`. A server administrator in the server's view of a tenant
+changes and removes any document, and attaches on a release of any source, a report among the
+kinds, as the server: on the tenant's route for the tenant's own source, on the server's
+(`/api/v1/catalogue/{source}/…`) for another. A server's document about another source's build is
+on that source's entry for the whole server: seen by the source's own tenant (a tenant's source,
+while it lives) and by every tenant shown that source's documents of the name ([Who sees a
+document](#who-sees-a-document)); the tenant whose view it was attached in sees it only through its
+own visibility row. The block, which lists what the tenant sees, says so when the read after the
+attach does not hold it, naming `kista admin documents set`. See [Console](console.md).
 
 ## Configuration
 

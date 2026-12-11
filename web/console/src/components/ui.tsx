@@ -165,7 +165,10 @@ export function Table<T>({ rows, columns, rowKey }: { rows: T[]; columns: [strin
   )
 }
 
-/** A confirmation in a native <dialog> (no injected styles: the CSP refuses them). */
+/** A confirmation in a native <dialog> (no injected styles: the CSP refuses them). While busy (its
+ * call in flight) it is not closed, so the call's outcome is shown in it: Cancel and Escape abort the
+ * call (onAbort; without one Cancel is disabled and Escape ignored), and a close the browser forces
+ * opens it again. Not busy, it closes as any dialog does. */
 export function Confirm(props: {
   open: boolean
   title: string
@@ -173,6 +176,9 @@ export function Confirm(props: {
   confirm: string
   danger?: boolean
   disabled?: boolean
+  busy?: boolean
+  /** ends the call in flight, while busy: what Cancel and Escape do then */
+  onAbort?: () => void
   onConfirm: () => void
   onClose: () => void
 }) {
@@ -186,12 +192,23 @@ export function Confirm(props: {
     }
     if (!props.open && d.open) d.close()
   }, [props.open])
+  const close = () => {
+    if (props.busy && props.open) {
+      ref.current?.showModal?.()
+      return
+    }
+    props.onClose()
+  }
   return (
-    <dialog ref={ref} onClose={props.onClose} className="w-[30rem] rounded-lg border border-line bg-surface p-6 text-ink">
+    <dialog ref={ref} onClose={close} onCancel={(e) => {
+      if (!props.busy) return
+      e.preventDefault()
+      props.onAbort?.()
+    }} className="w-[30rem] rounded-lg border border-line bg-surface p-6 text-ink">
       <h3 className="m-0 mb-3 text-[20px] font-bold leading-7">{props.title}</h3>
       <div className="mb-5 space-y-3">{props.children}</div>
       <div className="flex justify-end gap-2">
-        <Button onClick={props.onClose}>Cancel</Button>
+        <Button disabled={props.busy && !props.onAbort} onClick={props.busy ? props.onAbort : props.onClose}>Cancel</Button>
         <Button tone={props.danger ? 'danger' : 'brand'} disabled={props.disabled} onClick={props.onConfirm}>
           {props.confirm}
         </Button>
